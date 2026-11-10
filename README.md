@@ -14,6 +14,12 @@
 
 ## 快速开始
 
+新增独立单机路由接口：只使用 JSON 中的甲板、机体、障碍和阵位信息，支持前进/倒车、软障碍清场诊断及 20ms 轨迹输出。协议、状态与限制见 [单机路径 JSON 接口](docs/route_json_interface.md)。
+
+```powershell
+python -m deck_rl_v2 route --input examples/route/route_input.json --output output/route/route_output.json
+```
+
 ```bash
 cd /d/project/dcblrlv1
 source .venv/Scripts/activate
@@ -64,7 +70,7 @@ Windows下也可双击`一键启动V2演示.bat`。
 | `src/deck_rl/` | V1环境与实验代码（保留，不再演进） |
 | `configs/` | 场景配置；`deck_v2_4ac/10ac/15ac.yaml`为主测试场景 |
 | `examples/` | 请求与任务示例 |
-| `tests/` | 回归测试（380项） |
+| `tests/` | 回归测试（含单机路由专项） |
 | `tools/` | 独立复核与产物重建脚本 |
 | `docs/` | 文档，入口见`docs/README.md` |
 | `output/v2/` | 当前结果、产物与日志 |

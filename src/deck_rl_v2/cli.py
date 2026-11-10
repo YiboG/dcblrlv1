@@ -157,12 +157,54 @@ def _validate_one(args: argparse.Namespace) -> int:
     return 0 if not errors else 1
 
 
+def _route_one(args: argparse.Namespace) -> int:
+    from .route import RouteOptions, plan_route_file
+    from .route.planner import SearchOptions
+
+    try:
+        options = RouteOptions(
+            clearance_m=args.clearance,
+            time_limit_seconds=args.time_limit,
+            max_frames=args.max_frames,
+            analyze_soft=not args.no_soft_analysis,
+            search=SearchOptions(
+                resolution_m=args.resolution,
+                primitive_length_m=args.step,
+                heading_resolution_rad=args.heading_resolution,
+                max_expansions=args.max_expansions,
+                time_limit_seconds=args.time_limit,
+            ),
+        )
+        result = plan_route_file(args.input, args.output, options)
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"status": "INVALID_INPUT", "reason": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    # The complete trajectory is in the output file; keep the CLI summary small.
+    print(json.dumps({"status": result.status, "reason": result.reason,
+        "is_path_accessible": result.is_path_accessible, "cost": result.cost,
+        "soft_obstacles": result.soft_obstacles, "output": str(args.output)}, ensure_ascii=False, allow_nan=False))
+    return 0 if result.is_path_accessible else 2 if result.status == "INVALID_INPUT" else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="deck_rl_v2",
         description="Finite-slot deck layout allocation and fixed-step path replay.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    route = sub.add_parser("route", help="plan one aircraft route using only an input JSON scene")
+    route.add_argument("--input", required=True, help="route input JSON")
+    route.add_argument("--output", required=True, help="route output JSON")
+    route.add_argument("--clearance", type=float, default=1.0, help="whole-footprint safety margin in metres (default: 1)")
+    route.add_argument("--time-limit", type=float, default=15.0, help="shared route computation budget in seconds")
+    route.add_argument("--max-expansions", type=int, default=20000)
+    route.add_argument("--resolution", type=float, default=1.0, help="search spatial resolution in metres")
+    route.add_argument("--step", type=float, default=2.0, help="search motion-primitive length in metres")
+    route.add_argument("--heading-resolution", type=float, default=0.17453292519943295, help="search heading resolution in radians")
+    route.add_argument("--max-frames", type=int, default=1000000)
+    route.add_argument("--no-soft-analysis", action="store_true")
+    route.set_defaults(handler=_route_one)
 
     run = sub.add_parser("run", help="solve one scenario and export artifacts")
     run.add_argument("--scenario", required=True, help="V2 YAML scenario path")

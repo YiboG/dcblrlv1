@@ -1,0 +1,13 @@
+{
+  "aircraft": {
+    "acceleration": 0.5, "angle": 0,
+    "boundary_0": [[-1, -1], [1, -1], [1, 1], [-1, 1]],
+    "boundary_1": [[-1, -0.5], [1, -0.5], [1, 0.5], [-1, 0.5]],
+    "max_speed": 5, "min_speed": 5, "min_radius": 2
+  },
+  "anchors": [[-12, 0, 0, 1, 1], [12, 0, 0, 2, 1]],
+  "anchors_obstacles": [],
+  "deck": [[-20, -10], [20, -10], [20, 10], [-20, 10]],
+  "obstacles": [{"id": "wall", "soft": false, "boundary": [[-1, -11], [1, -11], [1, 11], [-1, 11]]}],
+  "start": 1, "goal": 2, "mode": 0
+}

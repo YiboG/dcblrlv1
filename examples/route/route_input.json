@@ -1,0 +1,22 @@
+{
+  "aircraft": {
+    "acceleration": 0.5,
+    "angle": 0,
+    "boundary_0": [[-1.5, -1.5], [1.5, -1.5], [1.5, 1.5], [-1.5, 1.5]],
+    "boundary_1": [[-1.5, -0.75], [1.5, -0.75], [1.5, 0.75], [-1.5, 0.75]],
+    "max_speed": 5,
+    "min_speed": 2,
+    "min_radius": 2,
+    "wings": "folded"
+  },
+  "anchors": [[4, 15, 0, 1, 1], [36, 15, 0, 2, 1]],
+  "anchors_obstacles": [],
+  "deck": [[0, 0], [40, 0], [40, 30], [0, 30]],
+  "obstacles": [
+    {"boundary": [[18, 10], [22, 10], [22, 20], [18, 20]], "id": "island", "name": "示例硬障碍", "soft": false, "type": "不可移动"}
+  ],
+  "shipId": 32,
+  "start": "1",
+  "goal": "2",
+  "mode": 0
+}

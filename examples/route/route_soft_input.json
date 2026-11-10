@@ -1,0 +1,15 @@
+{
+  "aircraft": {
+    "acceleration": 0.5, "angle": 0,
+    "boundary_0": [[-1, -1], [1, -1], [1, 1], [-1, 1]],
+    "boundary_1": [[-1, -0.5], [1, -0.5], [1, 0.5], [-1, 0.5]],
+    "max_speed": 5, "min_speed": 5, "min_radius": 2
+  },
+  "anchors": [[-12, 0, 0, 1, 1], [12, 0, 0, 2, 1], [0, 0, 0, 3, 1]],
+  "anchors_obstacles": [
+    {"angle": 0, "boundary": [[-1, -11], [1, -11], [1, 11], [-1, 11]], "id": "parked-A", "ids": [3], "name": "示例可调运障碍", "soft": true, "type": "展开"}
+  ],
+  "deck": [[-20, -10], [20, -10], [20, 10], [-20, 10]],
+  "obstacles": [],
+  "start": 1, "goal": 2, "mode": 0
+}
