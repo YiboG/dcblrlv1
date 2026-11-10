@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from deck_rl_v2.allocator import (
     _build_travel,
     _solve_once,
+    TravelOption,
     allocate_layout,
     greedy_allocate,
     schedule_support_tasks,
@@ -177,3 +180,30 @@ def test_travel_matrix_covers_every_aircraft(scenario_4) -> None:
             assert option.recovery_min >= 0.0
             assert option.launch_min >= 0.0
             assert option.runway_id
+
+
+@pytest.mark.parametrize("reserved_role", ["launch_slot", "corridor"])
+def test_one_phase_travel_excludes_slots_reserved_for_other_roles(
+    scenario_4, monkeypatch, reserved_role
+) -> None:
+    aircraft = scenario_4.fleet[0]
+    reserved = replace(scenario_4.slot_by_id["R101"], roles=(reserved_role,))
+    scenario = replace(
+        scenario_4,
+        fleet=(aircraft,),
+        slots=tuple(reserved if slot.id == reserved.id else slot for slot in scenario_4.slots),
+    )
+    # Both slots have routes: only their operational role distinguishes them.
+    reachable = {
+        aircraft.id: {
+            slot_id: TravelOption(slot_id, 1.0, 1.0, "CAT3")
+            for slot_id in (reserved.id, "R102")
+        }
+    }
+    monkeypatch.setattr("deck_rl_v2.allocator.build_taxi_network", lambda *args, **kwargs: object())
+    monkeypatch.setattr("deck_rl_v2.allocator._travel_matrix", lambda *args: reachable)
+
+    travel = _build_travel(scenario, set())
+
+    assert reserved.id not in travel[aircraft.id]
+    assert "R102" in travel[aircraft.id]

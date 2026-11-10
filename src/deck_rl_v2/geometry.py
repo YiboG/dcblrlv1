@@ -261,8 +261,8 @@ def layout_warnings(scenario: ScenarioV2) -> list[str]:
 
     The 22 m x 12 m cell reserves planning space, while the hard 1 m spacing is
     checked on the folded silhouette.  Two cells can therefore share area while
-    every supported aircraft pair stays legal; the stern rows use an 11 m pitch
-    because the port-quarter deck notch would otherwise clip a slot.
+    every supported aircraft pair stays legal. Reference-aligned angled slots
+    can overlap neighbouring planning cells while keeping silhouette clearance.
     """
 
     warnings: list[str] = []

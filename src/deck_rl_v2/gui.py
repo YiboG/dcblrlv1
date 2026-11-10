@@ -1396,7 +1396,8 @@ class DeckDemoGUI:
             outline="#1e293b",
             width=1.0,
         )
-        cx, cy = projection.px(75.5), projection.py(17.5)
+        island_label = island.representative_point()
+        cx, cy = projection.px(island_label.x), projection.py(island_label.y)
         self.canvas.create_text(cx, cy, text=LEGEND_ISLAND, fill="#f8fafc", font=("Segoe UI", 8))
 
         launch_slots = {
@@ -1428,6 +1429,26 @@ class DeckDemoGUI:
             self.canvas.create_oval(x - 2, y - 2, x + 2, y + 2, fill="#0f766e")
             self.canvas.create_text(
                 x + 4, y - 5, text=keypoint.id, fill="#0f766e", font=("Segoe UI", 6)
+            )
+
+        for station in scenario.metadata.get("reference_stations", ()):
+            station_id = str(station["id"])
+            pose = station["pose"]
+            x, y = projection.px(pose[0]), projection.py(pose[1])
+            theta = math.radians(pose[2] if len(pose) > 2 else 0.0)
+            dx, dy = math.cos(theta), -math.sin(theta)
+            tags = ("reference_station", f"reference_station:{station_id}")
+            self.canvas.create_oval(
+                x - 10, y - 10, x + 10, y + 10,
+                outline="#eab308", width=1.8, dash=(5, 3), tags=tags,
+            )
+            self.canvas.create_text(
+                x, y, text=station_id.removeprefix("CAT"),
+                fill="#ca8a04", font=("Segoe UI", 8), tags=tags,
+            )
+            self.canvas.create_line(
+                x + 10 * dx, y + 10 * dy, x + 36 * dx, y + 36 * dy,
+                fill="#eab308", width=2, tags=tags,
             )
 
         failed = self.runway_failures if self.report is None else set()

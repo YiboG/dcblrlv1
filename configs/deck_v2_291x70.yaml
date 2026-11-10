@@ -1,13 +1,10 @@
-# V2 finite-slot deck catalogue.
+# V2 finite-slot deck catalogue, aligned to the user reference drawing.
 #
-# Deck polygon and folded silhouettes: the existing carrier-deck-v1 OSINT
-# profile (configs/carrier_deck_v1_geometry.yaml), 15 px/m calibration.
-# Island footprint: 30 m x 10 m per the expert brief.
-# Slots follow the legacy carrier-deck-v1 parking zones and the OSINT spotting
-# practice: edge parking, noses inboard/forward, tails toward the edge, and the
-# angled landing area between the foul lines left clear.
-# Slot cells: 22 m x 12 m planning envelope; aircraft silhouettes remain the
-# original folded outlines, so the cell is only a reservation envelope.
+# Geometry/poses: configs/deck_reference_layout.yaml (pixel anchors, x right/y down).
+# No drawing scale is available: preserve the existing 291.6 m x 70.1333 m
+# nominal calibration with independent x/y scales. Obscured edge is interpolated.
+# Folded silhouettes: frozen carrier-deck-v1 profile; planning cells 22 m x 12 m.
+# Keep slot IDs/row order so existing mission requests remain compatible.
 #
 # Regenerate with: py tools/build_v2_deck_config.py
 schema_version: 2
@@ -15,30 +12,68 @@ name: deck_v2_291x70
 deck:
   nominal_dimensions_m: [291.6, 70.1333]
   polygon_m:
-    - [20.8, 10.3333]
-    - [210.467, 10.3333]
-    - [230.467, 25.4]
-    - [299.467, 31.8]
-    - [299.467, 53.4667]
-    - [232, 59.2]
-    - [203.667, 80.4]
-    - [180.8, 80.4]
-    - [162.533, 75.2667]
-    - [98.6, 75.2667]
-    - [95, 78]
-    - [78.5333, 78]
-    - [74.1333, 75.8667]
-    - [36.6, 75.8667]
-    - [31.4667, 72.1333]
-    - [31.4667, 58.4667]
-    - [7.9333, 56.5333]
-    - [13.1333, 22.6]
-    - [20.8, 22.6667]
+    - [7.9333, 62.1055]
+    - [37.4468, 64.5135]
+    - [37.4468, 69.3296]
+    - [38.3304, 70.0821]
+    - [41.6882, 70.0821]
+    - [41.6882, 73.6941]
+    - [48.0504, 74.7476]
+    - [49.6409, 76.7041]
+    - [156.384, 76.7041]
+    - [156.384, 77.6071]
+    - [172.113, 80.4666]
+    - [197.738, 80.4666]
+    - [209.933, 59.0955]
+    - [299.533, 51.5705]
+    - [299.533, 33.5104]
+    - [218.769, 26.4369]
+    - [218.769, 23.4269]
+    - [215.765, 20.4168]
+    - [209.756, 19.9653]
+    - [203.924, 19.9653]
+    - [203.924, 21.1693]
+    - [183.777, 21.1693]
+    - [183.777, 14.9988]
+    - [179.889, 14.9988]
+    - [176.354, 14.2463]
+    - [168.048, 14.2463]
+    - [164.16, 14.9988]
+    - [162.923, 13.6443]
+    - [147.725, 13.6443]
+    - [147.725, 11.5373]
+    - [146.841, 10.3333]
+    - [141.362, 10.3333]
+    - [139.949, 11.3868]
+    - [139.949, 13.6443]
+    - [122.629, 13.6443]
+    - [122.629, 10.9353]
+    - [121.746, 10.3333]
+    - [119.448, 10.3333]
+    - [118.565, 10.9353]
+    - [118.565, 12.5908]
+    - [86.2235, 12.5908]
+    - [84.8097, 14.9988]
+    - [80.9217, 14.2463]
+    - [73.1457, 14.2463]
+    - [68.9042, 14.9988]
+    - [38.3304, 14.9988]
+    - [38.3304, 15.7513]
+    - [32.1449, 15.7513]
+    - [32.1449, 20.5673]
+    - [23.3086, 20.5673]
+    - [23.3086, 23.1259]
+    - [12.3515, 23.1259]
+    - [11.2911, 32.3064]
   island_m:
-    - [60.5, 10.3333]
-    - [90.5, 10.3333]
-    - [90.5, 20.3333]
-    - [60.5, 20.3333]
+    - [92.7624, 22.3734]
+    - [94.1762, 23.1259]
+    - [147.725, 23.1259]
+    - [149.315, 22.3734]
+    - [149.315, 15.9018]
+    - [147.725, 14.8483]
+    - [94.1762, 14.8483]
+    - [92.7624, 15.9018]
 clearance_m: 1.0
 min_turn_radius_m: 5.0
 taxi_speed_mps: 2.0
@@ -85,48 +120,53 @@ aircraft_types:
     outline_points_m: [[8.775, 0], [7.5108, 0.7231], [2.454, 0.7888], [2.2309, 2.1693], [4.5362, 2.9581], [2.0822, 3.5497], [1.9335, 4.47], [-8.775, 4.2728], [-8.775, 4.0756], [-1.1155, 3.8784], [-3.5695, 2.8266], [-5.8004, 0.7888], [-6.4697, 0.6574], [-6.7672, 3.5497], [-7.5108, 3.8784], [-8.775, 3.8784], [-8.775, -3.8784], [-7.5108, -3.8784], [-6.7672, -3.5497], [-6.4697, -0.6574], [-5.8004, -0.7888], [-3.5695, -2.8266], [-1.1155, -3.8784], [-8.775, -4.0756], [-8.775, -4.2728], [1.9335, -4.47], [2.0822, -3.5497], [4.5362, -2.9581], [2.2309, -2.1693], [2.454, -0.7888], [7.5108, -0.7231], [8.775, 0]]
     unfolded_outline_points_m: [[8.775, 0], [7.5108, 0.8187], [2.454, 0.8931], [2.2309, 2.456], [4.5362, 3.3491], [2.0822, 4.0189], [0.9667, 12.28], [-0.2975, 12.28], [-1.1155, 4.391], [-3.5695, 3.2002], [-5.8004, 0.8931], [-6.4697, 0.7442], [-6.7672, 4.0189], [-7.5108, 4.391], [-8.775, 4.391], [-8.775, -4.391], [-7.5108, -4.391], [-6.7672, -4.0189], [-6.4697, -0.7442], [-5.8004, -0.8931], [-3.5695, -3.2002], [-1.1155, -4.391], [-0.2975, -12.28], [0.9667, -12.28], [2.0822, -4.0189], [4.5362, -3.3491], [2.2309, -2.456], [2.454, -0.8931], [7.5108, -0.8187], [8.775, 0]]
 slots:
-  - {id: R101, row: R1, index: 0, zone: starboard, pose: [107.000, 21.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: R102, row: R1, index: 1, zone: starboard, pose: [130.000, 21.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: R103, row: R1, index: 2, zone: starboard, pose: [153.000, 21.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: R104, row: R1, index: 3, zone: starboard, pose: [176.000, 21.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: R105, row: R1, index: 4, zone: starboard, pose: [199.000, 21.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: R201, row: R2, index: 0, zone: starboard, pose: [107.000, 43.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: R202, row: R2, index: 1, zone: starboard, pose: [130.000, 43.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: R203, row: R2, index: 2, zone: starboard, pose: [153.000, 43.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: R204, row: R2, index: 3, zone: starboard, pose: [176.000, 43.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: BW01, row: BW, index: 0, zone: bow, pose: [212.000, 40.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: BW02, row: BW, index: 1, zone: bow, pose: [235.000, 40.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: BW03, row: BW, index: 2, zone: bow, pose: [258.000, 40.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: BW04, row: BW, index: 3, zone: bow, pose: [281.000, 40.000, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: SP01, row: SP, index: 0, zone: stern, pose: [82.000, 40.000, 24.000], supported_types: [J15, F35C, E2C]}
-  - {id: SP02, row: SP, index: 1, zone: stern, pose: [56.000, 40.000, 24.000], supported_types: [J15, F35C, E2C]}
-  - {id: SQ01, row: SQ, index: 0, zone: stern, pose: [82.000, 60.000, 48.000], supported_types: [J15, F35C, E2C]}
-  - {id: SQ02, row: SQ, index: 1, zone: stern, pose: [56.000, 60.000, 48.000], supported_types: [J15, F35C, E2C]}
-  - {id: SP04, row: SP, index: 2, zone: stern, pose: [38.000, 44.000, 48.000], supported_types: [J15, F35C, E2C]}
-  - {id: SP03, row: SP, index: 3, zone: stern, pose: [24.000, 44.000, 24.000], supported_types: [J15, F35C, E2C]}
+  - {id: R101, row: R1, index: 0, zone: starboard, pose: [91.172, 34.714, 55.000], supported_types: [J15, F35C, E2C]}
+  - {id: R102, row: R1, index: 1, zone: starboard, pose: [110.612, 38.025, 55.000], supported_types: [J15, F35C, E2C]}
+  - {id: R103, row: R1, index: 2, zone: starboard, pose: [130.052, 41.035, 55.000], supported_types: [J15, F35C, E2C]}
+  - {id: R104, row: R1, index: 3, zone: starboard, pose: [156.561, 33.209, 60.000], supported_types: [J15, F35C, E2C]}
+  - {id: R105, row: R1, index: 4, zone: starboard, pose: [195.441, 37.423, 90.000], supported_types: [J15, F35C, E2C]}
+  - {id: R201, row: R2, index: 0, zone: starboard, pose: [77.034, 67.674, 0.000], supported_types: [J15, F35C, E2C]}
+  - {id: R202, row: R2, index: 1, zone: starboard, pose: [100.892, 69.330, 0.000], supported_types: [J15, F35C, E2C]}
+  - {id: R203, row: R2, index: 2, zone: starboard, pose: [124.750, 70.985, 0.000], supported_types: [J15, F35C, E2C]}
+  - {id: R204, row: R2, index: 3, zone: starboard, pose: [148.608, 70.082, 0.000], supported_types: [J15, F35C, E2C]}
+  - {id: BW01, row: BW, index: 0, zone: bow, pose: [215.994, 49.501, 0.000], supported_types: [J15, F35C, E2C]}
+  - {id: BW02, row: BW, index: 1, zone: bow, pose: [238.739, 37.724, 0.000], supported_types: [J15, F35C, E2C]}
+  - {id: BW03, row: BW, index: 2, zone: bow, pose: [262.597, 39.982, 0.000], supported_types: [J15, F35C, E2C]}
+  - {id: BW04, row: BW, index: 3, zone: bow, pose: [285.572, 42.239, 0.000], supported_types: [J15, F35C, E2C]}
+  - {id: SP01, row: SP, index: 0, zone: stern, pose: [89.405, 54.279, 0.000], supported_types: [J15, F35C, E2C], roles: [corridor]}
+  - {id: SP02, row: SP, index: 1, zone: stern, pose: [65.546, 27.189, 70.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
+  - {id: SP04, row: SP, index: 2, zone: stern, pose: [49.641, 31.704, 70.000], supported_types: [J15, F35C, E2C]}
+  - {id: SP03, row: SP, index: 3, zone: stern, pose: [29.317, 38.477, 60.000], supported_types: [J15, F35C, E2C]}
+  - {id: SQ01, row: SQ, index: 0, zone: stern, pose: [60.245, 58.794, 330.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
+  - {id: SQ02, row: SQ, index: 1, zone: stern, pose: [31.085, 53.978, 330.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
 rows:
-  - {id: R1, zone: starboard, slot_ids: [R101, R102, R103, R104, R105], entrance_pose: [95.000, 21.000, 0.0]}
-  - {id: R2, zone: starboard, slot_ids: [R201, R202, R203, R204], entrance_pose: [95.000, 43.000, 0.0]}
-  - {id: BW, zone: bow, slot_ids: [BW01, BW02, BW03, BW04], entrance_pose: [198.000, 40.000, 0.0]}
-  - {id: SP, zone: stern, slot_ids: [SP01, SP02, SP04, SP03], entrance_pose: [95.000, 40.000, 0.0]}
-  - {id: SQ, zone: stern, slot_ids: [SQ01, SQ02], entrance_pose: [95.000, 60.000, 0.0]}
+  - {id: R1, zone: starboard, slot_ids: [R101, R102, R103, R104, R105], entrance_pose: [84.103, 44.497, 0.0]}
+  - {id: R2, zone: starboard, slot_ids: [R201, R202, R203, R204], entrance_pose: [62.895, 70.082, 0.0]}
+  - {id: BW, zone: bow, slot_ids: [BW01, BW02, BW03, BW04], entrance_pose: [197.208, 42.992, 0.0]}
+  - {id: SP, zone: stern, slot_ids: [SP01, SP02, SP04, SP03], entrance_pose: [77.034, 39.982, 0.0]}
+  - {id: SQ, zone: stern, slot_ids: [SQ01, SQ02], entrance_pose: [77.034, 54.279, 0.0]}
 keypoints:
-  - {id: recovery_entry, kind: recovery_entry, pose: [100.0, 50.0, 0.0]}
-  - {id: K_STERN, kind: corridor_vertex, corridor: stern_lane, pose: [86.0, 50.0, 0.0]}
-  - {id: K_STERN_LOW, kind: corridor_vertex, corridor: stern_lane, pose: [86.0, 26.0, 0.0]}
-  - {id: K_STERN_HIGH, kind: corridor_vertex, corridor: stern_lane, pose: [86.0, 65.0, 0.0]}
-  - {id: K_WAIST, kind: corridor_vertex, corridor: waist_lane, pose: [98.0, 26.0, 0.0]}
-  - {id: K_ROW_A_END, kind: corridor_vertex, corridor: waist_lane, pose: [212.0, 16.0, 0.0]}
-  - {id: K_BOW_CENTER, kind: corridor_vertex, corridor: bow_lane, pose: [210.0, 52.0, 0.0]}
-  - {id: K_BOW, kind: corridor_vertex, corridor: bow_lane, pose: [255.0, 50.0, 0.0]}
-  - {id: K_ROW_B_EAST, kind: corridor_vertex, corridor: bow_lane, pose: [280.0, 36.0, 0.0]}
-  - {id: K_CAT3, kind: corridor_vertex, corridor: launch_lane, pose: [150.0, 62.0, 0.0]}
-  - {id: K_CAT4, kind: corridor_vertex, corridor: launch_lane, pose: [120.0, 72.0, 0.0]}
+  - {id: recovery_entry, kind: recovery_entry, pose: [57.5937, 49.0120, 0.0]}
+  - {id: K_STERN, kind: corridor_vertex, corridor: stern_lane, pose: [77.0337, 42.9919, 0.0]}
+  - {id: K_STERN_LOW, kind: corridor_vertex, corridor: stern_lane, pose: [81.4518, 33.2094, 0.0]}
+  - {id: K_STERN_HIGH, kind: corridor_vertex, corridor: stern_lane, pose: [62.8955, 49.7645, 0.0]}
+  - {id: K_WAIST, kind: corridor_vertex, corridor: waist_lane, pose: [114.1464, 50.5170, 0.0]}
+  - {id: K_ROW_A_END, kind: corridor_vertex, corridor: waist_lane, pose: [183.0700, 42.9919, 0.0]}
+  - {id: K_BOW_CENTER, kind: corridor_vertex, corridor: bow_lane, pose: [197.2082, 42.9919, 0.0]}
+  - {id: K_BOW, kind: corridor_vertex, corridor: bow_lane, pose: [248.4591, 42.9919, 0.0]}
+  - {id: K_ROW_B_EAST, kind: corridor_vertex, corridor: bow_lane, pose: [274.9682, 42.9919, 0.0]}
+  - {id: K_CAT3, kind: corridor_vertex, corridor: launch_lane, pose: [131.8191, 56.5370, 0.0]}
+  - {id: K_CAT4, kind: corridor_vertex, corridor: launch_lane, pose: [62.8955, 44.4969, 0.0]}
+  - {id: K_PORT_LOW, kind: corridor_vertex, corridor: stern_lane, pose: [49.9944, 44.1959, 0.0]}
+  - {id: K_PORT_WEST, kind: corridor_vertex, corridor: stern_lane, pose: [41.6882, 44.1959, 0.0]}
+  - {id: K_WAIST_NORTH, kind: corridor_vertex, corridor: waist_lane, pose: [171.5828, 58.0420, 0.0]}
+  - {id: K_WAIST_NORTHWEST, kind: corridor_vertex, corridor: waist_lane, pose: [105.3100, 58.0420, 0.0]}
+  - {id: K_BOW_HIGH, kind: corridor_vertex, corridor: bow_lane, pose: [215.9943, 49.5011, 0.0]}
 runways:
-  - {id: CAT1, entry_pose: [183.444, 25.634, 4.46], heading_deg: 4.46, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}
-  - {id: CAT2, entry_pose: [183.405, 45.887, 1.45], heading_deg: 1.45, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}
-  - {id: CAT3, entry_pose: [101.070, 59.082, 5.55], heading_deg: 5.55, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}
-  - {id: CAT4, entry_pose: [87.133, 71.867, 0.0], heading_deg: 0.0, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}
+  - {id: CAT1, entry_pose: [183.4440, 29.5000, 6.0000], heading_deg: 6.0000, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}
+  - {id: CAT2, entry_pose: [183.4050, 44.0000, 1.4500], heading_deg: 1.4500, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}
+  - {id: CAT3, entry_pose: [94.0000, 57.7000, 1.0000], heading_deg: 1.0000, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}
+  - {id: CAT4, entry_pose: [61.0000, 71.3000, 0.0000], heading_deg: 0.0000, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}
 task_rules:
   fuel_base_min: 3.0
   fuel_per_ton_min: 1.0
@@ -138,6 +178,15 @@ task_rules:
     arm: [disarm]
     ins: [fuel, disarm, arm]
 metadata:
-  deck_source: carrier-deck-v1 digitised outline, 15 px/m
-  island_source: expert brief, 30 m x 10 m
-  slot_source: generated finite catalogue, 22 m x 12 m cells
+  deck_source: user reference drawing 1.png, red flight-deck perimeter
+  island_source: user reference drawing 1.png, starboard island footprint
+  slot_source: reference-aligned finite catalogue, 22 m x 12 m cells
+  reference_layout: configs/deck_reference_layout.yaml
+  calibration: existing nominal dimensions, independent x/y pixel scales
+  numbered_station_source: four yellow diagram circles, independent of runway entries
+  runway_source: planning entries retaining 100 m ground roll within the revised perimeter
+  reference_stations:
+    - {id: CAT1, pose: [231.4933, 44.4969, 0.0000]}
+    - {id: CAT2, pose: [187.6649, 70.2326, 0.0000]}
+    - {id: CAT3, pose: [142.9529, 63.7610, 0.0000]}
+    - {id: CAT4, pose: [36.5631, 54.5805, 0.0000]}

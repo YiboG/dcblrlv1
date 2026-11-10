@@ -10,6 +10,7 @@ from deck_rl.domain import Pose
 from deck_rl_v2.path_network import (
     PathNetwork,
     build_network_cached,
+    build_taxi_network,
     runway_node,
     slot_node,
 )
@@ -100,6 +101,37 @@ def test_network_contains_slots_keypoints_and_runways(tiny_network) -> None:
     assert "recovery_entry" in tiny_network.nodes
     assert runway_node("CAT1") in tiny_network.nodes
     assert tiny_network.edges
+
+
+def test_inset_deck_fragments_remain_disconnected() -> None:
+    base = _tiny_scenario()
+    scenario = replace(
+        base,
+        # The half-metre neck disappears under the safety inset.
+        deck_polygon=(
+            (0.0, 0.0), (28.0, 0.0), (28.0, 14.75),
+            (32.0, 14.75), (32.0, 0.0), (60.0, 0.0),
+            (60.0, 30.0), (32.0, 30.0), (32.0, 15.25),
+            (28.0, 15.25), (28.0, 30.0), (0.0, 30.0),
+        ),
+        slots=tuple(
+            replace(slot, pose=Pose(x, 20.0, 0.0))
+            for slot, x in zip(base.slots, (20.0, 40.0, 52.0))
+        ),
+        rows=(),
+        keypoints=(KeypointV2("recovery_entry", "recovery_entry", Pose(10.0, 20.0, 0.0)),),
+        runways=(),
+    )
+    assert Polygon(scenario.deck_polygon).buffer(-0.5).geom_type == "MultiPolygon"
+
+    network = PathNetwork(scenario, scenario.aircraft_types["T"])
+
+    assert network.shortest_path("recovery_entry", slot_node("S1")) is not None
+    assert network.shortest_path(slot_node("S2"), slot_node("S3")) is not None
+    assert network.shortest_path("recovery_entry", slot_node("S2")) is None
+    for edges in network.edges.values():
+        for edge in edges:
+            assert (network.nodes[edge.start].x < 30.0) == (network.nodes[edge.goal].x < 30.0)
 
 
 def test_path_endpoints_match_node_poses(tiny_network) -> None:
@@ -222,3 +254,31 @@ def test_astar_matches_dijkstra_length(tiny_network) -> None:
 
     assert path is not None
     assert path.length_m == pytest.approx(distances[goal])
+
+
+@pytest.mark.parametrize("type_name", ["J15", "F35C", "E2C"])
+@pytest.mark.parametrize("slot_id", ["SP03", "R105"])
+def test_reference_edge_slots_allow_forward_recovery(scenario_4, type_name, slot_id) -> None:
+    # These edge poses previously passed static validation but could not be
+    # reached while retaining the recovery straight and forward-only turns.
+    network = build_taxi_network(scenario_4, type_name)
+    entry = next(point.pose for point in scenario_4.keypoints if point.id == "recovery_entry")
+    goal = scenario_4.slot_by_id[slot_id].pose
+    path = network.plan_recovery(
+        entry,
+        goal,
+        initial_straight_m=scenario_4.recovery_initial_straight_m,
+    )
+
+    assert path is not None, f"{slot_id}/{type_name}: no forward recovery route"
+    assert path.poses[0] == entry
+    assert path.poses[-1].x == pytest.approx(goal.x)
+    assert path.poses[-1].y == pytest.approx(goal.y)
+    assert path.poses[-1].heading_deg == pytest.approx(goal.heading_deg)
+    for left, right in zip(path.poses, path.poses[1:]):
+        heading = math.radians(left.heading_deg)
+        forward_distance = (
+            (right.x - left.x) * math.cos(heading)
+            + (right.y - left.y) * math.sin(heading)
+        )
+        assert forward_distance >= -1e-6, f"{slot_id}/{type_name}: reverse recovery segment"

@@ -30,7 +30,8 @@ from .geometry import (
 from .path_network import build_takeoff_track
 from .scenario import ScenarioV2
 
-SCHEDULE_STEP_MIN = 0.05
+# Resolve short encounters between overlapping taxi/tow tracks at 0.6 s.
+SCHEDULE_STEP_MIN = 0.01
 RETRY_GAP_MIN = 0.05
 
 

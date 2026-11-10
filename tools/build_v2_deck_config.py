@@ -1,21 +1,22 @@
-"""Generate the V2 deck/aircraft catalogue from the existing OSINT geometry.
+"""Generate the V2 deck catalogue from the user reference drawing.
 
-This is a one-off data builder kept in the repository so that the 22-slot
-catalogue can be regenerated and audited.  It does not import or modify V1
-runtime objects; it only reads the V1 source profile for the digitised deck
-polygon and the folded aircraft silhouettes.
+Pixel anchors in configs/deck_reference_layout.yaml preserve the reference
+perimeter, island, numbered stations and parking poses for audit/regeneration.
+Only the aircraft silhouettes are read from the frozen V1 source profile.
 
 Run: py tools/build_v2_deck_config.py
 """
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "configs" / "carrier_deck_v1_geometry.yaml"
+REFERENCE = ROOT / "configs" / "deck_reference_layout.yaml"
 TARGET = ROOT / "configs" / "deck_v2_291x70.yaml"
 
 
@@ -26,12 +27,20 @@ def _format_outline(points: list[list[float]]) -> str:
 
 def main() -> None:
     source = yaml.safe_load(SOURCE.read_text(encoding="utf-8"))
-    deck = source["deck"]
-    polygon = [[round(float(x), 4), round(float(y), 4)] for x, y in deck["polygon_m"]]
+    reference = yaml.safe_load(REFERENCE.read_text(encoding="utf-8"))
+    left, top, right, bottom = reference["pixel_bounds"]
+    deck_length, deck_width = reference["dimensions_m"]
+    origin_x, origin_y = reference["origin_m"]
+    scale_x = deck_length / (right - left)
+    scale_y = deck_width / (bottom - top)
 
-    # The expert brief replaces the source island footprint with a 30 m x 10 m
-    # island at the same starboard deck edge.
-    island = [[60.5, 10.3333], [90.5, 10.3333], [90.5, 20.3333], [60.5, 20.3333]]
+    def metric(point):
+        x, y = point
+        return [round(origin_x + (x - left) * scale_x, 4),
+                round(origin_y + (bottom - y) * scale_y, 4)]
+
+    polygon = [metric(point) for point in reference["polygon_px"]]
+    island = [metric(point) for point in reference["island_px"]]
 
     outline_lines: list[str] = []
     # Folded dimensions used by the planning geometry.  Sources:
@@ -119,62 +128,30 @@ def main() -> None:
             f"    unfolded_outline_points_m: {_format_outline(unfolded_points)}"
         )
 
-    # Edge parking derived from the legacy carrier-deck-v1 parking zones and
-    # the OSINT spotting practice: aircraft sit along the deck edge, noses
-    # inboard/forward, tails outboard, and the angled landing area stays clear.
-    #
-    # R1/R2: starboard launch-park row, nose forward toward CAT1/CAT2.
-    # BW:    bow recovery-park row, nose forward along the landing rollout.
-    # SP/SQ: stern/port launch-park rows, noses angled toward CAT3/CAT4.
+    # Keep operational IDs and row order while deriving every pose from the
+    # same reference calibration as the perimeter and numbered stations.
     slots: list[tuple[str, str, int, str, float, float, float]] = []
-    rows: list[tuple[str, str, list[str], tuple[float, float]]] = []
-
-    r1_ids = [f"R1{index:02d}" for index in range(1, 6)]
-    for index, x in enumerate((107.0, 130.0, 153.0, 176.0, 199.0)):
-        slots.append((r1_ids[index], "R1", index, "starboard", x, 21.0, 0.0))
-    rows.append(("R1", "starboard", r1_ids, (95.0, 21.0)))
-
-    r2_ids = [f"R2{index:02d}" for index in range(1, 5)]
-    # R2 is the non-launch recovery row.  The 43 m line leaves a clear tow lane
-    # between R1 and R2 for recovery-park -> launch-park moves.
-    for index, x in enumerate((107.0, 130.0, 153.0, 176.0)):
-        slots.append((r2_ids[index], "R2", index, "starboard", x, 43.0, 0.0))
-    rows.append(("R2", "starboard", r2_ids, (95.0, 43.0)))
-
-    bw_ids = [f"BW{index:02d}" for index in range(1, 5)]
-    for index, x in enumerate((212.0, 235.0, 258.0, 281.0)):
-        slots.append((bw_ids[index], "BW", index, "bow", x, 40.0, 0.0))
-    rows.append(("BW", "bow", bw_ids, (198.0, 40.0)))
-
-    sp_ids = ["SP01", "SP02"]
-    for index, x in enumerate((82.0, 56.0)):
-        slots.append((sp_ids[index], "SP", index, "stern", x, 40.0, 24.0))
-    rows.append(("SP", "stern", sp_ids, (95.0, 40.0)))
-
-    sq_ids = ["SQ01", "SQ02"]
-    for index, x in enumerate((82.0, 56.0)):
-        slots.append((sq_ids[index], "SQ", index, "stern", x, 60.0, 48.0))
-    rows.append(("SQ", "stern", sq_ids, (95.0, 60.0)))
-
-    # Two extra stern/port recovery spots for the recovery-park -> launch-park
-    # flow.  They sit far from the launch entrance, so recovery paths do not
-    # cross the launch spots.
-    slots.append(("SP04", "SP", 2, "stern", 38.0, 44.0, 48.0))
-    slots.append(("SP03", "SP", 3, "stern", 24.0, 44.0, 24.0))
-    # Replace the SP row with the four-slot order near -> far.
-    rows = [
-        ("SP", "stern", ["SP01", "SP02", "SP04", "SP03"], (95.0, 40.0))
-        if row[0] == "SP"
-        else row
-        for row in rows
-    ]
+    rows: list[tuple[str, str, list[str], list[float]]] = []
+    for row_id, entrance in reference["row_entrances"].items():
+        members = [item for item in reference["slots"] if item["row"] == row_id]
+        for index, item in enumerate(members):
+            x, y = metric(item["point_px"])
+            slots.append((item["id"], row_id, index, item["zone"], x, y,
+                          float(item["heading_deg"])))
+        rows.append((row_id, members[0]["zone"], [item["id"] for item in members],
+                     metric(entrance)))
 
     slot_lines: list[str] = []
+    roles_by_slot = {
+        item["id"]: item["roles"] for item in reference["slots"] if "roles" in item
+    }
     for slot_id, row_id, index, zone, x, y, heading in slots:
+        roles = roles_by_slot.get(slot_id)
+        role_text = ", roles: [" + ", ".join(roles) + "]" if roles else ""
         slot_lines.append(
             "  - {id: %s, row: %s, index: %d, zone: %s, pose: [%.3f, %.3f, %.3f], "
-            "supported_types: [J15, F35C, E2C]}"
-            % (slot_id, row_id, index, zone, x, y, heading)
+            "supported_types: [J15, F35C, E2C]%s}"
+            % (slot_id, row_id, index, zone, x, y, heading, role_text)
         )
 
     row_lines: list[str] = []
@@ -184,46 +161,49 @@ def main() -> None:
             % (row_id, zone, ", ".join(ids), entrance[0], entrance[1])
         )
 
-    keypoint_lines = [
-        "  - {id: recovery_entry, kind: recovery_entry, pose: [100.0, 50.0, 0.0]}",
-        "  - {id: K_STERN, kind: corridor_vertex, corridor: stern_lane, pose: [86.0, 50.0, 0.0]}",
-        "  - {id: K_STERN_LOW, kind: corridor_vertex, corridor: stern_lane, pose: [86.0, 26.0, 0.0]}",
-        "  - {id: K_STERN_HIGH, kind: corridor_vertex, corridor: stern_lane, pose: [86.0, 65.0, 0.0]}",
-        "  - {id: K_WAIST, kind: corridor_vertex, corridor: waist_lane, pose: [98.0, 26.0, 0.0]}",
-        "  - {id: K_ROW_A_END, kind: corridor_vertex, corridor: waist_lane, pose: [212.0, 16.0, 0.0]}",
-        "  - {id: K_BOW_CENTER, kind: corridor_vertex, corridor: bow_lane, pose: [210.0, 52.0, 0.0]}",
-        "  - {id: K_BOW, kind: corridor_vertex, corridor: bow_lane, pose: [255.0, 50.0, 0.0]}",
-        "  - {id: K_ROW_B_EAST, kind: corridor_vertex, corridor: bow_lane, pose: [280.0, 36.0, 0.0]}",
-        "  - {id: K_CAT3, kind: corridor_vertex, corridor: launch_lane, pose: [150.0, 62.0, 0.0]}",
-        "  - {id: K_CAT4, kind: corridor_vertex, corridor: launch_lane, pose: [120.0, 72.0, 0.0]}",
-    ]
+    keypoint_lines = []
+    for item in reference["keypoints"]:
+        x, y = metric(item["point_px"])
+        corridor = f", corridor: {item['corridor']}" if "corridor" in item else ""
+        keypoint_lines.append(
+            f"  - {{id: {item['id']}, kind: {item['kind']}{corridor}, "
+            f"pose: [{x:.4f}, {y:.4f}, 0.0]}}"
+        )
 
-    runway_lines = [
-        "  - {id: CAT1, entry_pose: [183.444, 25.634, 4.46], heading_deg: 4.46, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}",
-        "  - {id: CAT2, entry_pose: [183.405, 45.887, 1.45], heading_deg: 1.45, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}",
-        "  - {id: CAT3, entry_pose: [101.070, 59.082, 5.55], heading_deg: 5.55, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}",
-        "  - {id: CAT4, entry_pose: [87.133, 71.867, 0.0], heading_deg: 0.0, launch_duration_min: 1.0, width_m: 6.0, takeoff_roll_m: 100.0, climb_out_m: 100.0}",
-    ]
+    runway_lines = []
+    for item in reference["runways"]:
+        x, y, heading = item["entry_pose_m"]
+        runway_lines.append(
+            f"  - {{id: {item['id']}, entry_pose: [{x:.4f}, {y:.4f}, {heading:.4f}], "
+            f"heading_deg: {heading:.4f}, launch_duration_min: 1.0, width_m: 6.0, "
+            "takeoff_roll_m: 100.0, climb_out_m: 100.0}"
+        )
+
+    station_lines = []
+    for item in reference["stations"]:
+        x, y = metric(item["point_px"])
+        dx, dy = item["direction_px"]
+        heading = math.degrees(math.atan2(-dy * scale_y, dx * scale_x)) % 360.0
+        station_lines.append(
+            f"    - {{id: {item['id']}, pose: [{x:.4f}, {y:.4f}, {heading:.4f}]}}"
+        )
 
     polygon_text = "\n".join(f"    - [{x:g}, {y:g}]" for x, y in polygon)
     island_text = "\n".join(f"    - [{x:g}, {y:g}]" for x, y in island)
 
-    text = f"""# V2 finite-slot deck catalogue.
+    text = f"""# V2 finite-slot deck catalogue, aligned to the user reference drawing.
 #
-# Deck polygon and folded silhouettes: the existing carrier-deck-v1 OSINT
-# profile (configs/carrier_deck_v1_geometry.yaml), 15 px/m calibration.
-# Island footprint: 30 m x 10 m per the expert brief.
-# Slots follow the legacy carrier-deck-v1 parking zones and the OSINT spotting
-# practice: edge parking, noses inboard/forward, tails toward the edge, and the
-# angled landing area between the foul lines left clear.
-# Slot cells: 22 m x 12 m planning envelope; aircraft silhouettes remain the
-# original folded outlines, so the cell is only a reservation envelope.
+# Geometry/poses: configs/deck_reference_layout.yaml (pixel anchors, x right/y down).
+# No drawing scale is available: preserve the existing 291.6 m x 70.1333 m
+# nominal calibration with independent x/y scales. Obscured edge is interpolated.
+# Folded silhouettes: frozen carrier-deck-v1 profile; planning cells 22 m x 12 m.
+# Keep slot IDs/row order so existing mission requests remain compatible.
 #
 # Regenerate with: py tools/build_v2_deck_config.py
 schema_version: 2
 name: deck_v2_291x70
 deck:
-  nominal_dimensions_m: [291.6, 70.1333]
+  nominal_dimensions_m: [{deck_length:g}, {deck_width:g}]
   polygon_m:
 {polygon_text}
   island_m:
@@ -272,9 +252,15 @@ task_rules:
     arm: [disarm]
     ins: [fuel, disarm, arm]
 metadata:
-  deck_source: carrier-deck-v1 digitised outline, 15 px/m
-  island_source: expert brief, 30 m x 10 m
-  slot_source: generated finite catalogue, 22 m x 12 m cells
+  deck_source: user reference drawing 1.png, red flight-deck perimeter
+  island_source: user reference drawing 1.png, starboard island footprint
+  slot_source: reference-aligned finite catalogue, 22 m x 12 m cells
+  reference_layout: configs/deck_reference_layout.yaml
+  calibration: existing nominal dimensions, independent x/y pixel scales
+  numbered_station_source: four yellow diagram circles, independent of runway entries
+  runway_source: planning entries retaining 100 m ground roll within the revised perimeter
+  reference_stations:
+{chr(10).join(station_lines)}
 """
     TARGET.write_text(text, encoding="utf-8")
     print(f"wrote {TARGET}")

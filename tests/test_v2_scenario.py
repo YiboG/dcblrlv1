@@ -3,11 +3,27 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 from deck_rl_v2.geometry import validate_layout
 from deck_rl_v2.scenario import _parse_slots, load_scenario_v2
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+
+
+@pytest.fixture(scope="module")
+def reference_layout():
+    return yaml.safe_load((CONFIGS / "deck_reference_layout.yaml").read_text(encoding="utf-8"))
+
+
+def _reference_point_m(reference, pixel):
+    left, top, right, bottom = reference["pixel_bounds"]
+    length, width = reference["dimensions_m"]
+    origin_x, origin_y = reference["origin_m"]
+    return (
+        origin_x + (pixel[0] - left) * length / (right - left),
+        origin_y + (bottom - pixel[1]) * width / (bottom - top),
+    )
 
 
 @pytest.mark.parametrize(
@@ -113,6 +129,51 @@ def test_heading_is_normalised() -> None:
 
 
 def test_nominal_dimensions_match_the_digitised_profile(scenario_4) -> None:
-    length, width = scenario_4.nominal_dimensions_m
-    assert 290.0 < length < 293.0
-    assert 69.5 < width < 71.0
+    assert scenario_4.nominal_dimensions_m == pytest.approx((291.6, 70.1333))
+
+
+@pytest.mark.parametrize(
+    "scenario_attribute,reference_attribute",
+    [("deck_polygon", "polygon_px"), ("island_polygon", "island_px")],
+)
+def test_outline_and_island_follow_reference_calibration(
+    scenario_4, reference_layout, scenario_attribute, reference_attribute
+) -> None:
+    actual = getattr(scenario_4, scenario_attribute)
+    pixels = reference_layout[reference_attribute]
+    assert len(actual) == len(pixels)
+    for point, pixel in zip(actual, pixels):
+        # The generated catalogue stores metre coordinates to millimetres.
+        assert point == pytest.approx(_reference_point_m(reference_layout, pixel), abs=0.0006)
+
+
+def test_reference_calibration_inverts_image_y_and_preserves_deck_size(reference_layout) -> None:
+    left, top, right, bottom = reference_layout["pixel_bounds"]
+    origin_x, origin_y = reference_layout["origin_m"]
+    assert _reference_point_m(reference_layout, (left, bottom)) == pytest.approx((origin_x, origin_y))
+    assert _reference_point_m(reference_layout, (right, top)) == pytest.approx(
+        (origin_x + 291.6, origin_y + 70.1333)
+    )
+
+
+@pytest.mark.parametrize(
+    "runway_id,pixel",
+    [
+        ("CAT1", (1304, 270)),
+        ("CAT2", (1056, 99)),
+        ("CAT3", (803, 142)),
+        ("CAT4", (201, 203)),
+    ],
+)
+def test_numbered_reference_stations_match_yellow_circles(
+    scenario_4, reference_layout, runway_id, pixel
+) -> None:
+    reference_station = next(item for item in reference_layout["stations"] if item["id"] == runway_id)
+    assert tuple(reference_station["point_px"]) == pixel
+    station = next(
+        item for item in scenario_4.metadata["reference_stations"] if item["id"] == runway_id
+    )
+    assert tuple(station["pose"][:2]) == pytest.approx(
+        _reference_point_m(reference_layout, pixel), abs=0.0001
+    )
+    assert station["pose"][2] == pytest.approx(0.0)

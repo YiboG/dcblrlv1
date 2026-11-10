@@ -205,9 +205,11 @@ def write_layout_svg(
         f'<polygon points="{_polygon_points(island, xs, ys)}" fill="#475569" '
         f'stroke="#1e293b" stroke-width="1"/>'
     )
+    island_label = island.representative_point()
     parts.append(
-        f'<text x="{xs(75.5):.1f}" y="{ys(17.5):.1f}" font-size="9" fill="#f8fafc" '
-        f'text-anchor="middle">{LEGEND_ISLAND}</text>'
+        f'<text x="{xs(island_label.x):.1f}" y="{ys(island_label.y):.1f}" '
+        f'font-size="9" fill="#f8fafc" text-anchor="middle" '
+        f'dominant-baseline="middle">{LEGEND_ISLAND}</text>'
     )
 
     # Slot cells.
@@ -249,6 +251,30 @@ def write_layout_svg(
         parts.append(
             f'<text x="{xs(keypoint.pose.x) + 4:.1f}" y="{ys(keypoint.pose.y) - 4:.1f}" '
             f'font-size="6" fill="#0f766e">{_escape(keypoint_label(keypoint.id))}</text>'
+        )
+
+    # Reference-drawing stations are visual landmarks, independent of the
+    # operational runway entrances and routing graph.
+    for station in scenario.metadata.get("reference_stations", ()):
+        station_id = str(station["id"])
+        pose = station["pose"]
+        cx, cy = xs(pose[0]), ys(pose[1])
+        theta = math.radians(pose[2] if len(pose) > 2 else 0.0)
+        dx, dy = math.cos(theta), -math.sin(theta)
+        parts.append(f'<g data-reference-station="{_escape(station_id)}">')
+        parts.append(
+            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="10" fill="none" '
+            f'stroke="#eab308" stroke-width="1.8" stroke-dasharray="5 3"/>'
+        )
+        parts.append(
+            f'<text x="{cx:.1f}" y="{cy:.1f}" font-size="9" '
+            f'fill="#ca8a04" text-anchor="middle" dominant-baseline="middle">'
+            f'{_escape(station_id.removeprefix("CAT"))}</text>'
+        )
+        parts.append(
+            f'<line x1="{cx + 10 * dx:.1f}" y1="{cy + 10 * dy:.1f}" '
+            f'x2="{cx + 36 * dx:.1f}" y2="{cy + 36 * dy:.1f}" '
+            f'stroke="#eab308" stroke-width="2"/></g>'
         )
 
     # Runways.

@@ -14,7 +14,7 @@ import math
 from dataclasses import dataclass
 from typing import Iterable
 
-from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry import Polygon
 from shapely.prepared import prep
 
 from deck_rl.curves import (
@@ -90,7 +90,10 @@ class PathNetwork:
 
         deck = deck_polygon(scenario).buffer(-self.margin_m)
         island = island_polygon(scenario).buffer(scenario.clearance_m)
-        self._allowed = prep(MultiPolygon([deck.difference(island)]))
+        # Insetting a detailed deck can split narrow edge features into
+        # multiple polygons.  Preserve every component without nesting a
+        # MultiPolygon inside another MultiPolygon.
+        self._allowed = prep(deck.difference(island))
 
         self.edges: dict[str, list[NetworkEdge]] = {node_id: [] for node_id in self.nodes}
         self._build_edges()

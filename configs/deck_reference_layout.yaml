@@ -1,0 +1,136 @@
+# Digitised from the user-supplied 1798 x 554 reference drawing (1.png).
+# Pixel coordinates are x right / y down; headings below use metric x right /
+# y up. The drawing has no scale, so retain the existing nominal deck size.
+# Trace the red flight-deck perimeter, excluding the grey hull/sponsons.
+# The obscured upper edge is joined between its visible endpoints.
+source: user reference drawing 1.png, 2026-11-10
+source_image: assets/deck/reference_layout_20261110.png
+image_size_px: [1798, 554]
+pixel_bounds: [39, 31, 1689, 497]
+origin_m: [7.9333, 10.3333]
+dimensions_m: [291.6, 70.1333]
+polygon_px:
+  - [39, 153]
+  - [206, 137]
+  - [206, 105]
+  - [211, 100]
+  - [230, 100]
+  - [230, 76]
+  - [266, 69]
+  - [275, 56]
+  - [879, 56]
+  - [879, 50]
+  - [968, 31]
+  - [1113, 31]
+  - [1182, 173]
+  - [1689, 223]
+  - [1689, 343]
+  - [1232, 390]
+  - [1232, 410]
+  - [1215, 430]
+  - [1181, 433]
+  - [1148, 433]
+  - [1148, 425]
+  - [1034, 425]
+  - [1034, 466]
+  - [1012, 466]
+  - [992, 471]
+  - [945, 471]
+  - [923, 466]
+  - [916, 475]
+  - [830, 475]
+  - [830, 489]
+  - [825, 497]
+  - [794, 497]
+  - [786, 490]
+  - [786, 475]
+  - [688, 475]
+  - [688, 493]
+  - [683, 497]
+  - [670, 497]
+  - [665, 493]
+  - [665, 482]
+  - [482, 482]
+  - [474, 466]
+  - [452, 471]
+  - [408, 471]
+  - [384, 466]
+  - [211, 466]
+  - [211, 461]
+  - [176, 461]
+  - [176, 429]
+  - [126, 429]
+  - [126, 412]
+  - [64, 412]
+  - [58, 351]
+island_px:
+  - [519, 417]
+  - [527, 412]
+  - [830, 412]
+  - [839, 417]
+  - [839, 460]
+  - [830, 467]
+  - [527, 467]
+  - [519, 460]
+# Keep the existing 19 identifiers and five operational rows. Parking poses
+# follow the edge/waist spotting marks, moved inboard where the full folded
+# silhouette needs the project's 1 m clearance. These are planning positions,
+# not an assertion of survey accuracy or a literal transcription of every mark.
+slots:
+  - {id: R101, row: R1, zone: starboard, point_px: [510, 335], heading_deg: 55}
+  - {id: R102, row: R1, zone: starboard, point_px: [620, 313], heading_deg: 55}
+  - {id: R103, row: R1, zone: starboard, point_px: [730, 293], heading_deg: 55}
+  - {id: R104, row: R1, zone: starboard, point_px: [880, 345], heading_deg: 60}
+  - {id: R105, row: R1, zone: starboard, point_px: [1100, 317], heading_deg: 90}
+  - {id: R201, row: R2, zone: starboard, point_px: [430, 116], heading_deg: 0}
+  - {id: R202, row: R2, zone: starboard, point_px: [565, 105], heading_deg: 0}
+  - {id: R203, row: R2, zone: starboard, point_px: [700, 94], heading_deg: 0}
+  - {id: R204, row: R2, zone: starboard, point_px: [835, 100], heading_deg: 0}
+  - {id: BW01, row: BW, zone: bow, point_px: [1216.3, 236.75], heading_deg: 0}
+  - {id: BW02, row: BW, zone: bow, point_px: [1345, 315], heading_deg: 0}
+  - {id: BW03, row: BW, zone: bow, point_px: [1480, 300], heading_deg: 0}
+  - {id: BW04, row: BW, zone: bow, point_px: [1610, 285], heading_deg: 0}
+  - {id: SP01, row: SP, zone: stern, point_px: [500, 205], heading_deg: 0, roles: [corridor]}
+  - {id: SP02, row: SP, zone: stern, point_px: [365, 385], heading_deg: 70, roles: [launch_slot]}
+  - {id: SP04, row: SP, zone: stern, point_px: [275, 355], heading_deg: 70}
+  - {id: SP03, row: SP, zone: stern, point_px: [160, 310], heading_deg: 60}
+  - {id: SQ01, row: SQ, zone: stern, point_px: [335, 175], heading_deg: 330, roles: [launch_slot]}
+  - {id: SQ02, row: SQ, zone: stern, point_px: [170, 207], heading_deg: 330, roles: [launch_slot]}
+row_entrances:
+  R1: [470, 270]
+  R2: [350, 100]
+  BW: [1110, 280]
+  SP: [430, 300]
+  SQ: [430, 205]
+keypoints:
+  - {id: recovery_entry, kind: recovery_entry, point_px: [320, 240]}
+  - {id: K_STERN, kind: corridor_vertex, corridor: stern_lane, point_px: [430, 280]}
+  - {id: K_STERN_LOW, kind: corridor_vertex, corridor: stern_lane, point_px: [455, 345]}
+  - {id: K_STERN_HIGH, kind: corridor_vertex, corridor: stern_lane, point_px: [350, 235]}
+  - {id: K_WAIST, kind: corridor_vertex, corridor: waist_lane, point_px: [640, 230]}
+  - {id: K_ROW_A_END, kind: corridor_vertex, corridor: waist_lane, point_px: [1030, 280]}
+  - {id: K_BOW_CENTER, kind: corridor_vertex, corridor: bow_lane, point_px: [1110, 280]}
+  - {id: K_BOW, kind: corridor_vertex, corridor: bow_lane, point_px: [1400, 280]}
+  - {id: K_ROW_B_EAST, kind: corridor_vertex, corridor: bow_lane, point_px: [1550, 280]}
+  - {id: K_CAT3, kind: corridor_vertex, corridor: launch_lane, point_px: [740, 190]}
+  - {id: K_CAT4, kind: corridor_vertex, corridor: launch_lane, point_px: [350, 270]}
+  - {id: K_PORT_LOW, kind: corridor_vertex, corridor: stern_lane, point_px: [277, 272]}
+  - {id: K_PORT_WEST, kind: corridor_vertex, corridor: stern_lane, point_px: [230, 272]}
+  - {id: K_WAIST_NORTH, kind: corridor_vertex, corridor: waist_lane, point_px: [965, 180]}
+  - {id: K_WAIST_NORTHWEST, kind: corridor_vertex, corridor: waist_lane, point_px: [590, 180]}
+  - {id: K_BOW_HIGH, kind: corridor_vertex, corridor: bow_lane, point_px: [1216.3, 236.75]}
+# The four numbered yellow circles are independent diagram markers. Their
+# offset labels are not interpreted as physical catapult entry positions.
+stations:
+  - {id: CAT1, point_px: [1304, 270], direction_px: [1, 0]}
+  - {id: CAT2, point_px: [1056, 99], direction_px: [1, 0]}
+  - {id: CAT3, point_px: [803, 142], direction_px: [1, 0]}
+  - {id: CAT4, point_px: [201, 203], direction_px: [1, 0]}
+# Operational entries preserve 100 m of clear ground-roll geometry. They are
+# planning approximations derived from the previous catalogue, repositioned
+# where required by the new perimeter; not surveyed catapult coordinates.
+runways:
+  - {id: CAT1, entry_pose_m: [183.444, 29.5, 6.0]}
+  - {id: CAT2, entry_pose_m: [183.405, 44.0, 1.45]}
+  - {id: CAT3, entry_pose_m: [94.0, 57.7, 1.0]}
+  - {id: CAT4, entry_pose_m: [61.0, 71.3, 0.0]}

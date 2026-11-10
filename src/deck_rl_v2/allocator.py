@@ -205,6 +205,9 @@ def _build_travel(
         type_name: _travel_matrix(scenario, network)
         for type_name, network in networks.items()
     }
+    recovery_slots = {
+        slot.id for slot in scenario.slots if "recovery_slot" in slot.roles
+    }
     travel: dict[str, dict[str, TravelOption]] = {}
     for aircraft in scenario.fleet:
         options = matrix_by_type[aircraft.type_name][aircraft.id]
@@ -213,6 +216,7 @@ def _build_travel(
             for slot_id, option in options.items()
             if (aircraft.id, slot_id) not in forbidden
             and slot_id not in scenario.deck_slot_ids
+            and slot_id in recovery_slots
         }
     return travel
 

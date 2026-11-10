@@ -86,6 +86,11 @@ KEYPOINT_LABELS = {
     "K_ROW_B_EAST": "艏部东端",
     "K_CAT3": "三号起飞道口",
     "K_CAT4": "四号起飞道口",
+    "K_PORT_LOW": "艉部内侧通道",
+    "K_PORT_WEST": "艉部西侧通道",
+    "K_WAIST_NORTH": "舰腰上侧通道",
+    "K_WAIST_NORTHWEST": "舰腰西侧通道",
+    "K_BOW_HIGH": "舰艏入口通道",
 }
 
 STATUS_LABELS = {
