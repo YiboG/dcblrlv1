@@ -136,9 +136,9 @@ slots:
   - {id: SP01, row: SP, index: 0, zone: stern, pose: [89.405, 54.279, 0.000], supported_types: [J15, F35C, E2C], roles: [corridor]}
   - {id: SP02, row: SP, index: 1, zone: stern, pose: [65.546, 28.694, 70.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
   - {id: SP04, row: SP, index: 2, zone: stern, pose: [49.641, 31.704, 70.000], supported_types: [J15, F35C, E2C]}
-  - {id: SP03, row: SP, index: 3, zone: stern, pose: [29.317, 38.477, 60.000], supported_types: [J15, F35C, E2C]}
+  - {id: SP03, row: SP, index: 3, zone: stern, pose: [27.992, 36.671, 75.000], supported_types: [J15, F35C, E2C]}
   - {id: SQ01, row: SQ, index: 0, zone: stern, pose: [58.495, 57.004, 330.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
-  - {id: SQ02, row: SQ, index: 1, zone: stern, pose: [31.085, 53.978, 330.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
+  - {id: SQ02, row: SQ, index: 1, zone: stern, pose: [31.085, 53.978, 345.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
 rows:
   - {id: R1, zone: starboard, slot_ids: [R101, R102, R103, R104, R105], entrance_pose: [84.103, 44.497, 0.0]}
   - {id: R2, zone: starboard, slot_ids: [R201, R202, R203, R204], entrance_pose: [62.895, 70.082, 0.0]}
