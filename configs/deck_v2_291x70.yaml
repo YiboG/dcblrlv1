@@ -127,17 +127,17 @@ slots:
   - {id: R105, row: R1, index: 4, zone: starboard, pose: [195.441, 37.423, 90.000], supported_types: [J15, F35C, E2C]}
   - {id: R201, row: R2, index: 0, zone: starboard, pose: [77.034, 67.674, 0.000], supported_types: [J15, F35C, E2C]}
   - {id: R202, row: R2, index: 1, zone: starboard, pose: [100.892, 69.330, 0.000], supported_types: [J15, F35C, E2C]}
-  - {id: R203, row: R2, index: 2, zone: starboard, pose: [124.750, 70.985, 0.000], supported_types: [J15, F35C, E2C]}
+  - {id: R203, row: R2, index: 2, zone: starboard, pose: [124.750, 69.495, 0.000], supported_types: [J15, F35C, E2C]}
   - {id: R204, row: R2, index: 3, zone: starboard, pose: [148.608, 70.082, 0.000], supported_types: [J15, F35C, E2C]}
   - {id: BW01, row: BW, index: 0, zone: bow, pose: [215.994, 49.501, 0.000], supported_types: [J15, F35C, E2C]}
   - {id: BW02, row: BW, index: 1, zone: bow, pose: [238.739, 37.724, 0.000], supported_types: [J15, F35C, E2C]}
   - {id: BW03, row: BW, index: 2, zone: bow, pose: [262.597, 39.982, 0.000], supported_types: [J15, F35C, E2C]}
   - {id: BW04, row: BW, index: 3, zone: bow, pose: [285.572, 42.239, 0.000], supported_types: [J15, F35C, E2C]}
   - {id: SP01, row: SP, index: 0, zone: stern, pose: [89.405, 54.279, 0.000], supported_types: [J15, F35C, E2C], roles: [corridor]}
-  - {id: SP02, row: SP, index: 1, zone: stern, pose: [65.546, 27.189, 70.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
+  - {id: SP02, row: SP, index: 1, zone: stern, pose: [65.546, 28.694, 70.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
   - {id: SP04, row: SP, index: 2, zone: stern, pose: [49.641, 31.704, 70.000], supported_types: [J15, F35C, E2C]}
   - {id: SP03, row: SP, index: 3, zone: stern, pose: [29.317, 38.477, 60.000], supported_types: [J15, F35C, E2C]}
-  - {id: SQ01, row: SQ, index: 0, zone: stern, pose: [60.245, 58.794, 330.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
+  - {id: SQ01, row: SQ, index: 0, zone: stern, pose: [58.495, 57.004, 330.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
   - {id: SQ02, row: SQ, index: 1, zone: stern, pose: [31.085, 53.978, 330.000], supported_types: [J15, F35C, E2C], roles: [launch_slot]}
 rows:
   - {id: R1, zone: starboard, slot_ids: [R101, R102, R103, R104, R105], entrance_pose: [84.103, 44.497, 0.0]}

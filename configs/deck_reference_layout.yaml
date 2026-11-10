@@ -84,17 +84,17 @@ slots:
   - {id: R105, row: R1, zone: starboard, point_px: [1100, 317], heading_deg: 90}
   - {id: R201, row: R2, zone: starboard, point_px: [430, 116], heading_deg: 0}
   - {id: R202, row: R2, zone: starboard, point_px: [565, 105], heading_deg: 0}
-  - {id: R203, row: R2, zone: starboard, point_px: [700, 94], heading_deg: 0}
+  - {id: R203, row: R2, zone: starboard, point_px: [700.0, 103.9], heading_deg: 0}
   - {id: R204, row: R2, zone: starboard, point_px: [835, 100], heading_deg: 0}
-  - {id: BW01, row: BW, zone: bow, point_px: [1216.3, 236.75], heading_deg: 0}
+  - {id: BW01, row: BW, zone: bow, point_px: [1219.2, 226.8], heading_deg: 0}
   - {id: BW02, row: BW, zone: bow, point_px: [1345, 315], heading_deg: 0}
   - {id: BW03, row: BW, zone: bow, point_px: [1480, 300], heading_deg: 0}
-  - {id: BW04, row: BW, zone: bow, point_px: [1610, 285], heading_deg: 0}
+  - {id: BW04, row: BW, zone: bow, point_px: [1615.3, 285.0], heading_deg: 0}
   - {id: SP01, row: SP, zone: stern, point_px: [500, 205], heading_deg: 0, roles: [corridor]}
-  - {id: SP02, row: SP, zone: stern, point_px: [365, 385], heading_deg: 70, roles: [launch_slot]}
+  - {id: SP02, row: SP, zone: stern, point_px: [365.0, 375.0], heading_deg: 70, roles: [launch_slot]}
   - {id: SP04, row: SP, zone: stern, point_px: [275, 355], heading_deg: 70}
-  - {id: SP03, row: SP, zone: stern, point_px: [160, 310], heading_deg: 60}
-  - {id: SQ01, row: SQ, zone: stern, point_px: [335, 175], heading_deg: 330, roles: [launch_slot]}
+  - {id: SP03, row: SP, zone: stern, point_px: [146.9, 329.8], heading_deg: 60}
+  - {id: SQ01, row: SQ, zone: stern, point_px: [325.1, 186.9], heading_deg: 330, roles: [launch_slot]}
   - {id: SQ02, row: SQ, zone: stern, point_px: [170, 207], heading_deg: 330, roles: [launch_slot]}
 row_entrances:
   R1: [470, 270]
