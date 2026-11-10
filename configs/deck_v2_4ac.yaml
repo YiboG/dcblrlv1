@@ -1,0 +1,7 @@
+extends: deck_v2_291x70.yaml
+name: deck_v2_4ac
+fleet:
+  - {id: P01, type: J15, recovery_order: 1, launch_required: true, fuel_tons: 3.0, weapon_type: A, tasks: [fuel, disarm, arm, ins]}
+  - {id: P02, type: F35C, recovery_order: 2, launch_required: true, fuel_tons: 4.0, weapon_type: B, tasks: [fuel, disarm, arm, ins]}
+  - {id: P03, type: E2C, recovery_order: 3, launch_required: true, fuel_tons: 2.0, weapon_type: A, tasks: [fuel, disarm, arm, ins]}
+  - {id: P04, type: J15, recovery_order: 4, launch_required: true, fuel_tons: 3.5, weapon_type: C, tasks: [fuel, disarm, arm, ins]}

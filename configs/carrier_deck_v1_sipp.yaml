@@ -1,0 +1,17 @@
+# Integer-time SIPP towing baseline with full-envelope validation.
+extends: carrier_deck_v1_physical_v2.yaml
+name: carrier_deck_v1_sipp_grid
+
+environment:
+  enforce_full_aircraft_envelope: true
+  motion_planner:
+    planner_mode: sipp_grid
+    tow_grid_resolution_m: 4.0
+    tow_grid_max_expansions: 50000
+    sipp_time_step_min: 0.1
+    sipp_max_time_min: 240.0
+    sipp_heuristic_weight: 1.5
+
+operations:
+  # Bound evaluated targets per aircraft without changing legacy profiles.
+  max_relocation_attempts: 16

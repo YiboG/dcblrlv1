@@ -1,0 +1,186 @@
+
+=== foundation_l2d: Learning to Dispatch for Job Shop Scheduling via Deep Reinforcement Learning ===
+[arXiv] 检索中：Learning to Dispatch for Job Shop Scheduling via Deep Reinforcement Learning（国内网络可能较慢，请耐心等待）
+[Semantic Scholar] 检索中：Learning to Dispatch for Job Shop Scheduling via Deep Reinforcement Learning
+  [重试] S2 请求失败（RetryError），等待 20 秒后重试…
+[警告] Semantic Scholar 请求失败（未带 API key 时易 429 限流）：RetryError[<Future at 0x1b4c3353110 state=finished raised ConnectionRefusedError>]
+      可免费申请 API key：https://www.semanticscholar.org/product/api（写入环境变量 S2_API_KEY 或 ~/.lit_tools/config.json）
+[OpenAlex] 检索中：Learning to Dispatch for Job Shop Scheduling via Deep Reinforcement Learning
+已保存 11 条 → D:\project\dcblrlv1\文献\unified_rl\foundation_l2d.csv
+
+检索完成：11 条（已去重）
+#    标题                                                        年份    来源     被引    标识                    
+------------------------------------------------------------------------------------------------------------------
+1    Learning to Dispatch for Job Shop Scheduling via Deep Rei…  2020    openal…  286     10.48550/arxiv.2010.123…
+2    Learning to Dispatch for Flexible Job Shop Scheduling Bas…  2024    openal…  20      10.1109/access.2024.338…
+3    Value Bonuses using Ensemble Errors for Exploration in Re…  2026    arxiv    -       2602.12375v1            
+4    The Open Ant: A Robot Platform for Reinforcement Learning…  2026    arxiv    -       2607.18488v1            
+5    Offline Reinforcement Learning for Learning to Dispatch f…  2024    arxiv    -       2409.10589v4            
+6    Job Shop Scheduling via Deep Reinforcement Learning: a Se…  2023    arxiv    -       2308.01797v1            
+7    Solving the Job Shop Scheduling Problem with Ant Colony O…  2022    arxiv    -       2209.05284v1            
+8    The Modern Mathematics of Deep Learning                     2021    arxiv    -       10.1017/9781009025096.0…
+9    Inductive-bias-driven Reinforcement Learning For Efficien…  2019    arxiv    -       1909.02119v2            
+10   ChainerRL: A Deep Reinforcement Learning Library            2019    arxiv    -       1912.03905v2            
+11   Classifying Options for Deep Reinforcement Learning         2016    arxiv    -       1604.08153v3            
+=== foundation_l2d exit=0 ===
+
+=== foundation_primal: PRIMAL Pathfinding via Reinforcement and Imitation Multi-Agent Learning ===
+[arXiv] 检索中：PRIMAL Pathfinding via Reinforcement and Imitation Multi-Agent Learning（国内网络可能较慢，请耐心等待）
+[Semantic Scholar] 检索中：PRIMAL Pathfinding via Reinforcement and Imitation Multi-Agent Learning
+  [重试] S2 请求失败（RetryError），等待 20 秒后重试…
+[警告] Semantic Scholar 请求失败（未带 API key 时易 429 限流）：RetryError[<Future at 0x1a77f61f110 state=finished raised ConnectionRefusedError>]
+      可免费申请 API key：https://www.semanticscholar.org/product/api（写入环境变量 S2_API_KEY 或 ~/.lit_tools/config.json）
+[OpenAlex] 检索中：PRIMAL Pathfinding via Reinforcement and Imitation Multi-Agent Learning
+已保存 12 条 → D:\project\dcblrlv1\文献\unified_rl\foundation_primal.csv
+
+检索完成：12 条（已去重）
+#    标题                                                        年份    来源     被引    标识                    
+------------------------------------------------------------------------------------------------------------------
+1    PRIMAL: Pathfinding via Reinforcement and Imitation Multi…  2019    openal…  423     10.1109/lra.2019.2903261
+2    PRIMAL$_2$: Pathfinding Via Reinforcement and Imitation M…  2021    openal…  181     10.1109/lra.2021.3062803
+3    Interference-Aware K-Step Reachable Communication in Mult…  2026    arxiv    -       2603.15054v1            
+4    Learning the Value Systems of Agents with Preference-base…  2026    arxiv    -       10.1007/s10458-026-0973…
+5    The Open Ant: A Robot Platform for Reinforcement Learning…  2026    arxiv    -       2607.18488v1            
+6    Learning Bilateral Team Formation in Cooperative Multi-Ag…  2025    arxiv    -       2506.20039v1            
+7    AOAD-MAT: Transformer-based multi-agent deep reinforcemen…  2025    arxiv    -       10.1007/978-3-032-13562…
+8    A Survey of Multi-Agent Deep Reinforcement Learning with …  2022    arxiv    -       2203.08975v2            
+9    Variational Policy Propagation for Multi-agent Reinforcem…  2020    arxiv    -       2004.08883v4            
+10   Re-conceptualising the Language Game Paradigm in the Fram…  2020    arxiv    -       2004.04722v1            
+11   Accelerating Training in Pommerman with Imitation and Rei…  2019    arxiv    -       1911.04947v2            
+12   ACCNet: Actor-Coordinator-Critic Net for "Learning-to-Com…  2017    arxiv    -       1706.03235v3            
+=== foundation_primal exit=0 ===
+
+=== foundation_sipp: Safe Interval Path Planning for Dynamic Environments ===
+[arXiv] 检索中：Safe Interval Path Planning for Dynamic Environments（国内网络可能较慢，请耐心等待）
+[Semantic Scholar] 检索中：Safe Interval Path Planning for Dynamic Environments
+  [重试] S2 请求失败（RetryError），等待 20 秒后重试…
+[警告] Semantic Scholar 请求失败（未带 API key 时易 429 限流）：RetryError[<Future at 0x13dc5aef110 state=finished raised ConnectionRefusedError>]
+      可免费申请 API key：https://www.semanticscholar.org/product/api（写入环境变量 S2_API_KEY 或 ~/.lit_tools/config.json）
+[OpenAlex] 检索中：Safe Interval Path Planning for Dynamic Environments
+已保存 13 条 → D:\project\dcblrlv1\文献\unified_rl\foundation_sipp.csv
+
+检索完成：13 条（已去重）
+#    标题                                                        年份    来源     被引    标识                    
+------------------------------------------------------------------------------------------------------------------
+1    SIPP: Safe interval path planning for dynamic environments  2011    openal…  363     10.1109/icra.2011.59803…
+2    Anytime Safe Interval Path Planning for dynamic environme…  2012    openal…  73      10.1109/iros.2012.63861…
+3    Path Planning with Motion Primitives in Dynamic Environme…  2026    arxiv    -       10.1007/978-3-032-34387…
+4    StochSIPP: Safe Interval Path Planning in Stochastic Dyna…  2026    arxiv    -       2608.00792v1            
+5    A Hierarchical Segment-based Safe Interval Path Planning …  2026    openal…  0       10.5302/j.icros.2026.26…
+6    Safe Interval Randomized Path Planning For Manipulators     2024    arxiv    -       2412.19567v2            
+7    Safe Interval Motion Planning for Quadrotors in Dynamic E…  2024    arxiv    -       2409.10647v2            
+8    Safe Interval Path Planning With Kinodynamic Constraints    2023    arxiv    -       2302.00776v1            
+9    Multirotor Planning in Dynamic Environments using Tempora…  2022    arxiv    -       2208.06950v2            
+10   Predicted Composite Signed-Distance Fields for Real-Time …  2020    arxiv    -       2008.00969v2            
+11   Revisiting Bounded-Suboptimal Safe Interval Path Planning   2020    arxiv    -       2006.01195v1            
+12   Efficient Multivariate Bandit Algorithm with Path Planning  2019    arxiv    -       10.1109/ICTAI50040.2020…
+13   Combining Safe Interval Path Planning and Constrained Pat…  2019    arxiv    -       1906.06911v1            
+=== foundation_sipp exit=0 ===
+
+=== foundation_cbs: Conflict Based Search for Optimal Multi Agent Path Finding ===
+[arXiv] 检索中：Conflict Based Search for Optimal Multi Agent Path Finding（国内网络可能较慢，请耐心等待）
+[Semantic Scholar] 检索中：Conflict Based Search for Optimal Multi Agent Path Finding
+  [重试] S2 请求失败（RetryError），等待 20 秒后重试…
+[警告] Semantic Scholar 请求失败（未带 API key 时易 429 限流）：RetryError[<Future at 0x2aa061a3110 state=finished raised ConnectionRefusedError>]
+      可免费申请 API key：https://www.semanticscholar.org/product/api（写入环境变量 S2_API_KEY 或 ~/.lit_tools/config.json）
+[OpenAlex] 检索中：Conflict Based Search for Optimal Multi Agent Path Finding
+已保存 15 条 → D:\project\dcblrlv1\文献\unified_rl\foundation_cbs.csv
+
+检索完成：15 条（已去重）
+#    标题                                                        年份    来源     被引    标识                    
+------------------------------------------------------------------------------------------------------------------
+1    Conflict-Based Search For Optimal Multi-Agent Path Finding  2021    openal…  94      10.1609/aaai.v26i1.8140 
+2    Meta-Agent Conflict-Based Search For Optimal Multi-Agent …  2021    openal…  58      10.1609/socs.v3i1.18244 
+3    From Model-Based Screening to Data-Driven Surrogates: A M…  2026    arxiv    -       10.1007/978-3-032-39354…
+4    Absorbing State Phase Transitions in Multi-Agent Search     2026    arxiv    -       2609.38327v2            
+5    Conflict-Based Search for Multi Agent Path Finding with A…  2026    arxiv    -       2603.18866v2            
+6    AOC-CBS: Anytime-Optimal Continuous-time Conflict-Based S…  2026    openal…  0       10.48550/arxiv.2608.081…
+7    BCBS-AA: Bounded Sub-Optimal Conflict-Based Search for Mu…  2026    openal…  0       10.1609/socs.v19i1.43088
+8    Minimizing Makespan with Conflict-Based Search for Optima…  2025    openal…  0       10.65109/uzvl9464       
+9    A Survey of Multi-Agent Deep Reinforcement Learning with …  2022    arxiv    -       2203.08975v2            
+10   A Conflict-Based Search Framework for Multi-Objective Mul…  2021    arxiv    -       10.1109/TASE.2022.31831…
+11   Train Unit Shunting and Servicing: a Real-Life Applicatio…  2020    arxiv    -       2006.10422v1            
+12   Resolving Head-On Conflicts for Multi-Agent Path Finding …  2020    arxiv    -       2007.03575v1            
+13   Overview: Generalizations of Multi-Agent Path Finding to …  2017    arxiv    -       1702.05515v1            
+14   Resolving Spatial-Time Conflicts In A Set Of Any-angle Or…  2016    arxiv    -       1608.02763v1            
+15   A Methodology to Engineer and Validate Dynamic Multi-leve…  2013    arxiv    -       10.1007/978-3-642-38859…
+=== foundation_cbs exit=0 ===
+
+=== foundation_ecbs: Bounded Suboptimal Search for Multi Agent Path Finding ===
+[arXiv] 检索中：Bounded Suboptimal Search for Multi Agent Path Finding（国内网络可能较慢，请耐心等待）
+[Semantic Scholar] 检索中：Bounded Suboptimal Search for Multi Agent Path Finding
+  [重试] S2 请求失败（RetryError），等待 20 秒后重试…
+[警告] Semantic Scholar 请求失败（未带 API key 时易 429 限流）：RetryError[<Future at 0x22acc843110 state=finished raised ConnectionRefusedError>]
+      可免费申请 API key：https://www.semanticscholar.org/product/api（写入环境变量 S2_API_KEY 或 ~/.lit_tools/config.json）
+[OpenAlex] 检索中：Bounded Suboptimal Search for Multi Agent Path Finding
+已保存 13 条 → D:\project\dcblrlv1\文献\unified_rl\foundation_ecbs.csv
+
+检索完成：13 条（已去重）
+#    标题                                                        年份    来源     被引    标识                    
+------------------------------------------------------------------------------------------------------------------
+1    EECBS: A Bounded-Suboptimal Search for Multi-Agent Path F…  2021    openal…  230     10.1609/aaai.v35i14.174…
+2    Learning Node-Selection Strategies in Bounded-Suboptimal …  2021    openal…  13      10.65109/tvdb7648       
+3    CBS-Budget (CBSB): A complete and bounded suboptimal sear…  2025    openal…  9       10.1016/j.artint.2025.1…
+4    Finding Bounded Suboptimal Multi-Agent Path Planning Solu…  2021    openal…  5       10.1609/socs.v4i1.18303 
+5    ACBS: A Bounded-Suboptimal Multi-Agent Path Finding Solve…  2025    openal…  1       10.9734/ajrcos/2025/v18…
+6    Absorbing State Phase Transitions in Multi-Agent Search     2026    arxiv    -       2609.38327v2            
+7    New Mechanisms in Flex Distribution for Bounded Suboptima…  2025    arxiv    -       2507.17054v1            
+8    Accelerating Focal Search in Multi-Agent Path Finding wit…  2025    arxiv    -       2503.03779v2            
+9    AOAD-MAT: Transformer-based multi-agent deep reinforcemen…  2025    arxiv    -       10.1007/978-3-032-13562…
+10   A Survey of Multi-Agent Deep Reinforcement Learning with …  2022    arxiv    -       2203.08975v2            
+11   Train Unit Shunting and Servicing: a Real-Life Applicatio…  2020    arxiv    -       2006.10422v1            
+12   Overview: Generalizations of Multi-Agent Path Finding to …  2017    arxiv    -       1702.05515v1            
+13   A Methodology to Engineer and Validate Dynamic Multi-leve…  2013    arxiv    -       10.1007/978-3-642-38859…
+=== foundation_ecbs exit=0 ===
+
+=== foundation_dubins: On Curves of Minimal Length with a Constraint on Average Curvature ===
+[arXiv] 检索中：On Curves of Minimal Length with a Constraint on Average Curvature（国内网络可能较慢，请耐心等待）
+[Semantic Scholar] 检索中：On Curves of Minimal Length with a Constraint on Average Curvature
+  [重试] S2 请求失败（RetryError），等待 20 秒后重试…
+[警告] Semantic Scholar 请求失败（未带 API key 时易 429 限流）：RetryError[<Future at 0x1c7ea6ff110 state=finished raised ConnectionRefusedError>]
+      可免费申请 API key：https://www.semanticscholar.org/product/api（写入环境变量 S2_API_KEY 或 ~/.lit_tools/config.json）
+[OpenAlex] 检索中：On Curves of Minimal Length with a Constraint on Average Curvature
+已保存 11 条 → D:\project\dcblrlv1\文献\unified_rl\foundation_dubins.csv
+
+检索完成：11 条（已去重）
+#    标题                                                        年份    来源     被引    标识                    
+------------------------------------------------------------------------------------------------------------------
+1    On Curves of Minimal Length with a Constraint on Average …  1957    openal…  3051    10.2307/2372560         
+2    Deep Search for Joint Sources of Gravitational Waves and …  2026    arxiv    -       2601.07595v3            
+3    GWTC-5.0: Tests of General Relativity                       2026    arxiv    -       2607.19293v1            
+4    GWTC-5.0: Constraints on the Cosmic Expansion Rate and Mo…  2026    arxiv    -       2605.27227v2            
+5    Constraints on ultralight bosons from merging binary and …  2026    arxiv    -       2608.11620v1            
+6    GWTC-4.0: Methods for Identifying and Characterizing Grav…  2025    arxiv    -       10.3847/2041-8213/ae447b
+7    Ultralight vector dark matter search using data from the …  2024    arxiv    -       2403.03004v1            
+8    Swift-BAT GUANO follow-up of gravitational-wave triggers …  2024    arxiv    -       2407.12867v2            
+9    Search for High-energy Neutrinos from Binary Neutron Star…  2017    arxiv    -       10.3847/2041-8213/aa9aed
+10   Observation of the rare $B^0_s\toμ^+μ^-$ decay from the c…  2014    arxiv    -       10.1038/nature14474     
+11   Expected Performance of the ATLAS Experiment - Detector, …  2008    arxiv    -       0901.0512v4             
+=== foundation_dubins exit=0 ===
+
+=== foundation_reeds_shepp: Optimal paths for a car that goes both forwards and backwards ===
+[arXiv] 检索中：Optimal paths for a car that goes both forwards and backwards（国内网络可能较慢，请耐心等待）
+[Semantic Scholar] 检索中：Optimal paths for a car that goes both forwards and backwards
+  [重试] S2 请求失败（RetryError），等待 20 秒后重试…
+[警告] Semantic Scholar 请求失败（未带 API key 时易 429 限流）：RetryError[<Future at 0x17a876db110 state=finished raised ConnectionRefusedError>]
+      可免费申请 API key：https://www.semanticscholar.org/product/api（写入环境变量 S2_API_KEY 或 ~/.lit_tools/config.json）
+[OpenAlex] 检索中：Optimal paths for a car that goes both forwards and backwards
+已保存 11 条 → D:\project\dcblrlv1\文献\unified_rl\foundation_reeds_shepp.csv
+
+检索完成：11 条（已去重）
+#    标题                                                        年份    来源     被引    标识                    
+------------------------------------------------------------------------------------------------------------------
+1    Optimal paths for a car that goes both forwards and backw…  1990    openal…  1449    10.2140/pjm.1990.145.367
+2    Deep Search for Joint Sources of Gravitational Waves and …  2026    arxiv    -       2601.07595v3            
+3    GWTC-5.0: Tests of General Relativity                       2026    arxiv    -       2607.19293v1            
+4    GWTC-5.0: Observations from the Second Part of the Fourth…  2026    arxiv    -       2605.27225v3            
+5    Search for Compact Binary Coalescences with Sub-solar Mas…  2026    arxiv    -       2610.20276v1            
+6    GWTC-4.0: Methods for Identifying and Characterizing Grav…  2025    arxiv    -       10.3847/2041-8213/ae447b
+7    Ultralight vector dark matter search using data from the …  2024    arxiv    -       2403.03004v1            
+8    Swift-BAT GUANO follow-up of gravitational-wave triggers …  2024    arxiv    -       2407.12867v2            
+9    Search for High-energy Neutrinos from Binary Neutron Star…  2017    arxiv    -       10.3847/2041-8213/aa9aed
+10   Observation of the rare $B^0_s\toμ^+μ^-$ decay from the c…  2014    arxiv    -       10.1038/nature14474     
+11   Expected Performance of the ATLAS Experiment - Detector, …  2008    arxiv    -       0901.0512v4             
+=== foundation_reeds_shepp exit=0 ===
+
+Foundation search failures: 0

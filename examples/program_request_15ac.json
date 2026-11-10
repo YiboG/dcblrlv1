@@ -1,0 +1,16 @@
+{
+  "schema": "deck-v2-program/1",
+  "scenario": "configs/deck_v2_15ac.yaml",
+  "options": {
+    "time_limit_s": 60,
+    "seed": 7,
+    "max_repairs": 3,
+    "dt_min": 0.05,
+    "include_images": true,
+    "write_viewer": true,
+    "write_figure": true,
+    "two_phase": true
+  },
+  "output_dir": "output/v2/program_15ac",
+  "relocations": []
+}

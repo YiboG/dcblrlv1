@@ -1,0 +1,159 @@
+# Physical-geometry alignment profile for carrier-deck-v1.
+#
+# The source environment is pixel-native.  This profile formalizes the confirmed
+# 15 px/m calibration (24 px/s == 1.6 m/s) and converts every source coordinate
+# below to metres.  It intentionally inherits the existing support/resource
+# semantics; timing and source-specific task semantics are a separate profile.
+extends: ford_one_stop.yaml
+name: carrier_deck_v1_geometry_v1
+
+source_geometry:
+  source_environment: carrier-deck-v1
+  coordinate_unit: px
+  pixels_per_meter: 15.0
+  conversion: "x_m = x_px / 15.0; y_m = y_px / 15.0"
+  scope: exact_outline_island_parking_areas_folded_aircraft_silhouettes_bounded_heading_catalogue
+  not_yet_equivalent:
+    - full source coordinate-times-heading grid catalogue
+    - source Hybrid A-star vehicle model and motion primitives
+    - source catapult safety lines
+    - source scheduling and resource timing
+
+deck:
+  nominal_dimensions_m: [291.6, 70.133333]
+  ideal_recovery_pose_m: [108.0, 52.533333, 15.0]
+  # Deck.outline_pts from carrier_deck_rl.core.geometry.Deck, divided by 15.
+  polygon_m:
+    - [20.8, 10.333333]
+    - [210.466667, 10.333333]
+    - [230.466667, 25.4]
+    - [299.466667, 31.8]
+    - [299.466667, 53.466667]
+    - [232.0, 59.2]
+    - [203.666667, 80.4]
+    - [180.8, 80.4]
+    - [162.533333, 75.266667]
+    - [98.6, 75.266667]
+    - [95.0, 78.0]
+    - [78.533333, 78.0]
+    - [74.133333, 75.866667]
+    - [36.6, 75.866667]
+    - [31.466667, 72.133333]
+    - [31.466667, 58.466667]
+    - [7.933333, 56.533333]
+    - [13.133333, 22.6]
+    - [20.8, 22.666667]
+  fixed_obstacles_m:
+    island:
+      - [60.533333, 27.133333]
+      - [83.2, 27.133333]
+      - [83.2, 10.333333]
+      - [60.533333, 10.333333]
+  # LandingParkAreaLarge, LaunchingParkAreaStern, and
+  # LaunchingParkAreaStarBoard from the source geometry, divided by 15.
+  parking_zones_m:
+    bow_recovery:
+      - [83.2, 10.333333]
+      - [83.2, 29.066667]
+      - [232.0, 59.2]
+      - [299.466667, 53.466667]
+      - [299.466667, 31.8]
+      - [230.466667, 25.4]
+      - [210.466667, 10.333333]
+    stern_transition:
+      - [89.866667, 75.866667]
+      - [36.6, 75.866667]
+      - [31.466667, 72.133333]
+      - [31.466667, 58.466667]
+      - [7.933333, 56.533333]
+      - [13.133333, 22.6]
+      - [20.8, 22.666667]
+      - [20.8, 10.333333]
+      - [60.533333, 10.333333]
+      - [60.533333, 27.133333]
+      - [83.2, 27.133333]
+      - [83.2, 31.933333]
+      - [89.866667, 33.333333]
+    starboard_transition:
+      - [83.2, 10.333333]
+      - [83.2, 31.933333]
+      - [186.666667, 52.0]
+      - [186.666667, 10.333333]
+  # This is a generated-scene profile.  Old anchor sites use another geometry
+  # calibration and are intentionally not inherited.
+  parking_sites: []
+  parking_sampling:
+    enabled: true
+    samples_per_zone: 128
+    seed: 20260820
+    zone_headings_deg:
+      bow_recovery: &source_heading_options [0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 120, 132, 144, 156, 168, 180, 192, 204, 216, 228, 240, 252, 264, 276, 288, 300, 312, 324, 336, 348]
+      stern_transition: *source_heading_options
+      starboard_transition: *source_heading_options
+    # carrier-deck-v1 recovery layout only accepts a candidate heading within
+    # 45 degrees of the landing-point-to-parking-point ray.
+    recovery_heading_tolerance_deg: 45.0
+    # Its launch layout analogously faces each parking candidate toward the
+    # nearest applicable catapult within 45 degrees.
+    launch_heading_tolerance_deg: 45.0
+    zone_id_prefixes:
+      bow_recovery: CB
+      stern_transition: CS
+      starboard_transition: CR
+  # Source gives catapult reference points but no hard runway polygons.  The
+  # current model therefore uses 15 m approach segments and 6 m corridors only
+  # as an explicit interim approximation; source foul lines remain non-hard.
+  takeoff_runways:
+    - {id: CAT1, kind: bow, entry_pose_m: [183.444, 25.634], x_m: 198.4, y_m: 26.8, width_m: 6.0, heading_deg: 4.46, launch_duration_min: 1.0}
+    - {id: CAT2, kind: bow, entry_pose_m: [183.405, 45.887], x_m: 198.4, y_m: 46.266667, width_m: 6.0, heading_deg: 1.45, launch_duration_min: 1.0}
+    - {id: CAT3, kind: waist, entry_pose_m: [101.070, 59.082], x_m: 116.0, y_m: 60.533333, width_m: 6.0, heading_deg: 5.55, launch_duration_min: 1.0}
+    - {id: CAT4, kind: waist, entry_pose_m: [87.133333, 71.866667], x_m: 102.133333, y_m: 71.866667, width_m: 6.0, heading_deg: 0.0, launch_duration_min: 1.0}
+
+# The carrier-deck-v1 default data uses folded-wing aircraft.  These are the
+# source's actual folded outline vertices.  The loader converts them at 15 px/m
+# and collision checks use the polygon when the source profile has zero safety
+# inflation.  Length/width remain only fast-path/planner bounds.
+aircraft_types:
+  J15:
+    length_m: 19.333333
+    width_m: 6.933333
+    # J15FoldedWingsShape.OUTLINE_PTS_REL in source pixels.
+    outline_points_px: [[142.5, 2.5], [142.5, 2.5], [127.5, 7.5], [93.5, 12.5], [68.5, 15.5], [51.5, 19.5], [39.5, 22.5], [6.5, 49.5], [1.5, 49.5], [7.5, 31.5], [0.5, 31.5], [-17.5, 54.5], [-76.5, 54.5], [-84.5, 36.5], [-96.5, 48.5], [-131.5, 48.5], [-129.5, 32.5], [-115.5, 28.5], [-129.5, 25.5], [-129.5, 11.5], [-115.5, 11.5], [-128.5, 7.5], [-142.5, 2.5], [-142.5, 2.5], [-128.5, -2.5], [-115.5, -6.5], [-129.5, -6.5], [-129.5, -20.5], [-115.5, -23.5], [-129.5, -27.5], [-131.5, -43.5], [-96.5, -43.5], [-84.5, -31.5], [-76.5, -49.5], [-17.5, -49.5], [0.5, -26.5], [7.5, -26.5], [1.5, -44.5], [6.5, -44.5], [39.5, -17.5], [51.5, -14.5], [68.5, -10.5], [93.5, -7.5], [127.5, -2.5], [142.5, 2.5]]
+  F35C:
+    length_m: 14.0
+    width_m: 7.6
+    # F35CFoldedWingsShape.OUTLINE_PTS_REL in source pixels.
+    outline_points_px: [[104.5, 0.5], [104.5, 0.5], [90.5, 5.5], [64.5, 9.5], [42.5, 12.5], [46.5, 20.5], [11.5, 21.5], [-14.5, 57.5], [-58.5, 57.5], [-66.5, 31.5], [-81.5, 50.5], [-93.5, 51.5], [-104.5, 14.5], [-75.5, 11.5], [-75.5, 6.5], [-79.5, 5.5], [-79.5, 0.5], [-79.5, 0.5], [-79.5, -4.5], [-75.5, -5.5], [-75.5, -10.5], [-104.5, -13.5], [-93.5, -50.5], [-81.5, -49.5], [-66.5, -30.5], [-58.5, -56.5], [-14.5, -56.5], [11.5, -20.5], [46.5, -19.5], [42.5, -11.5], [64.5, -8.5], [90.5, -4.5], [104.5, 0.5]]
+  E2C:
+    length_m: 15.733333
+    width_m: 9.066667
+    # E2CFoldedWingsShape.OUTLINE_PTS_REL in source pixels.
+    outline_points_px: [[118, 0], [101, 11], [33, 12], [30, 33], [61, 45], [28, 54], [26, 68], [-118, 65], [-118, 62], [-15, 59], [-48, 43], [-78, 12], [-87, 10], [-91, 54], [-101, 59], [-118, 59], [-118, -59], [-101, -59], [-91, -54], [-87, -10], [-78, -12], [-48, -43], [-15, -59], [-118, -62], [-118, -65], [26, -68], [28, -54], [61, -45], [30, -33], [33, -12], [101, -11], [118, 0]]
+
+# Generated scenarios replace this placeholder fleet.  A single legal initial
+# aircraft is retained because the common configuration contract rejects an
+# otherwise empty pre-recovery deck; it never participates in generated cases.
+aircraft:
+  - {id: PROFILE_INIT, type: F35C, initial_pose_m: [150.0, 20.0, 0.0], launch_required: false, movable: true, fixed: false, fuel_tons: 0.0, weapon_type: A, relocation_required: false, tasks: []}
+
+operations:
+  taxi_speed_mps: 1.6
+  safety_margin_m: 0.0
+  # carrier-deck-v1 uses a 60-degree maximum steering action.  Its Hybrid A*
+  # starts at the supplied recovery pose and does not impose the inherited
+  # 12 m/20 m straight-line staging segments.
+  recovery_max_turn_deg: 60.0
+  launch_max_turn_deg: 60.0
+  recovery_initial_straight_m: 0.0
+  launch_final_straight_m: 0.0
+
+tow:
+  collision_radius_m: 0.0
+  max_turn_deg: 60.0
+
+scenario_generation:
+  initial_deck:
+    site_zones: [stern_transition, starboard_transition]
+
+environment:
+  enforce_full_aircraft_envelope: true

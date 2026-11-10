@@ -1,0 +1,2 @@
+[console_scripts]
+deck-rl = deck_rl.cli:main

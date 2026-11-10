@@ -1,0 +1,24 @@
+{
+  "schema": "deck-v2-program/1",
+  "scenario": "configs/deck_v2_4ac.yaml",
+  "output_dir": "output/v2/deadline_demo",
+  "options": {
+    "time_limit_s": 20,
+    "seed": 7,
+    "two_phase": true,
+    "write_viewer": false,
+    "write_figure": false
+  },
+  "flights": [
+    {
+      "aircraft": "P02",
+      "launch_deadline_min": 26.0,
+      "priority": 2
+    },
+    {
+      "aircraft": "P04",
+      "launch_deadline_min": 30.0,
+      "priority": 1
+    }
+  ]
+}

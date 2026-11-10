@@ -1,0 +1,15 @@
+{
+  "schema": "deck-v2-program/1",
+  "scenario": "configs/deck_v2_4ac.yaml",
+  "output_dir": "output/v2/contingency_demo",
+  "options": {"time_limit_s": 20, "seed": 7, "two_phase": true,
+              "write_viewer": false, "write_figure": false},
+  "contingencies": [
+    {"kind": "runway_failure", "runway": "CAT4"},
+    {"kind": "blocked_slot", "slot": "R105", "id": "D01", "type": "F35C"},
+    {"kind": "urgent_task", "freeze_min": 20.0,
+     "aircraft": {"aircraft": "T01", "type": "J15",
+                  "launch_deadline_min": 40.0, "priority": 1,
+                  "tasks": ["fuel", "ins"]}}
+  ]
+}

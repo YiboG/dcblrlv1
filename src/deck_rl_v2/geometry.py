@@ -1,0 +1,280 @@
+"""Geometry checks for the V2 finite-slot layout.
+
+The 22 m x 12 m cell is the conservative planning envelope from the expert
+brief.  The 1 m separation requirement is enforced on the aircraft's actual
+folded silhouette, not on the larger convenient cell, so a cell may graze the
+deck edge while the aircraft still keeps its clearance.
+"""
+
+from __future__ import annotations
+
+import math
+from functools import lru_cache
+
+from shapely.geometry import Point, Polygon
+from shapely.prepared import prep
+
+from deck_rl.domain import Pose
+
+from .scenario import AircraftTypeV2, ScenarioV2, SlotV2
+
+
+def _rotated_outline(
+    outline: tuple[tuple[float, float], ...],
+    pose: Pose,
+) -> tuple[tuple[float, float], ...]:
+    xs = [point[0] for point in outline]
+    ys = [point[1] for point in outline]
+    center_x = 0.5 * (min(xs) + max(xs))
+    center_y = 0.5 * (min(ys) + max(ys))
+    theta = math.radians(pose.heading_deg)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    return tuple(
+        (
+            pose.x + center_x + (x - center_x) * cos_t - (y - center_y) * sin_t,
+            pose.y + center_y + (x - center_x) * sin_t + (y - center_y) * cos_t,
+        )
+        for x, y in outline
+    )
+
+
+def _rectangle(pose: Pose, length_m: float, width_m: float) -> tuple[tuple[float, float], ...]:
+    half_l = 0.5 * length_m
+    half_w = 0.5 * width_m
+    theta = math.radians(pose.heading_deg)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    return tuple(
+        (
+            pose.x + lx * cos_t - ly * sin_t,
+            pose.y + lx * sin_t + ly * cos_t,
+        )
+        for lx, ly in ((half_l, half_w), (half_l, -half_w), (-half_l, -half_w), (-half_l, half_w))
+    )
+
+
+def aircraft_polygon(
+    aircraft_type: AircraftTypeV2,
+    pose: Pose,
+    margin_m: float = 0.0,
+    *,
+    form: str = "folded",
+) -> Polygon:
+    points_source = aircraft_type.outline_points(form)
+    if points_source:
+        points = _rotated_outline(points_source, pose)
+    elif form == "unfolded":
+        points = _rectangle(
+            pose, aircraft_type.length_m, aircraft_type.unfolded_span_m or aircraft_type.width_m
+        )
+    else:
+        points = _rectangle(pose, aircraft_type.length_m, aircraft_type.width_m)
+    polygon = Polygon(points)
+    if margin_m > 0.0:
+        polygon = polygon.buffer(margin_m, join_style="round", cap_style="round")
+    return polygon
+
+
+def form_for_state(state: str) -> str:
+    """Wings are spread for landing/takeoff movement, folded while parked."""
+
+    if state in {
+        "recovering",
+        "launch_taxi",
+        "runway",
+        "takeoff_roll",
+        "climb_out",
+        "launching",
+    }:
+        return "unfolded"
+    return "folded"
+
+
+def form_for_movement(kind: str) -> str:
+    if kind == "relocate":
+        return "folded"
+    return "unfolded"
+
+
+def collision_form_for_state(
+    state: str,
+    collision_wings: str = "folded",
+    *,
+    wings: str | None = None,
+) -> str:
+    if wings == "unfolded" and state in {"parked", "support", "static"}:
+        return "unfolded"
+    if collision_wings == "unfolded" and state in {
+        "recovering",
+        "launch_taxi",
+        "runway",
+        "takeoff_roll",
+        "climb_out",
+        "launching",
+    }:
+        return "unfolded"
+    return "folded"
+
+
+def collision_form_for_movement(kind: str, collision_wings: str = "folded") -> str:
+    if collision_wings == "unfolded" and kind != "relocate":
+        return "unfolded"
+    return "folded"
+
+
+def slot_envelope(slot: SlotV2) -> Polygon:
+    return Polygon(_rectangle(slot.pose, slot.envelope_length_m, slot.envelope_width_m))
+
+
+def tow_polygon(
+    aircraft_type: AircraftTypeV2,
+    pose: Pose,
+    radius_m: float,
+    shape: str = "circle",
+) -> Polygon:
+    """Tractor collision volume centred on the aircraft nose.
+
+    The requirement models the tractor as a circle or square of configurable
+    size centred at the nose rather than as a separate vehicle.  ``radius_m``
+    is the circle radius or the square half-side.
+    """
+
+    if radius_m <= 0.0:
+        return Polygon()
+    nose_offset = 0.5 * (
+        aircraft_type.outline_length_m
+        if aircraft_type.outline_points_m
+        else aircraft_type.length_m
+    )
+    theta = math.radians(pose.heading_deg)
+    cx = pose.x + nose_offset * math.cos(theta)
+    cy = pose.y + nose_offset * math.sin(theta)
+    if shape == "square":
+        points = []
+        for lx, ly in ((radius_m, radius_m), (radius_m, -radius_m), (-radius_m, -radius_m), (-radius_m, radius_m)):
+            points.append(
+                (
+                    cx + lx * math.cos(theta) - ly * math.sin(theta),
+                    cy + lx * math.sin(theta) + ly * math.cos(theta),
+                )
+            )
+        return Polygon(points)
+    return Point(cx, cy).buffer(radius_m, quad_segs=8)
+
+
+def tow_footprint(
+    aircraft_type: AircraftTypeV2,
+    pose: Pose,
+    radius_m: float,
+    shape: str = "circle",
+    margin_m: float = 0.0,
+    *,
+    form: str = "folded",
+) -> Polygon:
+    footprint = aircraft_polygon(aircraft_type, pose, form=form)
+    tractor = tow_polygon(aircraft_type, pose, radius_m, shape)
+    if not tractor.is_empty:
+        footprint = footprint.union(tractor)
+    if margin_m > 0.0:
+        footprint = footprint.buffer(margin_m, join_style="round", cap_style="round")
+    return footprint
+
+
+def deck_polygon(scenario: ScenarioV2) -> Polygon:
+    return Polygon(scenario.deck_polygon)
+
+
+def island_polygon(scenario: ScenarioV2) -> Polygon:
+    return Polygon(scenario.island_polygon)
+
+
+def footprint_clearance(
+    aircraft_type: AircraftTypeV2,
+    pose: Pose,
+    other: Polygon,
+    *,
+    form: str = "folded",
+) -> float:
+    return aircraft_polygon(aircraft_type, pose, form=form).distance(other)
+
+
+def validate_layout(scenario: ScenarioV2) -> list[str]:
+    """Return human-readable layout violations; empty means the catalogue is legal."""
+
+    errors: list[str] = []
+    deck = deck_polygon(scenario)
+    island = island_polygon(scenario)
+    half = 0.5 * scenario.clearance_m
+
+    for slot in scenario.slots:
+        if slot.envelope_length_m <= 0 or slot.envelope_width_m <= 0:
+            errors.append(f"slot {slot.id}: non-positive envelope")
+            continue
+        for type_name in slot.supported_types:
+            aircraft_type = scenario.aircraft_types[type_name]
+            footprint = aircraft_polygon(aircraft_type, slot.pose, half)
+            if not deck.covers(footprint):
+                errors.append(f"slot {slot.id}/{type_name}: footprint leaves the deck")
+            if island.intersects(footprint) or island.distance(footprint) < half:
+                errors.append(f"slot {slot.id}/{type_name}: too close to the island")
+            if not aircraft_type.fits_envelope(slot.envelope_length_m, slot.envelope_width_m):
+                errors.append(
+                    f"slot {slot.id}/{type_name}: silhouette exceeds "
+                    f"{slot.envelope_length_m:g}x{slot.envelope_width_m:g} envelope"
+                )
+
+    for left_index, left in enumerate(scenario.slots):
+        for right in scenario.slots[left_index + 1 :]:
+            for left_type in left.supported_types:
+                for right_type in right.supported_types:
+                    a = aircraft_polygon(scenario.aircraft_types[left_type], left.pose)
+                    b = aircraft_polygon(scenario.aircraft_types[right_type], right.pose)
+                    if a.distance(b) < scenario.clearance_m - 1e-6:
+                        errors.append(
+                            f"slots {left.id}/{right.id}: {left_type}/{right_type} "
+                            f"break the {scenario.clearance_m:g} m separation"
+                        )
+
+    runway_points = {runway.id: Point(runway.entry_pose.x, runway.entry_pose.y) for runway in scenario.runways}
+    for slot in scenario.slots:
+        for type_name in slot.supported_types:
+            footprint = aircraft_polygon(scenario.aircraft_types[type_name], slot.pose)
+            for runway_id, point in runway_points.items():
+                if footprint.buffer(0.01).contains(point):
+                    errors.append(f"slot {slot.id}/{type_name}: covers runway entry {runway_id}")
+
+    for row in scenario.rows:
+        entrance = Point(row.entrance_pose.x, row.entrance_pose.y)
+        for slot in scenario.slots:
+            if slot.id not in row.slot_ids:
+                continue
+            for type_name in slot.supported_types:
+                if aircraft_polygon(scenario.aircraft_types[type_name], slot.pose).contains(entrance):
+                    errors.append(f"row {row.id}: entrance lies inside slot {slot.id}")
+
+    if not all(math.isfinite(value) for value in scenario.nominal_dimensions_m):
+        errors.append("deck nominal dimensions are not finite")
+    return errors
+
+
+def layout_warnings(scenario: ScenarioV2) -> list[str]:
+    """Non-fatal layout notes: conservative cells may overlap each other.
+
+    The 22 m x 12 m cell reserves planning space, while the hard 1 m spacing is
+    checked on the folded silhouette.  Two cells can therefore share area while
+    every supported aircraft pair stays legal; the stern rows use an 11 m pitch
+    because the port-quarter deck notch would otherwise clip a slot.
+    """
+
+    warnings: list[str] = []
+    for left_index, left in enumerate(scenario.slots):
+        left_envelope = slot_envelope(left)
+        for right in scenario.slots[left_index + 1 :]:
+            if left_envelope.intersects(slot_envelope(right)):
+                warnings.append(f"slots {left.id}/{right.id}: planning cells overlap")
+    return warnings
+
+
+def ensure_valid_layout(scenario: ScenarioV2) -> None:
+    errors = validate_layout(scenario)
+    if errors:
+        raise ValueError("invalid V2 layout:\n  " + "\n  ".join(errors))

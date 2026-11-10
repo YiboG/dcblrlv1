@@ -1,0 +1,46 @@
+# Fixed two-aircraft curvature scenario for integrated towing evidence.
+extends: ford_one_stop.yaml
+name: ford_towing_curvature
+
+aircraft_types:
+  J15:
+    wheelbase_m: 5.3333333333
+  F35C:
+    wheelbase_m: 5.2
+  E2C:
+    wheelbase_m: 7.6
+
+aircraft:
+  - {id: P01, type: J15, recovery_order: 1, launch_required: false, movable: true, fixed: false, fuel_tons: 3.0, weapon_type: A, relocation_required: true, tasks: [fuel, disarm, arm, ins]}
+  - {id: FIXED1, type: F35C, initial_pose_m: [88.0, 43.0, 0.0], launch_required: false, movable: false, fixed: true, fuel_tons: 0.0, weapon_type: A, relocation_required: false, tasks: []}
+
+operations:
+  recovery_initial_straight_m: 0.0
+  launch_final_straight_m: 0.0
+  recovery_max_turn_deg: 60.0
+  launch_max_turn_deg: 60.0
+  parking_lookahead_depth: 2
+
+tow:
+  wheelbase_m: 4.25
+  max_turn_deg: 60.0
+
+environment:
+  recovery_parking_zone: bow_recovery
+  recovery_parking_zones: [bow_recovery, starboard_transition, stern_transition]
+  enforce_full_aircraft_envelope: true
+  motion_planner:
+    planner_mode: sipp_grid
+    path_grid_resolution_m: 1.0666666667
+    heading_resolution_deg: 10.0
+    motion_primitive_length_m: 4.2666666667
+    steer_angles_deg: [-60, -30, 0, 30, 60]
+    hybrid_max_expansions: 50000
+    goal_position_tolerance_m: 2.1333333333
+    goal_heading_tolerance_deg: 30.0
+    sipp_time_step_min: 0.1
+    sipp_max_time_min: 240.0
+    sipp_heuristic_weight: 1.0
+    sipp_rotation_speed_deg_s: 30.0
+    curve_model: reeds_shepp
+    curve_step_m: 0.25

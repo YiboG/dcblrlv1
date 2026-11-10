@@ -1,0 +1,245 @@
+schema_version: 1
+name: ford_one_stop_v1
+
+# Internal coordinates use metres. Source geometry was digitised at 13.4414 px/m.
+deck:
+  nominal_dimensions_m: [333.0, 77.0]
+  ideal_recovery_pose_m: [135.700, 61.898, 0.0]
+  polygon_m:
+    - [23.212, 11.532]
+    - [234.871, 11.532]
+    - [257.190, 28.345]
+    - [334.191, 35.487]
+    - [334.191, 59.666]
+    - [258.902, 66.065]
+    - [227.283, 89.723]
+    - [201.765, 89.723]
+    - [181.380, 83.994]
+    - [110.033, 83.994]
+    - [106.016, 87.045]
+    - [87.640, 87.045]
+    - [82.729, 84.664]
+    - [40.844, 84.664]
+    - [35.115, 80.498]
+    - [35.115, 65.246]
+    - [8.853, 63.089]
+    - [14.656, 25.221]
+    - [23.212, 25.295]
+
+  # The island is a fixed no-go polygon; fixed aircraft may be placed around it.
+  fixed_obstacles_m:
+    island:
+      - [52.0, 11.6]
+      - [82.0, 11.6]
+      - [82.0, 31.5]
+      - [52.0, 31.5]
+
+  # Explicit legal parking regions from the modelling document. New scenarios can
+  # add polygons to cover any non-landing-runway area without changing the code.
+  parking_zones_m:
+    bow_recovery:
+      - [185.993, 11.532]
+      - [234.871, 11.532]
+      - [257.190, 28.345]
+      - [334.191, 35.487]
+      - [334.191, 59.666]
+      - [259.497, 66.065]
+      - [185.993, 41.365]
+    stern_transition:
+      - [23.212, 11.532]
+      - [64.577, 11.532]
+      - [64.577, 84.664]
+      - [40.844, 84.664]
+      - [35.115, 80.498]
+      - [35.115, 65.246]
+      - [8.853, 63.089]
+      - [14.656, 25.221]
+    starboard_transition:
+      - [92.847, 11.532]
+      - [185.993, 11.532]
+      - [185.993, 41.365]
+      - [92.847, 35.264]
+
+  # Candidate coordinates are sampled uniformly from each continuous parking
+  # polygon.  They are redrawn for every scenario seed; named sites below are
+  # legacy anchors only and are never offered as recovery/relocation targets.
+  parking_sampling:
+    enabled: true
+    samples_per_zone: 128
+    seed: 20260807
+    zone_headings_deg:
+      bow_recovery: 0.0
+      stern_transition: 0.0
+      starboard_transition: 0.0
+    zone_id_prefixes:
+      bow_recovery: GB
+      stern_transition: GS
+      starboard_transition: GR
+
+  # Legacy reference anchors, retained only for the fixed demonstration layout.
+  # Generated scenarios use sampled positions exclusively.
+  parking_sites:
+    - {id: B01, zone: bow_recovery, x_m: 321.395, y_m: 49.995, heading_deg: 0}
+    - {id: B02, zone: bow_recovery, x_m: 216.644, y_m: 38.091, heading_deg: 0}
+    - {id: B03, zone: bow_recovery, x_m: 288.065, y_m: 42.853, heading_deg: 0}
+    - {id: B04, zone: bow_recovery, x_m: 235.690, y_m: 28.568, heading_deg: 0}
+    - {id: B05, zone: bow_recovery, x_m: 197.598, y_m: 33.330, heading_deg: 0}
+    - {id: B06, zone: bow_recovery, x_m: 269.020, y_m: 38.091, heading_deg: 0}
+    - {id: B07, zone: bow_recovery, x_m: 302.349, y_m: 54.756, heading_deg: 0}
+    - {id: B08, zone: bow_recovery, x_m: 252.355, y_m: 40.472, heading_deg: 0}
+    - {id: B09, zone: bow_recovery, x_m: 214.263, y_m: 23.807, heading_deg: 0}
+    - {id: B10, zone: bow_recovery, x_m: 235.690, y_m: 45.233, heading_deg: 0}
+    - {id: T01, zone: stern_transition, x_m: 23.807, y_m: 40.472, heading_deg: 0}
+    - {id: T02, zone: stern_transition, x_m: 35.711, y_m: 23.807, heading_deg: 0}
+    - {id: T03, zone: starboard_transition, x_m: 104.751, y_m: 23.807, heading_deg: 0}
+    - {id: T04, zone: starboard_transition, x_m: 176.172, y_m: 28.568, heading_deg: 0}
+    - {id: T05, zone: stern_transition, x_m: 52.375, y_m: 76.183, heading_deg: 0}
+    - {id: T06, zone: stern_transition, x_m: 33.330, y_m: 57.137, heading_deg: 0}
+    - {id: T07, zone: stern_transition, x_m: 52.375, y_m: 28.568, heading_deg: 0}
+    - {id: T08, zone: starboard_transition, x_m: 133.319, y_m: 26.188, heading_deg: 0}
+    - {id: T09, zone: starboard_transition, x_m: 152.365, y_m: 21.426, heading_deg: 0}
+    - {id: T10, zone: stern_transition, x_m: 54.756, y_m: 57.137, heading_deg: 0}
+
+  # Four launch points are preserved from the path-planning experiment.
+  takeoff_runways:
+    - {id: CAT1, kind: bow, entry_pose_m: [150.00, 28.72], x_m: 207.72, y_m: 28.72, width_m: 8.0, heading_deg: 0, launch_duration_min: 1.0}
+    - {id: CAT2, kind: bow, entry_pose_m: [150.00, 51.19], x_m: 207.72, y_m: 51.19, width_m: 8.0, heading_deg: 0, launch_duration_min: 1.0}
+    - {id: CAT3, kind: waist, entry_pose_m: [70.32, 59.76], x_m: 117.85, y_m: 66.44, width_m: 8.0, heading_deg: 8, launch_duration_min: 1.0}
+    - {id: CAT4, kind: waist, entry_pose_m: [45.46, 72.55], x_m: 99.92, y_m: 80.20, width_m: 8.0, heading_deg: 8, launch_duration_min: 1.0}
+
+aircraft_types:
+  J15: {length_m: 21.57, width_m: 15.00}
+  F35C: {length_m: 15.70, width_m: 13.10}
+  E2C: {length_m: 24.56, width_m: 17.596}
+
+# A deliberately non-identical recovery/launch set exercises the new requirement.
+aircraft:
+  # One-stop support is completed at the recovery berth.  A later relocate is
+  # generated only when an aircraft blocks a launch route or must taxi to a
+  # runway; it is never a surrogate for a support-vehicle dispatch.
+  - {id: P01, type: J15, recovery_order: 1, launch_required: false, movable: true, fixed: false, fuel_tons: 3.0, weapon_type: A, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P02, type: J15, recovery_order: 2, launch_required: true,  movable: true, fixed: false, fuel_tons: 4.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P03, type: F35C, recovery_order: 3, launch_required: true, movable: true, fixed: false, fuel_tons: 5.0, weapon_type: C, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P04, type: E2C, recovery_order: 4, launch_required: true,  movable: true, fixed: false, fuel_tons: 2.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P05, type: F35C, recovery_order: 5, launch_required: false, movable: true, fixed: false, fuel_tons: 3.5, weapon_type: A, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P06, type: J15, initial_site: T08, launch_required: true, movable: true, fixed: false, fuel_tons: 4.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: BLOCK1, type: F35C, initial_site: T05, launch_required: false, movable: true, fixed: false, fuel_tons: 0.0, weapon_type: A, relocation_required: false, tasks: []}
+  - {id: FIXED1, type: F35C, initial_pose_m: [88.0, 43.0, 0.0], launch_required: false, movable: false, fixed: true, fuel_tons: 0.0, weapon_type: A, relocation_required: false, tasks: []}
+
+# Seeded training scenarios replace only aircraft-related variables.  The legacy
+# recovery rhythm is first aircraft at T+180 s and a 120 s fixed interval.
+scenario_generation:
+  enabled: true
+  max_attempts: 200
+  recovery:
+    count_range: [3, 5]
+    interval_min: 2.0
+    min_distinct_types: 2
+    aircraft_type_weights: {J15: 0.4, F35C: 0.3, E2C: 0.3}
+    launch_fraction_range: [0.25, 0.65]
+    task_templates:
+      launch_required: [fuel, disarm, arm, ins]
+      nonlaunch: [fuel, disarm, arm, ins]
+  initial_deck:
+    count_range: [3, 4]
+    min_distinct_types: 2
+    site_zones: [starboard_transition]
+    category_minimums:
+      launch_required: 1
+      movable_nonlaunch: 1
+      fixed: 1
+    category_weights:
+      launch_required: 0.4
+      movable_nonlaunch: 0.35
+      fixed: 0.25
+    task_templates:
+      launch_required: [fuel, disarm, arm, ins]
+      movable_nonlaunch: []
+      fixed: []
+  support_profile:
+    fuel_tons_range: [2.0, 6.0]
+    weapon_type_weights: {A: 0.34, B: 0.33, C: 0.33}
+
+# Resource capacities are simultaneous-operation limits. There is intentionally no
+# support-station capacity: fuel/weapon/INS are performed in place.
+resources:
+  fuel: 5
+  weapon: 5
+  ins: 4
+  tow: 3
+
+# Both the enabled operation set and the task precedence DAG are configurable.
+# Missing edges mean tasks may run in parallel. Predecessors absent from a
+# particular aircraft's task list are ignored for that aircraft.
+support:
+  enabled_operations: [fuel, arm, disarm, relocate, ins]
+  task_resources:
+    fuel: fuel
+    arm: weapon
+    disarm: weapon
+    ins: ins
+  task_precedence:
+    arm: [disarm]
+    ins: [fuel, disarm, arm]
+  # Minutes.  These are the legacy rules: fuel = 180 s + 60 s/ton,
+  # weapon handling is A/B/C = 180/240/300 s, and INS is 480 s.
+  duration_rules:
+    fuel: {base_min: 3.0, per_ton_min: 1.0}
+    weapon_by_type_min: {A: 3.0, B: 4.0, C: 5.0}
+    ins: {fixed_min: 8.0}
+    # Add configuration-only task types here, for example: inspect: 6.5
+    fixed_by_task_min: {}
+
+operations:
+  recovery_interval_min: 2.0
+  taxi_speed_mps: 4.0
+  recovery_max_turn_deg: 35.0
+  launch_max_turn_deg: 35.0
+  recovery_initial_straight_m: 12.0
+  launch_final_straight_m: 20.0
+  # Maximum aircraft simultaneously taxiing toward takeoff runways.
+  max_concurrent_launch_taxi: 2
+  safety_margin_m: 1.5
+  max_time_min: 240.0
+  deadlock_penalty: 200.0
+  max_relocation_targets: 4
+  max_parking_targets: 12
+  # The full sampled-pool probe below lets a bounded two-step look-ahead retain a
+  # recovery corridor without over-expanding every RL decision state.
+  parking_lookahead_depth: 2
+
+# The tow vehicle is represented by a conservative circular nose envelope
+# attached to the towed aircraft. Tow count remains resources.tow above.
+tow:
+  speed_mps: 0.7
+  collision_radius_m: 0.5
+  max_turn_deg: 35.0
+
+# Environment-only tuning is centralized here. These values preserve the
+# current behaviour but can now be changed without editing Python code.
+environment:
+  recovery_start_time_min: 3.0
+  recovery_parking_zone: bow_recovery
+  relocation_target_zones: [stern_transition, starboard_transition]
+  # Transport is unlocked by source parking area in this order.  The default
+  # uses one recovery region but later scenarios may split it into subregions.
+  relocation_zone_sequence: [bow_recovery, stern_transition, starboard_transition]
+  relocation_prerequisite_tasks: [fuel, disarm, arm]
+  post_relocation_tasks: [ins]
+  relocation_resource: tow
+  motion_planner:
+    # Deterministic direct/dog-leg path candidates and tow A* fallback.
+    dogleg_offsets_m: [12.0, -12.0, 24.0, -24.0]
+    final_heading_tolerance_deg: 5.0
+    tow_grid_resolution_m: 4.0
+    tow_grid_max_expansions: 10000
+    tow_grid_goal_tolerance_factor: 1.5
+  action_catalog:
+    # Candidate probing affects compute budget, not hard-constraint semantics.
+    # Probe the complete recovery candidate pool before retaining the bounded RL action
+    # set; the mask then keeps only placements that preserve later arrivals.
+    parking_candidate_probe_multiplier: 20
+    parking_future_branch_width: 4
+    recovery_feasibility_beam_width: 8
+    recovery_feasibility_branch_width: 4
+    deadlock_parking_probe_limit: 1

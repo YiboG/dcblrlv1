@@ -1,0 +1,16 @@
+# Curvature-constrained Dubins taxi and Reeds-Shepp towing profile.
+extends: carrier_deck_v1_sipp.yaml
+name: carrier_deck_v1_curvature
+
+# Optional measured tractor wheelbase.  When omitted, the thesis approximation
+# uses the aircraft's own front/rear-axle distance for towing as well.
+# tow:
+#   wheelbase_m: 4.25
+
+environment:
+  enforce_full_aircraft_envelope: true
+  motion_planner:
+    planner_mode: sipp_grid
+    curve_model: reeds_shepp
+    curve_step_m: 0.25
+    sipp_heuristic_weight: 1.0

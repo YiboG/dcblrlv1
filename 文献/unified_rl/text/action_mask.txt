@@ -1,0 +1,1595 @@
+===== PAGE 1 =====
+Policy-Based Reinforcement Learning with Action Masking for Dynamic Job Shop
+Scheduling under Uncertainty: Handling Random Arrivals and Machine Failures
+SofieneLassoued a,∗,StefanLier b,AndreasSchwung a
+aSouthWestphaliaUniversityofAppliedSciences,AutomationTechnologyandLearningSystemsLübeckerRing2,Soest,59494,North
+Rhine-Westphalia,Germany
+bSouthWestphaliaUniversityofAppliedSciences,LogistikundSupplyChainManagementLindenstr.53,Meschede,59872,NorthRhine-Westphalia,Germany
+Abstract
+Wepresent anovel frameworkforsolving DynamicJob ShopSchedulingProblems underuncertainty, addressing thechallenges
+introducedbystochasticjobarrivalsandunexpectedmachinebreakdowns. Ourapproachfollowsamodel-basedparadigm,using
+ColouredTimedPetriNetstorepresenttheschedulingenvironment,andMaskableProximalPolicyOptimizationtoenabledynamic
+decision-making while restricting the agent to feasible actions at each decision point. To simulate realistic industrial conditions,
+dynamicjobarrivalsaremodeledusingaGammadistribution,whichcapturescomplextemporalpatternssuchasbursts,clustering,
+andfluctuatingworkloads. MachinefailuresaremodeledusingaWeibulldistributiontorepresentage-dependentdegradationand
+wear-outdynamics.Thesestochasticmodelsenabletheframeworktoreflectreal-worldmanufacturingscenariosbetter.Inaddition,
+westudytwoaction-maskingstrategies: anon-gradientapproachthatoverridestheprobabilitiesofinvalidactions,andagradient-
+basedapproachthatassignsnegativegradientstoinvalidactionswithinthepolicynetwork. Weconductextensiveexperimentson
+dynamicJSSPbenchmarks,demonstratingthatourmethodconsistentlyoutperformstraditionalheuristicandrule-basedapproaches
+in terms of makespan minimization. The results highlight the strength of combining interpretable Petri-net-based models with
+adaptive reinforcement learning policies, yielding a resilient, scalable, and explainable framework for real-time scheduling in
+dynamicanduncertainmanufacturingenvironments.
+Keywords: DynamicJobShopScheduling,Faulttolerance,Reinforcementlearning,actionsmasking,Petrinets.
+1. Introduction prohibitive for larger problems, where the number of possible
+states grows exponentially, as is typical for NP-hard problems
+Intoday’scompetitivemarket,adaptingtochangesandover- liketheJSSP[4]. Asaresult,exactmethodscanbecomeinfea-
+coming disruption is essential. At the core of industrial op- sibleforcomplexorlarge-scaleschedulingtasks. Researchers
+erations lies the scheduling of manufacturing lines, a critical havesoughtacompromisebyacceptingsuboptimalsolutionsin
+component that directly affects productivity and responsive- exchange forfaster responsetimes, usingheuristics andmeta-
+ness. Scheduling problems are traditionally modeled as Job heuristicstoovercometheselimitations.
+Shop Scheduling Problems (JSSP), which focus on optimiz-
+Heuristics solve scheduling problems by applying a set of
+ing the allocation of jobs to machines under fixed conditions.
+predefined rules or algorithms tailored to specific cases [5].
+However, these classical models fail to account for real-world
+However,heuristicsareoftenproblem-specificandrequiredeep
+disruptionssuchasmaterialshortages,machinebreakdowns,or domainexpertisetodevelopeffectiverules.Thisiswheremeta-
+fluctuating resource availability. This limitation highlights the
+heuristics come into play, strategies inspired by natural pro-
+needformoreresilientapproaches,suchasDynamicJobShop
+cesses such as ant colony optimization [6], genetic algorithms
+Scheduling(DJSS),whichprovidesflexibilitytohandleunfore-
+[7], and swarm intelligence and Evolutionary Algorithms [8]
+seen events through strategies including reactive, predictive- offerapromisingalternative. Metaheuristicsexcelatefficiently
+reactive,androbustproactivescheduling[1].
+exploring large search spaces and finding good solutions, but
+Solvingschedulingproblemshastraditionallyreliedonthree
+theyfacetwosignificantchallenges: theyrequireextensivepa-
+families of optimization methods: exact solutions, heuris-
+rametertuning,whichlimitstheirgeneralization,andtheyusu-
+tics/metaheuristics, and, more recently, iterative AI-based ap-
+ally lack explicit knowledge retention. This means that if the
+proaches. Exactmethods,suchasbranchandbound[2]orlin-
+problem parameters change, the algorithm must often restart
+ear Programming algorithms [3], guarantee optimal solutions the search process from scratch, reducing its effectiveness in
+when they exist. However, since these methods must explore
+dynamicenvironments.
+the entire solution space, their computational cost becomes
+Inrecentyears,AI-basedsolutions,particularlythoselever-
+aging reinforcement learning (RL), have demonstrated signifi-
+∗Corresponding author: Sofiene Lassoued, email: lassoued.sofiene@fh- cantpotentialintacklingthechallengesofdynamicanduncer-
+swf.de tain scheduling environments, where adaptability is essential
+6202
+naJ
+41
+]IA.sc[
+1v39290.1062:viXra
+
+===== PAGE 2 =====
+[9]. RL methods generally fall into three categories: value- 2. We put to the test two invalid action-making concepts, a
+based, policy-based, and actor-critic algorithms. Pure value- gradient-freeactionmaskingtoapplyexternalconstraints
+based approaches, such as Deep Q-Networks (DQN) [10], es- like machine breakdown, and a gradient-based approach,
+timate action-value functions to guide decision-making. Pure to approximate the guard function of the petrinet and en-
+policy-based methods, like REINFORCE [11], optimize poli- forcingtheDJJPconstains.
+ciesdirectlyusingMonteCarloestimatesbutoftensufferfrom
+3. Our framework models random job arrivals and machine
+high variance in their updates. Hybrid actor-critic algorithms, breakdownsexplicitlywithintheCTPNenvironment,en-
+including Proximal Policy Optimization (PPO) [12] and Ad- ablingrealisticsimulationofdynamicmanufacturingsce-
+vantageActor-Critic(A2C)[13],combinevalueestimationand narios and real-time adaptive decision-making by the RL
+policyoptimization,providingabalancethathasproveneffec-
+agent.
+tiveacrossawiderangeofschedulingproblems.
+4. We validate the proposed approach on benchmark dy-
+While RL algorithms have advanced significantly, the en-
+namic JSSP problems, demonstrating improvements in
+vironment, a critical component of the RL framework, has
+makespan minimization and fault tolerance compared to
+received comparatively less attention. Traditional scheduling
+variousdispatchingrulesheuristics.
+modelsarenotinherentlydesignedforRLintegration,oftenre-
+5. Weconductablationstudiestoquantifytheimpactofthe
+quiringcomplexreformulationsintostructureslikedisjunctive
+differentelementsofourapproachinmaintainingrobust-
+graphs. These are then encoded using methods such as Graph
+nessandefficiencyunderstochasticdisruptions.
+NeuralNetworks[14]orTransformers[15]tocreatestructured
+observations suitable for learning. In addition, such environ-
+ments overlook thehighly constrained nature ofJSSPs, where
+Thispaperisstructuredasfollows:Section2reviewsrelated
+only a small subset of actions is valid at any time. Conse-
+literature and highlights its limitations to identify the research
+quently, RL agents waste valuable training samples on invalid
+gap.Section3providesbackgroundontheelementsusedinour
+actions,reducinglearningefficiencyandslowingconvergence.
+approach, namely the RL framework and timed colored Petri
+In addition, in the limited cases where the action masking is
+nets.
+applied directly on the policy network output layer logits[16],
+InSection4,weprovidedefinitionsanddetailsregardingthe
+whileeffective,theagentwillnotlearnthemaskingbehaviour
+JSSP and DJSSP. Section 5 outlines our methodology, begin-
+and will still depend on an external mask to be provided even
+ning with presenting the JSSP RL’s environment model using
+aftertraining.
+timed colored petri nets. This section also includes modeling
+Effectively solving complex scheduling problems requires
+random operation time arrivals and machine downtimes, and
+not only a capable RL agent but also an environment that re-
+maskinginvalidactions.
+flects real-world dynamics and enables seamless interaction.
+InSection6,wepresentourfindings,startingwithselecting
+We extend our previous PetriRL framework for JSSPs [17]
+benchmarks, followed by the experimental setup and training
+to accommodate dynamic events such as random job arrivals
+performance. Theresultsarepresentedincrementally, firstfo-
+andmachinebreakdowns. Thisapproachcombinestheformal
+cusing on performance with only machine breakdown scenar-
+structure of Petri nets with the adaptability of RL. The Petri
+ios, then a combination of machine breakdown scenarios and
+net is the backbone of the simulator: transitions represent the
+random job arrival. This section concludes with an ablation
+RL agent’s action space, markings serve as observations, and
+study.
+guardfunctionsprovidedynamicactionmaskingtoenforcefea-
+sibility. This integration enhances sample efficiency through Finally, Section 7 summarizes the key insights gained from
+thisstudyandsuggestspromisingavenuesforfutureresearch.
+masking,improvesinterpretabilityviatokenflow,andsupports
+amodular,scalabledesignbyleveragingtheinherentcompos-
+abilityofPetrinets.
+2. RelatedWork
+Ultimately, this work addresses a key challenge in dynamic
+scheduling: the lack of a unified framework for modeling and
+benchmarking. To support reproducible research, we provide Dynamicschedulingunderuncertaintyhasbeenextensively
+an open-source Python package, PetriRL (Gym compatible studied, with various approaches developed to handle chal-
+and available on PyPI), which enables consistent simulation, lenges such as random job arrivals and machine breakdowns.
+fair comparisons, and a streamlined focus on optimization al- This review first presents established scheduling approaches
+gorithmdevelopment. and strategies, then narrows its focus to RL-based methods to
+addressdynamicschedulingchallengesunderuncertainty.
+The Dynamic Job Shop Scheduling Problem (Dynamic
+The contributions of this study can be summarized as fol-
+JSSP) extends the classical JSSP by incorporating real-time
+lows.
+events that capture uncertainties [18]. These events can be
+1. We propose a dynamic job shop scheduling framework broadlyclassifiedintotwocategories:resource-relatedandjob-
+that integrates CPTN with MPPO RL, enabling adaptive related [19] [20]. Resource-related disruptions include ma-
+schedulingunderuncertaintiessuchasrandomjobarrivals chine breakdowns, tool failures, and operator absences. Job-
+andmachinebreakdowns. related events encompass job cancellations, due date changes,
+2
+
+===== PAGE 3 =====
+Hybrid Classical optimization
+Online scheduling
+Periodic
+Nominal schedule Policies Approaches Heuristics rules
+Event- driven
+Robust schedule Artificial intelligence
+Dynamic
+Schedule
+Generation Scheduling
+Right- shift rescheduling
+Reactive
+Partial rescheduling Schedule Methods Strategies Predictive- reactive
+Repair
+complete rescheduling Robust pro- active
+Figure1:Ataxonomymapofdynamicscheduling,highlightingthemainbranches,approaches,strategies,policies,andmethods[18].
+and priority updates. Addressing Dynamic JSP requires adap- printingoperationusingtwoexactmethods,namelyMILPand
+tivereschedulingtechniquesthatcanrespondpromptlytodis- Constraint Programming (CP). MILP was only able to solve
+ruptions,maintainingefficientandreliableproduction. InFig- smallinstancesduetoitshighcomputationalcost,whereasCP
+ure1,wepresentataxonomytohelpnavigatethevarioussub- scaledbetter,benefitingfromcommercialsolversthatcombine
+jectsandsubtopicswithindynamicscheduling. Theframework exact and heuristic methods. applied an evolutionary genetic
+primarily focuses on four key subjects: Policies, Approaches, algorithmtominimizemakespan,showingpromisingresultsin
+Strategies,andMethods. dynamicsettings.BuildingonthesuccessofRLcombinedwith
+At the policy level, three main policies are commonly deep neural networks in AlphaGo [28], Deep Reinforcement
+adopted in dynamic scheduling: periodic rescheduling, event- Learning (DRL) has increasingly been applied to DJSSPs for
+based, and hybrid. The authors of [21] addressed integrated itsadaptabilitytostochasticandevolvingenvironments,asre-
+process planning and scheduling (IPPS) with new job arrivals viewedby[29]. Thefollowingparagraphswillexploretheuse
+usingMILP(MixedIntegerLinearProgramming). Theyfound ofRLinsolvingDJSSPinmoredetail.
+thatevent-drivenschedulinggreatlyreducescomputationalef- Theauthors[30]modeledflexiblemanufacturingsystemsus-
+fortwithoutcompromisingperformance,especiallyinsystems ing timed S3PR to capture operation durations, resource con-
+with rare but significant events. However, purely event-driven straints, and deadlock behavior. They propose a specialized
+methodsmayoverlookgradualchanges. Thehybridapproach, graphconvolutionalnetworklayercalledthePetriNetConvo-
+whichcombinesperiodiccheckswitheventtriggers,offersthe
+lution(PNC)layer,toencodethePetrinetstate,whichisthen
+optimalbalancebetweenefficiency,safety,andresponsiveness.
+processed by a Deep Q-Network (DQN) to learn a scheduling
+At the strategic level, scheduling approaches are typically policy.Whileeffective,themethodreliesonfixedsystemstruc-
+classifiedasreactive,predictive-reactive,androbust-proactive. tures,limitingitsgeneralizabilitytomorecomplexormodular
+Robustschedulinganticipatesmanufacturingdisturbances; for environments.Insteadofavalue-basedapproachlikeDQN,the
+example, [22] applied DRL to generate proactive baseline authors[31]usedapolicy-basedmethod,namelyProximalPol-
+schedules that absorb uncertainties by adjusting operation icyOptimization(PPO),asadynamicschedulingmethod. Al-
+slack times through stretching or compressing plan durations. thoughtheapproachdifferentiatesbetweenvalidandinvalidac-
+Predictive-reactiveschedulingcreatesaninitialbaselinesched- tions,maskingisnotapplieddirectlywithinthepolicynetwork.
+ule and updates it in response to real-time events; [23] em- Instead, invalid actions are filtered out after the policy selects
+ployed a two-stage heuristic combined with simulation to en- an action, which can lead to wasted computation and poten-
+hancerobustnessbyintegratingpre-planningwithreal-timead- tiallysuboptimaldecisions. [32]presentsasize-agnosticDRL
+justments. Finally,completelyreactivescheduling(alsoknown basedongraphneuralnetworksandPPOtoaddresstheDJSSP
+asonlinescheduling)generatesnopre-scheduleandmakesde- withstochasticjobarrivalsandmachinebreakdowns. Bymod-
+cisions on the fly. [24] Uses a Dueling Double DQN (D3QN) elingjobsandmachinesasadisjunctivegraph,theframework
+agenttochoosedispatchrulesdynamicallyuponeventtriggers. enables real-time scheduling decisions and demonstrates gen-
+Methods for generating schedules in DJSSPs fall into two
+eralizationacrossdifferentproblemsizeswithoutrequiringre-
+main categories: creating complete schedules upfront or re- training.
+pairing existing ones, often aligned with the chosen strategy. In large, highly constrained action spaces, invalid-action
+Predictive-reactivestrategiesrelyonschedulerepair,whilero- masking becomes essential [33]. The authors in [16] com-
+bustproactiveapproachesgeneratefullyrobustschedulesfrom paredfourinvalid-actioneliminationstrategies: nomaskingas
+thestart[25].Forexample,[26]appliesright-shiftrescheduling acontrolbaseline,penalizinginvalidactionwithpenaltiesinthe
+androutechangesinapredictive-reactiveframeworktohandle reward function, naïve action removal, and proper logit-level
+machinebreakdownsinflexiblejobshops. masking. Penaltymethods[34]introducenegativerewardsbut
+At the approach level, DJSSPs have been tackled using ex- scale poorly. Naïve masking eliminates invalid actions during
+act methods, heuristics/metaheuristics, and recently AI-based samplingbutleavesthepolicyunchanged,causingtheirproba-
+techniques like DRL. For example, [27] addressed an online bilitiestodecayonlythroughvanishinggradientsandincreas-
+3
+
+===== PAGE 4 =====
+ing the KL divergence between successive policies. Proper explorationpolicysuchasϵ-greedy. Policy-basedmethodsdi-
+maskinginsteadmodifieslogitsdirectlybyassigninglargeneg- rectly optimize the policy without relying on value estimates.
+ativevaluestoinvalidactionsbeforethesoftmax,reliablyforc- Hybridmethods,suchasactor-critic,combinebothapproaches
+ingtheirprobabilitiestozero. Theresultsshowthatactionre- byusingvalueestimatestoguidepolicyupdates.
+moval only works in small action spaces, while penalty-based Inthiswork,weadoptMaskableProximalPolicyOptimiza-
+schemesdegradeseverelyasdimensionalitygrowsandrequire tion(MPPO)[36], avariantofPPO[37]thatintegratesaction
+delicaterewardtuning. Basedontheworkof[16],acorelim- masking. PPO introduces a clipping mechanism to constrain
+itation identified by the authors of [] is that none of these ap- policyupdates,enhancingtrainingstability. Themaskableex-
+proaches learn the masking itself: the agent depends entirely tensionenablesdynamicpruningofinvalidactionsviaBoolean
+on an externally provided mask. To address this, the authors masks,derivedinourcasefromPetrinetguardfunctions. This
+introducethreemethods: Off-PIAM,On-PIAM,andCO-IAM, enforces domain constraints and improves learning efficiency,
+each using two policy networks: a masked policy for safe tra- especiallybeneficialinNP-hardproblemsliketheJSSP.
+jectorygenerationandarawpolicythatstillassignsprobability
+to invalid actions. Off-PIAM updates the raw policy via im-
+3.2. Colored-TimedPetrinets
+portancesamplingIS;On-PIAMtrainsonlythemaskedpolicy;
+andCO-IAMcouplesbothviaacompositeloss.
+As introduced in Section 3.1, RL involves an agent inter-
+acting with an environment, either real or simulated, to learn
+Research on DRL for the Dynamic JSSP still faces several optimal policies. In this study, we adopt a model-based RL
+gaps. There is no standardized benchmark or evaluation pro- (MBRL) approach by modeling the environment using a Petri
+tocol, making comparisons across studies inconsistent. Dis- Net. This modeling choice offers several MBRL advantages:
+ruptions are often modeled with simplistic probability distri- (i) improved sample efficiency, since learning can occur with
+butions,andfewworksaddressmultipleuncertainties—suchas fewer environment interactions; (ii) enhanced interpretability
+machinefailuresandjobarrivals—atthesametime. Theaction through explicit representations of concurrency, resource con-
+spacealsoremainsproblematic: manyapproachesfilterinvalid straints, and state transitions; and (iii) the ability to conduct
+actions only after the policy outputs them, wasting computa- controlledsimulationswithoutrelyingoncostlyreal-worldex-
+tion and destabilizing learning. Existing masking techniques periments.
+generallyrelyonexternallyprovidedmasks,meaningtheagent
+PetriNetsareformalgraphicalandmathematicaltoolsused
+does not learn the underlying feasibility structure. The CO-
+tomodeldiscrete-eventsystemscharacterizedbyconcurrency,
+IAM came the closesd to adress the masking problem, but re-
+synchronization,andresourcesharing.APetriNetisdefinedas
+quirestwoseparatepoliciesandusesadvantageto apair(G,µ ),whereGisabipartitegraphconsistingofplaces
+0
+PandtransitionsT,andµ istheinitialmarking,denotingthe
+0
+tokendistributionoverplaces. Tokensabstractresourcesorjob
+3. BackgroundandPreliminaries
+statesandflowthroughthenetbyfiringtransitions,therebyre-
+Inthischapter,weintroducethekeycomponentsofourap- flectingthesystem’sdynamics.
+proach,namelytheTimedColoredPetriNetandtheReinforce- Eachnoden∈P∪T hasasetofinputnodesπ(n)andoutput
+mentLearningframework. nodes σ(n). A transition t ∈ T is enabled when each input
+place p∈π(t)containsatleastonetoken. Uponfiring,thenew
+3.1. ReinforcementLearning markingµ˜ isdefinedas:
+Reinforcement Learning (RL) is a machine learning 
+p
+b
+re
+a
+y
+w
+ra
+i
+a
+n
+d
+r
+t
+i
+d
+e
+g
+s
+r
+m
+.
+ac
+R
+i
+t
+n
+i
+L
+ng
+w
+is
+h
+w
+i
+f
+c
+i
+o
+t
+h
+h
+rm
+a
+a
+g
+a
+n
+e
+li
+n
+z
+e
+t
+e
+n
+s
+d
+v
+l
+i
+e
+u
+r
+a
+o
+s
+r
+n
+i
+n
+n
+m
+g
+t
+e
+o
+a
+nt
+m
+M
+t
+a
+o
+a
+k
+r
+e
+k
+m
+o
+s
+a
+v
+e
+x
+q
+i
+D
+u
+m
+e
+e
+i
+n
+c
+z
+t
+i
+e
+i
+s
+a
+io
+c
+l
+u
+n
+d
+m
+e
+P
+c
+u
+r
+i
+l
+o
+s
+a
+i
+c
+t
+o
+e
+iv
+n
+s
+e
+s
+s
+µ˜(p)=
+
+
+µ
+µ
+µ
+(
+(
+(
+p
+p
+p
+)
+)
+)
+−
++
+1
+1
+∀
+∀
+oth
+p
+p
+e
+∈
+∈
+rw
+π
+σ
+i
+(
+s
+(
+t
+e
+t
+)
+) (2)
+(MDP)definedbythetuple(S,A,P,R,γ),whereSisthestate
+space,Atheactionspace,P(s′|s,a)thestatetransitionproba-
+bility,R(s,a,s′)therewardfunction,andγ∈[0,1)thediscount In addition to basic transitions, timed transitions can model
+factor. Theobjectiveistolearnapolicyπ∗ thatmaximizesthe process delays by enforcing a minimum sojourn time for to-
+kensininputplaces. Thisisessentialforrepresentingmachine
+expecteddiscountedreturn:
+processingtimesortransportationdelays.
+(cid:88)∞ Colored Petri Nets (CPNs) extend this formalism by asso-
+G t = γkR t+k+1 . (1) ciating additional information with tokens called colors, al-
+k=0 lowing compact modeling of systems with repeated structures
+but varying attributes. This makes CPNs particularly effective
+formodelingjob-shopschedulingproblemswithheterogeneous
+RL algorithms fall into three main categories: value-based,
+jobs[38]. ACPNisformallydefinedas:
+policy-based, and hybrid methods [35]. Value-based methods
+estimate the expected return using a state-value function V(s)
+or a state-action function Q(s,a), typically combined with an CPN=(P,T,A,Σ,C,N,E,G,I) (3)
+4
+
+===== PAGE 5 =====
+t2
+t2
+p2 p2 p2
+p1 t1 t2 p4 p1 t1 p4 p1 t1 p4 t4
+p3 p3 p3
+t3 t3
+(a) Basic Petrinet (b) Coloured Petrinet (c) Timed Petrinet
+Figure2:ExamplesofPetriNetVariants:(a)BasicPetriNet,(b)ColoredPetriNet,and(c)Colored-TimedPetriNet.
+Where:
+(1) S j,k+1 ≥S jk +p jk , ∀j∈J, k<ℓ j ,
+P : setofplaces (2) C ≥S +p , ∀j∈J, k≤ℓ .
+max jk jk j
+T : setoftransitions (3) S ≥S +p orS ≥S +p ,
+jk j′k′ j′k′ j′k′ jk jk
+A : setofarcs ∀(j,k)(cid:44)(j′,k′), M = M ,
+jk j′k′
+Σ : setoftokencolors
+The Formulation provided above models a traditional JSSP
+C : colorset,C:P∪T →Φ(Σ) Problem. To incorporate machines breakdowns, we extend
+N : arcdirection,N :A→(P×T)∪(T ×P) the model by introducing a set of breakdown intervals B m =
+{[bstart,bend],...} for each machine m ∈ M. During these in-
+E : arcexpression,E:A→e m1 m1
+tervals, machinemisunavailableforjobprocessing. Twokey
+G : guardfunction,G:T →{0,1}
+assumptionsaremade:(4)Nonewoperationscanstartonama-
+I : initialization,I :P→initsequence chine during a breakdown; (5) Ongoing operations are paused
+during a breakdown and resume once the machine becomes
+Figure2illustratesthreePetriNetvariants: (a)abasicPetri available,thusextendingtheireffectiveprocessingtime.
+Net with mono-color tokens logic; (b) a Colored Petri Net LetC denote the actual completion time of operation O ,
+jk jk
+where tokens carry attributes; and (c) a Colored-Timed Petri andletP (jk)denotetheeffectiveprocessingtime,whichin-
+eff
+Netwheretransitionscanincludetimingconstraints. cludesanydelayduetobreakdownsoverlappingwiththeoper-
+In (a), transition t 1 is enabled because its input place holds ationwindow. Themodifiedconstraintsbecome:
+a token, while t is not since p is empty. In (b), although p
+2 2 2 (cid:91)
+contains a token, t 2 is not enabled because the token’s color (4) S jk (cid:60) B Mjk , ∀j,k,
+doesnotsatisfythetransition’sguard. In(c),atimedtransition
+(5) C =S +P (jk), ∀j,k.
+firesonlyafterthetoken’ssojourntimein p haselapsed. jk jk eff
+4
+TheeffectiveprocessingtimeP (jk)iscomputedas:
+eff
+4. ProblemFormulationandModelling
+(cid:88)
+P (jk)= p + (bend−bstart) (6)
+eff jk
+4.1. JobShopSchedulingProblem [bstart,bend]∈B
+Mjk
+[bstart,bend]∩[Sjk,Sjk +pjk](cid:44)∅
+TheJobShopSchedulingProblemconsistsofasetofnjobs
+J = {1,2,...,n} and m machines M = {1,2,...,m}. Each 4.2. Gradient-freeactionmasking
+job j ∈ J is defined as an ordered sequence of operations
+Acommonmethodforhandlinginvalidactionsinreinforce-
+O ,O ,...,O . EachoperationO mustbeprocessedona
+j1 j2 j,ℓj jk mentlearningislogit-levelmasking,whichassignslargenega-
+specificmachineM ∈Mforafixedprocessingtime p >0.
+jk jk tivevaluestothelogitsofinvalidactions, effectivelyreducing
+The goal is to minimize the makespan C , the maximum
+max theirsoftmaxprobabilitiestozero. Becausethistechniquedoes
+completion time across all jobs, by scheduling operation start
+notdirectlyinfluencethepolicythroughgradients,itisreferred
+timesS , where j ∈ J indexesjobsandk indexesoperations
+jk tointhismanuscriptas"gradient-free."
+withinjob j.
+Foranactiona withlogitz,thesoftmaxprobabilityisgiven
+i i
+The problem is subject to the following constraints: (1)
+by
+job precedence, ensuring operations follow the job order; (2) ezi
+t
+t
+h
+im
+e
+e
+m
+s;
+a
+a
+k
+n
+es
+d
+p
+(
+a
+3
+n
+)
+d
+m
+e
+a
+fi
+c
+n
+h
+i
+i
+t
+n
+io
+e
+n
+c
+,
+o
+li
+n
+n
+fl
+k
+i
+i
+c
+n
+t
+g
+,p
+C
+re
+m
+v
+a
+e
+x
+n
+t
+t
+o
+in
+o
+g
+p
+o
+er
+v
+a
+e
+t
+r
+i
+l
+o
+a
+n
+pp
+c
+i
+o
+n
+m
+g
+p
+o
+l
+p
+et
+e
+i
+r
+o
+a
+n
+-
+π i = (cid:80)n
+j=1
+ezj , (4)
+tionsonthesamemachine; Supposeanactiona isinvalidthen:
+k
+5
+
+===== PAGE 6 =====
+Thecorrespondinggradientupdatenaturallypushesthelog-
+π k = (cid:80) e n
+j=
+−
+1
+M ezj ≈0. M ≫0 (5) itsofinvalidactionsdownward
+(cid:88)
+:
+For valid actions a (i (cid:44) k), the softmax effectively normal- ∇ θ L inv (θ)=λ inv ∇ θ π θ (a|s)<0. (13)
+i
+izesonlyovervalidlogits: a∈A inv(s)
+Byconsistentlypenalizinginvalidactionsduringtraining,the
+ezi
+π i ≈ (cid:80)
+j(cid:44)k
+ezj . (6) p
+in
+ol
+s
+i
+t
+c
+a
+y
+te
+l
+s
+ea
+w
+rn
+h
+s
+er
+t
+e
+oa
+a
+p
+n
+p
+a
+r
+c
+o
+t
+x
+io
+im
+n
+a
+is
+te
+i
+t
+n
+h
+v
+e
+al
+g
+id
+ua
+a
+r
+c
+d
+c
+f
+o
+u
+r
+n
+d
+c
+in
+ti
+g
+on
+to
+of
+th
+t
+e
+he
+g
+P
+ua
+e
+r
+tr
+d
+i
+,
+n
+t
+e
+h
+t
+e
+:
+After selecting an action using a sampling or greedy strat- networkassignsnear-zeroprobability, effectivelyinternalizing
+egyandcomputingthecorrespondingadvantage Aˆ,thepolicy thefeasibilityconstraints. Overtime, thisreducesthereliance
+t
+networkcalculatesthegradienttoupdateitsweights. Initially, on an external mask, allowing the agent to respect structural
+thisgradientiscomputedatthesoftmaxoutputlayerandthen constraints autonomously while improving sample efficiency
+backpropagated through the rest of the network. The gradient and stability in highly constrained environments like dynamic
+ofthelog-softmaxwithrespecttologitsz is JSSPs.
+j
+
+∂logπ
+i =
+ 1−π
+i
+, i= j,
+(7) 5. DynamicFaultTolerantPetriRL
+∂z
+j
+−π
+j
+, i(cid:44) j,
+Inthischapter,wepresentourmethodologyforhandlingdy-
+sothatforthesampledactiona =a,thepolicygradientis
+t i namiceventsintheJSSPusingaCPTNcombinedwithamask-
+∂L ableActor-CriticRLagent. Westartbyprovidinganoverview
+∂z = Aˆ t (1 i=j −π j ), (8) of the interaction between the main framework elements, par-
+j
+ticularlytheenvironmentandtheRLagent. Thenwedelveinto
+where 1 i=j is the indicator function. Suppose an action a k is detailingeverycomponentinthesubsequentchapters.
+invalid. Thegradientforthisinvalidactionisthen: Figure 3 provides an overview of the proposed framework.
+TheagentinteractswiththePetrinetthroughcontrollabletran-
+∂L
+= Aˆ(0−π )≈0, (9) sitions, with valid actions determined by the Petri Net’s guard
+∂z t k
+k functions and external constraints. The environment provides
+So, no gradient flows in the case of an invalid action. In con- aBooleanmaskthatfiltersoutinvalidtransitions,allowingthe
+trast, for a valid action a that was sampled and resulted in an agenttofocusonlyonfeasibledecisions. Thisreducesthead-
+i
+negative advantage Aˆ < 0, the gradient pushes the logit z equateactionspace,improvescreditassignment,andenhances
+t i
+down, decreasing its probability in the future. Consequently,
+trainingefficiency.
+valid actions with negative advantage are punished more than In this paper, we explore manual enforcement of transition
+invalidactions. states alongside automatic token-based masking. Forced tran-
+sitionstatesenablethemodelingofdynamicscenariossuchas
+∂L
+= Aˆ(1−π)<0 (10) machine breakdowns and random job arrivals. For instance,
+∂z i t i when a machine is disabled, its associated probability in the
+RLpolicynetworkisreducedtozero, andtheagentautomati-
+4.3. Gradient-basedactionmasking
+cally selects the next best feasible action based on the current
+Weproposeagradient-basedapproachthatdirectlymodifies state. Thismechanismunderliestheconceptoffaulttolerance:
+the policy network by assigning a negative gradient to invalid regardless of how many machines are disabled, the agent will
+actions, rather than relying solely on an external mask. This alwayschoosethenextbestfeasibleaction.
+encouragestheagenttosuppressinvalidmovesduringtraining Furthermore,unlikemanyfault-tolerantstrategiesintheliter-
+and enables the policy to implicitly learn the feasibility con- ature,whichassumenon-resumablejobs,oursimulationmod-
+straintsencodedbythePetrinetguardfunctions. els machine breakdowns with resumable operations. When a
+Letπ θ (a|s)denotethepolicyprobabilityforactionainstate machineisdown,itcannotacceptnewoperations,andanyto-
+s, parameterized by θ, and let A inv (s) be the set of invalid ac- kencurrentlyinprogressispaused. Oncethemachinereturns
+tionsaccordingtothePetrinetguardfunction.Aftercomputing tooperation,processingresumesfromwhereitwashalted,bet-
+thestandardpolicygradientloss L PG (e.g.,fromPPO),wede- terreflectingreal-worldbehavior.
+fineanadditionalinvalid-actionpenalty: Twodistinctmaskingstrategiescanbedistinguishedduring
+(cid:88) agent training in the Petri net environment: a gradient-based
+L inv (θ)=λ inv π θ (a|s), (11) and a gradient-free approach. In the first gradient-free ap-
+a∈A inv(s) proach, manual masking simulates machine breakdowns. As
+where λ > 0 is a tunable hyperparameter controlling the an external event rather than a system constraint, learning the
+inv
+strengthofthepenalty. Thetotalpolicylossbecomes: masking behavior offers no benefit to the agent and serves
+solelyasasimulationtool.. Inthesecondcase,maskingarises
+L (θ)= L (θ)+L (θ). (12) naturally from the Petri net’s guard functions. This masking
+total PG inv
+6
+
+===== PAGE 7 =====
+Preprocessing Observation
+Masking
+Job1 Job2 Job3 Job4 Job5
+Input layer Policy Hidden layeres logits Mask Softmax
+1
+M1 Transitions Buffer
+Forcing
+1
+M2
+M3
+0 Bu M ff 1 e r Bu M ff 2 e r Bu M ff 3 e r Bu M ff 4 e r Store
+1
+M4 Action M1 M2 M3 M4
+M4
+1
+Store
+M1 M2 M3 M4
+Delivery Delivery Delivery Delivery
+RL agent policy Environement
+Figure3:IllustrationofthesynergisticinteractionbetweenPetrinetguardfunctionsandtheactionmaskingmechanisminthepolicynetwork.
+reflects genuine environmental constraints and the scheduling mentusingCTPNdepictedinFig.4,whichoffersformalstruc-
+rules. Learningtorespectthesemaskscanbeadvantageousfor tureandinterpretability.BycombiningPetrinetswiththeadap-
+the agent, enabling it to avoid invalid actions without external tive capabilities of RL, we develop an effective solver for the
+enforcement. DJSSP.
+Afterprovidinganoverviewofourapproach,thenextchap- The Petri net paradigm, introduced in Section 3.2, is built
+terdelvesintothedetails: modelingtheJSSPwithCTPN,sim- upon three fundamental components: places, transitions, and
+ulatingrandomeventssuchasmachinebreakdownsandjobar- tokens. The flow and distribution of tokens primarily govern
+rivals,andfinally,thechoiceofRLalgorithmalongwithitskey thesystemdynamics. InthecontextoftheJSSP,eachjobcom-
+elements such as observation, action space, and reward func- prises a predefined sequence of operations subject to prece-
+tion. dence constraints. In our model, these operations are repre-
+sentedasaseriesofcoloredtokens,whereeachtokenencodes
+5.1. EnvironmentusingColored-TimedPetriNets machine compatibility through its color as well as key opera-
+tionalattributessuchasprocessingtime.
+Jobs Management Block The model incorporates multiple places with different roles
+to represent the state of the system. All places follow a First-
+Job Places
+In-First-Out policy, ensuring that tokens are consumed in the
+Job Select (RL)
+Legend ordertheyarrive. Theseincludejobplaces,whichholdopera-
+tiontokens;machineplaces,whichreflectmachineavailability
+Places types: Machines Buffer and utilization; and additional organizational places, such as
+Block
+Machines Operation route idlemachineplacesandbufferplaces,whichsupportthecoor-
+Machine Buffer dinationandflowofjobsthroughoutthesystem.
+Buffers M1 M2 M3
+Machine start Buffer Buffer Buffer In addition to tokens and places, we define four transition
+Idle
+types: autonomous,controllable,colored,andtimed. Atransi-
+Machine idle
+Transitions types: tionfireswhenitsspecificconditionsaremet,typicallywhenall
+Machine
+Processing inputplacesholdatleastonetoken, alongwithanyadditional
+Controllable M1 M2 M3
+Machine constraints basedon its type. Controllable transitions, such as
+Autonomus finish
+jobselection,requireanadditionalexternaltrigger,inourcase,
+Coloured Machine M2 M3 M4
+delivery Out Out Out adecisionfromtheRLagent. Coloredtransitions,mainlyused
+Timed
+for routing, fire only when the transition’s color matches that
+of the token. Timed transitions fire automatically once the to-
+Figure4: ColoredTimedPetriNetmodelingaJobShopSchedulingProblem
+ken has spent the required sojourn time in the corresponding
+with3jobsand3machines.
+processingplace.
+In the RL framework, the agent continuously interacts with The token flow in our model can be described as follows:
+the environment to improve its policy. We model the environ- The RL agent determines the sequence of operations by firing
+7
+
+===== PAGE 8 =====
+controllable "job selection" transitions, which move operation
+tokensfromtheirjobplacestoaroutingbuffer. There,colored
+"operationroute"transitionsdirecteachtokentotheappropri-
+ate machine buffer based on its color. If the machine is idle
+and a token is present in the buffer, the autonomous "machine
+start"transitionfires,movingthetokentothemachineprocess-
+ingplace. Afterthetokenspendsitsrequiredsojourntime,the
+timed"machinefinish"transitionfires,transferringthetokento
+themachinedeliveryplace.
+5.2. ModelingMachineBreakdownsUsingtheWeibullDistri-
+bution
+After modeling the job shop floor with CTPN, we simulate
+machine breakdowns and random job arrival events. Starting
+withthemachinebreakdownevents,wechoosetomodelthem
+using the Weibull distribution, as it better captures aging and
+wear-outeffectsthanexponentialorPoissonmodels[39]. The
+probabilitydensityfunctionoftheWeibulldistributionisgiven
+by:
+β
+(cid:32)
+t
+(cid:33)β−1
+f(t)= e−(t/η)β, t≥0 (7)
+η η
+where:
+–β>0istheshapeparameter,
+–η>0isthescaleparameter,
+–tisthetimetofailure.
+0.2
+0.1
+0.0
+0.0 2.5 5.0 7.5 10.0 12.5 15.0 17.5 20.0 Time(Steps)
+)x(P
+WeibullProbabilityDensityFunction
+1.0
+β=0.5(Infantfailure)
+β=1(Randomfailure)
+β=5(Mildwear-out) 0.8
+β=10(Strongwear-out)
+0.6
+0.4
+0.2
+0.0
+0.0 2.0 4.0 6.0 8.0 10.0 Time(Steps)
+)t(hetaReruliaF
+sampledfromaWeibulldistribution, whiletherepairduration
+followsaNormaldistribution.
+Ifabreakdownoccurswhileatokenisbeingprocessed,the
+processingtimerispausedandresumesonlyoncethemachine
+isrestored.Thisinterruptionaffectsbothroutingandexecution:
+transitionstothefailedmachineareblocked, andjobprogress
+is stalled due to precedence constraints; no operation may be-
+ginuntilitspredecessorcompletes. Ifajobisheldonafailed
+machine,itsentiresequenceisdelayed. Notably,thisbehavior
+emergesnaturallyfromthePetrinet’stokendynamics, requir-
+ingnoexplicitenforcementofadditionalconstraints.
+5.3. Modellingtherandomjobarrivals
+In many production systems, job arrivals are often modeled
+using a Poisson process due to its simplicity. However, this
+approach assumes that the inter-arrival times between job op-
+erations follow a constant arrival rate. Such assumptions are
+often too restrictive for real-world systems, where arrival pat-
+ternsmayexhibitburstiness,clustering,orirregulardelays.
+0.08
+0.06
+0.04
+0.02
+0.00
+0 20 40 60 80 100 120
+Value
+WeibullHazardFunction(FailureRate)
+β=0.5(Infantfailure)
+β=1(Randomfailure)
+β=5(Mildwear-out)
+β=10(Strongwear-out)
+Figure5:Top:ProbabilitydensityfunctionsoftheWeibulldistributionfordif-
+ferentshapeparametersβ. Theshapeβ = 0.5modelsinfantmortalityβ = 1
+modelsrandomfailurewithaconstantrate,andβ=5modelswear-outfailure.
+Bottom:Thecorrespondinghazardfunctionsh(t),whichillustratehowthefail-
+urerateevolvesdependingonthevalueofβ.
+TheWeibulldistributioniswidelyusedinreliabilityapplica-
+tionsduetoitsflexibleshapeparameterβ. Forβ<1,itmodels
+infant mortality with a decreasing failure rate, useful for new
+equipment. For β > 1, it captures aging with an increasing
+failure rate, where higher β indicates more aggressive aging.
+Whenβ = 1,itsimplifiestotheexponentialdistributionwitha
+constantfailurerate. ThisbehaviorisillustratedinFig.5,espe-
+ciallyinthehazardfunction.Wealsousedthescaleparameterη
+toensurethatbreakdowneventshaveahighprobabilityduring
+theprocessingtimeofajoboperationgivenbytheinstance.
+Nowthatwehaveamathematicalmodelformachinebreak-
+downs, we proceed to simulate these events within our sys-
+tem. Machineunavailabilityisimplementedbyforcingthema-
+chine’s start transition to be disabled. The failure time step is
+ytisneD
+GammaDistributionswithVaryingSkewness
+Job0(skew=0.10) Job1(skew=0.25)
+Job2(skew=0.50)
+Job3(skew=0.75)
+Job4(skew=1.00)
+Figure6: Gamma-distributedinter-arrivaltimesforfivejobswithincreasing
+skewness. Higher skewness captures bursty or irregular job arrivals, while
+lowerskewnessreflectsmoreregularpatterns.
+To better capture this variability, we model the inter-arrival
+timesusingtheGammadistribution,whichgeneralizestheex-
+ponential distribution by introducing a shape parameter α and
+a scale parameter β. The Gamma distribution provides addi-
+tional flexibility by allowing us to control both the mean and
+variance of arrival intervals, enabling more realistic modeling
+ofjobdynamics. LetT denotethetimebetweenthearrivalsof
+i
+successiveoperations. Weassume:
+T ∼Gamma(α,β),
+i
+whereα>0istheshapeparametercontrollingtheskewnessof
+the distribution, and β > 0 is the scale parameter. The corre-
+spondingprobabilitydensityfunctionisgivenby:
+tα−1e−t/β
+f(t;α,β)= , t≥0. (8)
+βαΓ(α)
+Inourimplementation,eachjobisassignedarandomskew-
+ness value s ∈ [0,1], which parameterizes the gamma distri-
+bution with shape α = 10s and scale β = 0.1H, where H is
+theplanninghorizon. Thechoiceofβ = 0.1H ensuresthatthe
+majority of arrivals occur at the beginning of the job planning
+horizons. Theshapeparameterαcontrolsthepatternofjobar-
+rivals,withhigher syieldingmoretightlyclusteredoperations.
+8
+
+===== PAGE 9 =====
+In Fig.6, we illustrate an example of various gamma distribu- The observation and action space are directly derived from
+tionsmodelingfiverandomjobarrivaldistributionswithdiffer- thePetrinetmodel. Theobservationcorrespondstothecurrent
+entbehaviors. marking,whichreflectsthetokendistributionacrossplacesand
+Randomjobarrivalsaremodeledusingadedicatedplanned capturesthesystemstate. Weaugmentthiswithadditionalat-
+jobsplace. UnlikethestaticcaseinthetraditionalJSSP,where tributes such as token colors and remaining processing times.
+all jobs are available upfront, operations are released dynami- While observationsare basedon places, actions correspondto
+cally via a job release transition, which transfers tokens from transitions. Ateachstep,thePetrinetusesguardfunctionsand
+the planned jobs place to the ready-for-selection place. This token distributions to compute the set of valid transitions, dy-
+transitionisforcedtofirebasedonaGammadistributionasso- namicallydefiningtheactionspace. TheRLagentselectsone
+ciated with a given job. At each time step, the distribution is valid transition to fire, updating the system state and repeat-
+sampledtodeterminehowmanytokensarereleased. ingthecycle. Anepisodeterminateswhenalltokensfromthe
+plannedjobplacesreachtheirdeliveryplacesandallinterme-
+5.4. RLagentkeyelementsandparameters diateplacesareempty.
+Now that the environment has been defined, including the Many objectives can be considered in scheduling optimiza-
+modeling of random job arrivals and machine downtimes, we tion,suchasminimizingmakespan,meetingduedates,ormax-
+shiftourfocustothekeydesignchoicesandparametersofthe imizing machine utilization. In this work, we focus primarily
+RLagent. WebeginbyselectingtheappropriateRLalgorithm on minimizing the makespan as the main evaluation metric.
+for the agent, followed by a detailed description of the action Toguidetheagenttowardthisobjective,wedefinethereward
+space,observationspace,andrewardfunction. functionsothattheagentispenalizedbythefinalmakespanof
+For the RL agent, we adopt the Maskable variant of Prox- theschedule.
+imal Policy Optimization (PPO). This choice is motivated by Formally,therewardattimesteptisdefinedas:
+two key reasons. First, PPO is a robust and stable algorithm,
+
+owing to its actor-critic architecture and the use of a clipping
+R =
+ 0, ift<T
+(9)
+function that prevents large, destabilizing policy updates dur- t −Makespan, ift=T
+ing training. Second, and most critically for our setting, the
+actor network in PPO can easily incorporate dynamic action whereT istheterminaltimestepcorrespondingtothecom-
+masking. Thiscapabilityalignswellwithourapproach,where pletion of the scheduling process. Penalizing the makespan
+thePetrinetdynamicallyprovidesalistofvalidactionsateach yields sparse rewards and naturally leads to the credit assign-
+timestep. Bymaskingoutinvalidactions,theRLagentsignifi- ment problem; yet, in our experiments, this approach con-
+cantlyreducestheeffectiveactionspace,anessentialadvantage sistently outperformed alternatives that provide more frequent
+inhighlyconstrainedproblemssuchastheJSSP.Thisapproach feedback,suchasper-stepmachineutilization. Thisisbecause
+not only improves credit assignment but also increases train- rewardshapingcarriestheriskofrewardhacking,inwhichthe
+ing efficiency by concentrating policy updates on feasible and agentoptimizesforintermediatecriteriaratherthanimproving
+relevant decisions. The implemented algorithm is detailed in theoverallobjective.
+Algorithm1.
+6. ResultsandDiscussion
+Algorithm1ProximalPolicyOptimizationwithActionMask-
+ingviaPetriNetGuards
+This section presents our experimental results. We intro-
+1: Input: Initialpolicyparametersθ,valuefunctionparame- duce the baseline methods, benchmark instances, and evalua-
+tersϕ,clippingparameterϵ,learningrateα,balancingco-
+tionmetrics.Afterdetailingtheexperimentalsetup,weanalyze
+efficientC
+1 the training performance of the RL agent, discuss the results,
+2:
+foriteration=1,2,...do
+andconcludewithanablationstudyonkeycomponentsofour
+3: Collecttrajectories{(s t ,a t ,r t ,s t+1 )}usingπ θ approach.
+4: ComputeadvantagesAˆ t andreturnsR t
+5: C (cid:3) ompute value function loss: LVF(ϕ) = E t (cid:2) (V ϕ (s t ) − 6.1. Benchmarksandevaluationmetrics
+R)2
+t
+6: Updateϕviagradientdescent We benchmarked our approach against 14 dispatching
+7: Computeactionmask: Mask[i]=G(a i ),∀a i ∈T a heuristics presented in [40], which are categorized into static
+8:  Compute masked policy logits: z t (a) = anddynamicrules. Staticrules,suchasSPS(ShortestProcess-
+ policy_network(s
+t
+,a), G(a)=1 ingSequence),prioritizejobswiththeshortestsequences,soit
+−∞,
+otherwise
+bases its decision on the initial state of a job. In contrast, dy-
+namic rules adapt during the simulation based on the current
+9: Compute clipped surrogate objective: LCLIP(θ) = system state, for instance, MTWR (Most Total Work Remain-
+E(cid:2) min(ρAˆ,clip(ρ,1−ϵ,1+ϵ)Aˆ) (cid:3)
+t t t t t ing),whichselectsjobswiththehighestcumulativeremaining
+10: TotalPPOloss: L(θ)= LCLIP(θ)+C 1 LVF(ϕ) processingtime.
+11: Updatepolicy: θ←θ−α∇ θ L(θ) The decision to benchmark primarily against dispatching
+12: endfor rules is driven by two key factors: the dynamic nature of the
+9
+
+===== PAGE 10 =====
+problemandreproducibilitychallenges. First,thedynamicen- run the second seed, and so on. This approach ensures that
+vironment requires real-time solution updates in response to each algorithm is exposed to the same scenario, allowing for
+changing conditions, making exact solvers and metaheuristics consistent, reproducible, and fair comparisons across different
+impractical. This limits viable approaches to rule-based and solutionmethods.
+policy-basedmethods. Second,reproducibilityisaconcern,as
+mostexistingstudiesevaluateperformanceonfixed,controlled
+scenarios (e.g., Taillard instances). To fairly compare results,
+full access to and control over other simulators are needed to
+replicatethesamerandomconditions. Oneofthegoalsofthis
+paperistoaddressthisgapbyreleasinganopen-source,Gym-
+compatibleenvironmenttosupportreproducibleresearch.
+Toensureafaircomparisonbetweenheuristicrulesandthe
+RL agent, each acting as a decision-maker, they interact with
+6.2. ExperimentalSetup
+thesamePetrinet-basedenvironment.Ateveryinteractionstep,
+a list of valid actions is dynamically filtered using the Petri
+net’sguardfunctions. Thislististhenprovidedtothedecision-
+makingmodule. TheRLagentusesitspolicynetworktoselect
+anactionfromthislist,whiletheheuristicmethodsapplytheir
+predefineddispatchingrulestomaketheirchoice. Theselected
+action is subsequently executed in the environment. Once the
+episodeisoverandallthejobsareprocessed,themakespanis
+usedasthemainevaluationmetricacrossthedifferentoptimiz-
+All experiments were conducted on a system running Win-
+ers. ThelistofemployedheuristicsisprovidedinTable1.
+dows 11, equipped with an NVIDIA Quadro RTX 5000 GPU.
+ThemodelswereimplementedusingthePyTorchdeeplearning
+JobSelectionHeuristics framework in combination with the Stable-Baselines3 library
+[41]. Detailsregardingthenumberoftrainingsteps,totaltrain-
+FIFO Jobenteredthesystemearliest
+ingtime,anddeploymenttimearepresentedinFigure7
+SPS Jobwithshortestprocessingsequence
+LPS Jobwithlongestprocessingsequence
+SPTN Jobwithshortestnextoperationtime
+LPTN Jobwithlongestnextoperationtime
+MTWR Jobwithmosttotalworkremaining
+LTWR Jobwithleasttotalworkremaining 8
+LWT Jobwithlongestwaitingtime
+6
+SPT Jobwithshortesttotalprocessingtime
+LPT Jobwithlongesttotalprocessingtime 4
+SPSR Jobwithshortestremainingprocessingsequence
+2 LPSR Jobwithlongestremainingprocessingsequence
+15x15 20x15 20x20 30x15 30x20 50x15 50x20 100x20
+Instancesize
+Table1:Listofheuristicsusedforbenchmarking.
+Modeling stochastic elements such as job arrivals and ma-
+chinebreakdownswhilemaintainingfairbenchmarkingacross
+optimization approaches is a non-trivial task. To address this,
+weadopttwocomplementarystrategies.First,eachexperimen-
+talconfigurationisexecutedover100independentruns,andwe
+reporttheaverageperformancealongwithstatisticalmeasures
+suchasmean,variance,and95%confidenceintervals.
+Second, to guarantee reproducibility and fairness across al-
+gorithms, we use controlled randomness via a predefined list
+of 100 unique seeds, one per run. These seeds are used to
+initialize the random number generators responsible for sam-
+pling stochastic events, such as job arrival times and machine
+breakdowns,whichfollowWeibullorGammadistributionsde-
+tailed in Section 4. Crucially, the same sequence of seeds is
+used for all optimization methods. For instance, the first run
+of any tested algorithm always uses the first seed, the second
+sdnocesniemittnemyolpedderiuqeR
+22.5
+20.0
+17.5
+15.0
+12.5
+10.0
+7.5
+5.0
+sruohniemitgniniartderiuqeR
+20
+18
+16
+14
+12
+10
+8
+6
+)snoillimni(spetsgniniarT
+20e6
+Deploymenttimeneededuntilalljobsprocessed
+Hyper-Heuristicagenttrainingtime
+Trainingsteps(inmillions)
+10e6
+5e6
+Figure7: Traininganddeploymenttimefordifferentinstances. Theredline
+representstheagenttrainingtimerequirementfordifferentinstancesizes,as
+shownonthecorrespondingy-axisontheright. Thebluelinerepresentsthe
+timerequiredtosolvetheDJSSPproblemduringtheinference. Thecorre-
+spondingy-axisisontheleft. Thedottedgreylinerepresentstheincreasing
+numberoftrainingstepsineverysizegroup.
+Weassessedperformanceacrossdifferentproblemscalesus-
+ingtwobenchmarksets. Thefirstisareduced-scalesetbased
+on the Raj benchmark [42], consisting of instances with up to
+10 jobs and 5 machines. The second is the widely used Tail-
+lardbenchmark[43],whichincludes80instancesgroupedinto
+sevensizecategories,rangingfrom15jobsand15machinesto
+100 jobs and 20 machines. Each group contains 10 instances
+ofthesamesize,populatedwithdifferentprocessingtimesand
+jobsequences.
+10
+
+===== PAGE 11 =====
+6.3. RLAgentsTraining events.Tofurtherminimizetheimpactofrandomness,wesam-
+pled100runsforeachconfigurationandreportedthemeanval-
+ues. Wealsoreportanaverage95%confidenceintervalof±0.9
+timestepsacrossallruns.
+Raw
+− 132 150 Smoothed Theresultsshowthatourapproachconsistentlyoutperforms
+allheuristics. Wecomparedourresultsbothtotheaverageper-
+134 (a) 100 (b)
+−
+formance of all heuristics and to the best-performing heuristic
+− 136 50 for each instance. Our approach achieved results equal to or
+Raw
+− 138 Smoothed 0 betterthanthebestheuristicin19outof20casesandimproved
+upon the average heuristic performance by approximately 3%
+− 0.15 0.08 Raw intermsofmakespan.
+Smoothed
+0.20 0.06 These findings demonstrate that our method not only sur-
+−
+(c) (d) passes the overall average of heuristic solutions but also re-
+0.25 0.04
+− mainscompetitive,evensuperior,whencomparedagainstasu-
+0.02
+0.30 Raw perheuristicthatselectsthebestheuristicperinstance.
+− Smoothed
+0.00
+0 100 200 300 400 500 0 100 200 300 400 500
+Step ×103 Step ×103 MachinesScheduleforinstancera01,Makespan:68steps
+M04 1 2 3
+Figure8:Agenttrainingperformancesona5jobsx4machinesinstance. (a)
+theepisodemeanreward,(b)thecombinedtrainingloss,(c)theentropyloss
+(d)theclippingrange. Theagentistrainedfor5e5stepsusingthemaskable M03 1 1 2
+PPOalgorithm.
+M02 2 2 3
+Fig.8showsthetrainingperformanceofanagenttrainedon
+a5-jobs×4-machinesinstance.Weselectedfourkeymetricsto M01 1 1 3 2
+evaluatetraining: theepisodemeanreward,combinedtraining 0 10 20 30 40 50 60 70
+Machinedown Job1 Job2 Job3 Job4 Job5
+loss,entropyloss,andclippingrange.
+Theepisodemeanrewardshowninsubplots(a)steadilyin-
+Figure9: GanttchartoftheRLagent-generatedscheduleforaninstance
+creases and stabilizes around a makespan of 132 without any withfivejobsandfourmachines(Raj01).
+intermediate plateaus, indicating that the reward function ef-
+fectively guides the agent to improve its results. In PPO, the To visually inspect the RL-generated schedule, we show in
+combinedlossshowninsubplots(b)aggregatesthepolicyloss, Fig. 9 an example of the Gantt chart. This visualization high-
+valueloss,andentropybonus. Thevaluelossreflectshowwell lights three distinct machine unavailability patterns occurring
+the critic network predicts state values, while the policy loss duringjobexecution,beforejobstart,andduringmachineidle
+shows that the new policy improves action probabilities when time.
+associated with positive advantages. Together, the reward and First,machineunavailabilityoccursinthemiddleofjobex-
+losscurvesprovideinsightintooveralltrainingprogress. ecution. ThisisevidentonMachine4attimestep6forJob4,
+The entropy loss and clipping range, shown in subplots (c) andonMachine3attimestep17forJob5. Theseinterruptions
+and(d),respectively,reflecttheexploration-exploitationtrade- simulatemachinebreakdownsoccurringduringprocessing. In
+off. The entropy loss decreases steadily from a high absolute such cases, the operation is temporarily halted. For instance,
+value, indicating that the agent transitions from initial explo- Operation1ofJob4onMachine4tookatotalof18timesteps
+ration to exploitation by adopting a more deterministic pol- tocomplete,including14stepsofactualprocessingdictatedby
+icy. Meanwhile,theclippingrangedecreases,showingthatthe theinstanceandfourstepsofdowntime.
+agentmakessmallerpolicyupdatesastrainingprogresses,fur- Second, unavailability may occur between operations, pre-
+thersignifyingashifttowardmorestableandconfidentbehav- venting the immediate start of the next job. This can be ob-
+ior. served on Machine 1 at time step 9, where, after completing
+Overall, the training metrics suggest that the agent learns a Operation1ofJob1, Operation1ofJob2doesnotstartuntil
+stableandeffectivepolicy,balancingexplorationandexploita-
+themachinebecomesavailableagain. Thisscenariocanrepre-
+tionsuccessfully. sentrequiredtoolchangesorsetuptimesbetweenoperations.
+Finally, a machine can become unavailable while idle, as
+seenonMachine2attimestep7. Thismodelplannedmainte-
+6.4. ResultsunderMachinebreakdown
+nanceorpreventiveservicingduringidleperiodsbeforestarting
+WestartourresultsdiscussionwiththeMachinebreakdown anewoperation.
+scenarios. In Table 2, we present the results of our approach After validating our approach on small-sized instances, we
+compared to twelve heuristic methods under random machine extended our evaluation to larger Taillard instances ranging
+breakdownscenariosfortheRajinstances. Asdescribedinthe from15×15to100×20(jobs×machines). Theresults,pre-
+experimental setup, all algorithms experience the same exact sentedinTable3,reportthemeanmakespanover100indepen-
+11
+
+===== PAGE 12 =====
+Heur. Best
+Instance FIFO SPT LPT SPS LPS LTWR MTWR SPSR LPSR SPTN LPTN LWT Ours Gap%
+Avg. Heur.
+ra01 69.1 69.2 74.8 69.2 69.1 69.2 74.8 69.2 69.1 69.2 74.8 69.1 70.6 69.1 69.1 2.1
+ra02 81.9 81.9 88.1 81.9 88.2 81.9 88.1 81.9 88.2 81.9 81.9 81.9 84.0 81.9 78.7 6.2
+ra03 89.6 96.0 84.9 89.6 84.9 96.0 84.9 89.6 84.9 89.1 89.6 89.6 89.1 84.9 84.9 4.7
+ra04 63.1 65.2 63.0 63.1 63.0 65.2 64.0 63.1 63.0 63.0 64.0 63.1 63.6 63.0 63.0 0.9
+ra05 55.9 55.9 59.8 55.9 55.9 55.9 59.8 55.9 55.9 55.9 59.8 55.9 56.8 55.9 55.9 1.7
+ra06 103.3 104.1 103.7 103.3 103.3 104.1 103.7 103.3 103.3 104.1 103.7 103.3 103.6 103.3 98.5 4.9
+ra07 74.8 74.8 73.8 74.8 75.7 74.8 73.8 74.8 75.7 74.8 74.1 74.8 74.7 73.8 73.8 1.3
+ra08 150.5 150.5 150.5 150.5 150.5 150.5 150.5 150.5 150.5 150.5 150.5 150.5 150.5 150.5 150.5 0.0
+ra09 95.6 95.6 98.1 93.4 97.9 95.6 98.1 93.4 97.9 97.9 96.1 95.6 96.3 93.4 93.4 3.0
+ra10 137.2 141.2 135.3 135.4 135.3 141.2 135.3 135.4 135.3 137.5 136.9 137.2 137.0 135.3 131.2 4.2
+ra11 82.3 92.3 82.3 87.4 82.3 92.3 82.3 88.0 82.3 92.3 82.3 82.3 85.7 82.3 82.7 3.5
+ra12 70.8 70.8 70.2 70.8 70.2 70.8 70.2 70.8 70.2 70.4 71.4 70.8 70.6 70.2 70.1 0.7
+ra13 121.1 123.2 121.5 121.1 127.1 123.2 121.5 121.1 127.1 123.6 131.0 121.1 123.5 121.1 121.1 2.0
+ra14 76.3 76.3 66.0 76.3 66.0 76.3 66.0 76.3 66.0 73.2 76.3 76.3 72.6 66.0 63.3 12.8
+ra15 82.7 82.7 92.3 92.7 82.7 82.7 91.5 92.7 82.7 82.7 92.7 82.7 86.7 82.7 82.7 4.6
+ra16 77.5 77.4 81.9 77.5 81.8 77.4 81.9 77.5 81.8 78.4 79.4 77.5 79.2 77.4 77.2 2.4
+ra17 60.8 66.8 65.1 66.8 60.8 66.8 65.1 66.8 60.8 66.8 65.8 60.8 64.5 60.8 60.8 5.7
+ra18 69.7 69.7 69.7 69.7 69.7 69.7 69.7 69.7 69.7 69.7 69.7 69.7 69.7 69.7 69.7 0.0
+ra19 94.1 93.3 92.1 94.1 91.0 93.3 92.1 94.1 90.6 90.6 94.1 94.1 92.8 90.6 90.5 2.4
+ra20 79.0 79.0 79.2 79.0 79.3 79.0 79.2 79.0 79.3 79.0 79.2 79.0 79.1 79.0 79.0 0.1
+Avg. 86.8 88.3 87.6 87.6 86.7 88.3 87.6 87.7 86.7 87.5 88.7 86.8 87.5 85.5 84.8 3.0
+Table 2: Performance comparison between heuristic methods and our approach on small-sized instances from the Raj benchmark under machine breakdown
+scenarios.
+Table3:ComparisonofourmethodwithdispatchingheuristicsonvariousTaillardinstanceswithmachinebreakdownscenario
+AVG Gap
+Size FIFO SPT LPT SPS LPS LTWR MTWR SPSR LPSR SPTN LPTN LWT Ours
+Heur. %
+15×15 1587 1568 1578 1587 1587 1567 1575 1584 1588 1562 1588 1587 1580 1545 2.2%
+20×15 1807 1852 1858 1807 1807 1851 1861 1803 1803 1856 1829 1807 1829 1797 1.7%
+20×20 2121 2189 2123 2121 2121 2199 2118 2123 2115 2214 2120 2121 2140 2114 1.2%
+30×15 2304 2303 2322 2304 2304 2306 2323 2301 2306 2311 2304 2304 2308 2296 0.5%
+30×20 2711 2696 2746 2711 2711 2695 2752 2717 2706 2742 2705 2711 2717 2691 1.0%
+50×15 3699 3594 3664 3699 3699 3594 3665 3694 3696 3575 3629 3699 3659 3627 0.9%
+50×20 3678 3699 3731 3678 3678 3704 3736 3682 3677 3684 3690 3678 3693 3651 1.1%
+100×20 6297 6433 6310 6297 6297 6433 6310 6295 6294 6268 6327 6297 6321 6297 0.4%
+Average 3025 3042 3041 3025 3025 3044 3042 3025 3023 3027 3024 3025 3031 3002 1.1%
+dentruns. Ourmethodconsistentlyoutperformstheaverageof Theresultsshowthatourmethodachievesanaverageimprove-
+heuristicsacrossallinstancesizes,withrelativeimprovements mentofapproximately2%overtheheuristics,withgainsupto
+rangingfrom0.4%to2.2%.Onaverage,ourapproachachieves 8%dependingontheinstance. Theaveragewidthofthe95%
+amakespanreductionofapproximately30timestepscompared confidence interval is 2.18 steps higher than in the machine-
+totheaverageoftheheuristics. Furthermore,a95%confidence breakdown-only scenario, which can be attributed to the addi-
+interval of around 27 steps confirms that our method reliably tionaluncertaintyintroducedbytherandomjobarrivals.
+surpasses heuristic baselines, even in the presence of random-
+ness. 6.6. AblationStudy
+This section presents an ablation study focused on dynamic
+6.5. ResultsunderMachinebreakdownandrandomjobarrival maskingasakeycomponentforhandlingdynamicevents.
+In Fig. 10, we present a comparative analysis of our ap- Invalid actions can be addressed in two ways: either by
+proach against a range of heuristics under the combined pres- proactively preventing them before execution or by allowing
+ence of machine breakdowns and random job arrivals, evalu- theagenttoselectfreelyandsubsequentlyhandlinganyinvalid
+ated across three instance sizes. The bar chart represents the choicesthroughreactivecorrectionmechanisms. Inoursetup,
+mean makespan for 100 runs and the 95% confidence inter- we apply masking upfront by modifying the policy network’s
+val. In this setting, job operations are not fully available at logits. BasedonthePetrinet’sguardfunctions,invalidactions
+the start; instead, tokens are progressively released from the receivealargenegativevalue,makingtheirsoftmaxprobabili-
+plannedjobplacetothejobplace,asdescribedinSection5.3. tieseffectivelyzeroandpreventingtheirselection.
+12
+
+===== PAGE 13 =====
+100
+90
+80
+70
+60
+6x4 7x4 9x4
+%59IC-)selpmas001(napsekaMnaeM
+Algorithm
+FIFO LPSR LPTN LWT SPS SPT Ours
+LPS LPT LTWR MTWR SPSR SPTN
+Figure10:ComparisonofRLagentperformanceagainstvariousheuristicson
+instancesizes(6×4),(7×4),and(9×4)(Jobs×Machines)undersimultaneous
+randomjobarrivalsandmachinebreakdownscenarios. Theresultsshowthe
+averagemakespanover100runsalongwiththe95%confidenceinterval.
+To evaluate the effect of masking, we allow the agent to
+choose any action, including invalid ones. If an invalid ac-
+tion is selected, the environment ignores it, leaving the state
+unchanged. While simple, this approach has a key drawback:
+inadeterministicenvironment,thesamestateleadstothesame
+action, potentially causing the agent to get stuck in an infinite
+loop. Topreventthis,avalidactionisrandomlyselectedwhen-
+everaninvalidoneischosen,ensuringprogress.
+Itisalsopossibletoassignapenaltywhentheagentselects
+an invalid action. However, in this ablation, we choose to ig-
+noreinvalidactionsinstead,fortwomainreasons. First,since
+the collected reward is used as a performance metric, penaliz-
+inginvalidactionswouldartificiallylowerthetotalrewardand
+make the masked agent appear to perform better. Second, pe-
+nalizationshiftsthelearningfocustowardlearningthemasking
+functioninsteadofdecision-making.
+1530
+−
+1560
+−
+1590
+−
+1620
+− 0 1,000 2,000 3,000 4,000 5,000
+Trainingsteps(10³steps)
+)spets(ytlanepsanapsekaM
+lowerfinalreward,highlightingthedifficultyoflearninginthe
+presenceofinvalidactionsandtheaddedvalueofmasking.
+7. ConclusionandFutureWork
+In this paper, we demonstrate that our approach, "PetriRL,"
+caneffectivelyhandlevarioustypesofdisruptionsinDJSSP,in-
+cludingrandomjobarrivalsandmachineunavailability. These
+dynamiceventswereembeddedwithinthesimulationenviron-
+ment modeled using a CPTN, where machine availability fol-
+lowed a Weibull distribution to capture aging effects, and job
+arrivals were generated using a Gamma distribution to reflect
+realistic patterns such as clustering and burstiness. We em-
+ployed a Maskable PPO algorithm as the RL agent, with ac-
+tionmaskingderivedfromthePetrinet’sguardfunctionsbased
+on the current token distribution. This enabled the RL agent
+toconsideronlyvalidactionsandutilizetheavailablesamples
+efficiently.
+Weevaluatedourapproachagainststandarddispatchingrules
+under scenarios involving machine breakdowns as well as the
+simultaneous occurrence of breakdowns and random job ar-
+rivals. Experimentsonbothsmall-scaleproblemsandlargein-
+stances from the Taillard benchmark showed that our method
+consistently outperformed traditional rules. On average, our
+RL-basedapproachimprovedperformanceby3%onsmallin-
+stances and by 1.1% on large instances when compared to the
+average performance of heuristic baselines. The improvement
+wasparticularlynotableonlargerinstancesduetolongerdeci-
+sionsequences,allowingtheRLpolicytodemonstrateitsabil-
+itytoadapt.
+In summary, model-based reinforcement learning, when
+combined with interpretable Petri net models, provides a
+promisingandscalablealternativetoheuristicmethodsforreal-
+time,disruption-resilientscheduling. Apromisingdirectionfor
+Actionmaskingapplied
+Actionmaskingnotapplied futureworkistoincorporatepriordistributioncharacteristicsof
+randomeventsintotheagent’sobservations. Thismayhelpthe
+policy learn more anticipatory strategies and improve robust-
+nessunderuncertainty.
+StatementsandDeclarations
+Funding
+This publication is funded by the Open Access Publication
+FundofSouthWestphaliaUniversityofAppliedSciences.
+Figure11:ComparisonofCollectedRewardEvolutionOverTrainingEpisodes
+forAgentsWithandWithoutActionMasking
+CompetingInterests
+Figure11showsthetrainingrewardprogressionoftheagent Theauthorshavenorelevantfinancialornon-financialinter-
+ona15-job,15-machineJSSPinstanceover5×106 timesteps eststodisclose.
+under a machine breakdown scenario. With masking, the col-
+lectedrewardincreasessteadily,indicatingmorestablelearning
+Dataavailabilitystatement
+and improved credit assignment. This suggests that masking
+effectivelyguidestheagenttowardvaliddecisionsandacceler- ThePythonpackagedevelopedforthisstudyisopenlyavail-
+atesconvergencetoabetterpolicy.Incontrast,trainingwithout ableonPyPI.Thescriptsandexperimentalresultsareavailable
+maskingexhibitslessstability,withfrequentfluctuationsanda onGitHub.
+13
+
+===== PAGE 14 =====
+References [12] J. Park, J. Chun, S. H. Kim, Y. Kim, J. Park, Learning
+toschedulejob-shopproblems: representationandpolicy
+[1] C. Tarek, C. Sondes, A. Nassima, T. Damien (Eds.), learning using graph neural network and reinforcement
+Scheduling under uncertainty survey and research di- learning, International Journal of Production Research
+rections, IEEE, 2014. doi:10.1109/ICAdLT.2014. 59 (11) (2021) 3360–3377. doi:10.1080/00207543.
+6866316. 2020.1870013.
+[13] C. D. Hubbs, C. Li, N. V. Sahinidis, I. E. Grossmann,
+[2] P. Brucker, B. Jurisch, B. Sievers, A branch and bound
+J. M. Wassick, A deep reinforcement learning approach
+algorithm for the job-shop scheduling problem, Discrete
+forchemicalproductionscheduling,Computers&Chem-
+appliedmathematics49(1994)107–127.
+ical Engineering 141 (2020) 106982. doi:10.1016/j.
+[3] C.Floudas,X.Lin,Mixedintegerlinearprogrammingin compchemeng.2020.106982.
+process scheduling: Modeling, algorithms, and applica-
+[14] M. S. A. Hameed, A. Schwung, Graph neural networks-
+tions,AnnalsofOperationsResearch139(1)(2005)131–
+based scheduler for production planning problems using
+162. doi:10.1007/s10479-005-3446-x.
+reinforcement learning, Journal of Manufacturing Sys-
+tems 69 (2023) 91–102. doi:10.1016/j.jmsy.2023.
+[4] M.R.Garey, D.S.Johnson, R.Sethi, Thecomplexityof
+06.005.
+flowshop and jobshop scheduling, Mathematics of Oper-
+ations Research 1 (2) (1976) 117–129. doi:10.1287/ [15] F.Li,S.Lang,Y.Tian,B.Hong,B.Rolf,R.Noortwyck,
+moor.1.2.117. R. Schulz, T. Reggelin, A transformer-based deep rein-
+forcement learning approach for dynamic parallel ma-
+[5] L.NOHAIR,A.Adraoui,A.NAMIR,Solvingnon-delay
+chine scheduling problem with family setups, Journal
+job-shopschedulingproblemsbyanewmatrixheuristic,
+of Intelligent Manufacturing (2024). doi:10.1007/
+Procedia Computer Science 198 (2022) 410–416. doi:
+s10845-024-02470-8.
+10.1016/j.procs.2021.12.262.
+[16] S. Huang, S. Ontañón, A closer look at invalid action
+[6] O.Engin,A.Güçlü,Anewhybridantcolonyoptimization masking in policy gradient algorithms, The Interna-
+algorithm for solving the no-wait flow shop scheduling tional FLAIRS Conference Proceedings 35 (May 2022).
+problems, Applied Soft Computing 72 (2018) 166–176. doi:10.32473/flairs.v35i.130584.
+doi:10.1016/j.asoc.2018.08.002. URL https://journals.flvc.org/FLAIRS/
+article/view/130584
+[7] C.Yu,Q.Semeraro,A.Matta,Ageneticalgorithmforthe
+hybridflowshopschedulingwithunrelatedmachinesand [17] S. Lassoued, A. Schwung, Introducing petrirl: An inno-
+machine eligibility, Computers & Operations Research vativeframeworkforjsspresolutionintegratingpetrinets
+100 (2018) 211–229. doi:10.1016/j.cor.2018.07. andevent-basedreinforcementlearning, JournalofMan-
+025. ufacturing Systems 74 (2024) 690–702. doi:10.1016/
+j.jmsy.2024.04.028.
+[8] K. Gao, Z. Cao, Le Zhang, Z. Chen, Y. Han, Q. Pan,
+[18] Z. Wang, J. Zhang, J. Si, Dynamic job shop scheduling
+A review on swarm intelligence and evolutionary algo-
+problem with new job arrivals: A survey, in: Z. Deng
+rithmsforsolvingflexiblejobshopschedulingproblems,
+IEEE/CAA Journal of Automatica Sinica 6 (4) (2019) (Ed.), Proceedings of 2019 Chinese Intelligent Automa-
+tion Conference, Springer Singapore, Singapore, 2020,
+904–916. doi:10.1109/jas.2019.1911540.
+pp.664–671.
+[9] M. Panzer, B. Bender, Deep reinforcement learning in
+[19] P. P. Stoop, V. C. Wiers, The complexity of scheduling
+productionsystems: asystematicliteraturereview, Inter-
+inpractice,InternationalJournalofOperations&Produc-
+national Journal of Production Research 60 (13) (2022)
+tionManagement16(10)(1996)37–53. doi:10.1108/
+4316–4341. doi:10.1080/00207543.2021.1973138.
+01443579610130682.
+[10] T.Zhou,D.Tang,H.Zhu,L.Wang,Reinforcementlearn- [20] G.E.Vieira,J.W.Herrmann,E.Lin,Reschedulingman-
+ing with composite rewards for production scheduling in ufacturing systems: A framework of strategies, policies,
+a smart factory, IEEE Access 9 (2021) 752–766. doi: and methods, Journal of Scheduling 6 (1) (2003) 39–62.
+10.1109/ACCESS.2020.3046784. doi:10.1023/A:1022235519958.
+[11] C.-X. Wu, M.-H. Liao, M. Karatas, S.-Y. Chen, Y.-J. [21] L. Jin, C. Zhang, X. Shao, X. Yang, A study on the
+Zheng, Real-time neural network scheduling of emer- impact of periodic and event-driven rescheduling on a
+gencymedicalmaskproductionduringcovid-19,Applied manufacturing system: An integrated process planning
+Soft Computing 97 (2020) 106790. doi:10.1016/j. and scheduling case, Proceedings of the Institution of
+asoc.2020.106790. Mechanical Engineers, Part B: Journal of Engineering
+14
+
+===== PAGE 15 =====
+Manufacture 231 (3) (2017) 490–504. doi:10.1177/ [32] C.-L. Liu, T.-H. Huang, Dynamic job-shop scheduling
+0954405416629585. problemsusinggraphneuralnetworkanddeepreinforce-
+ment learning, IEEE Transactions on Systems, Man, and
+[22] F. Grumbach, A. Müller, P. Reusch, S. Trojahn, Robust-
+Cybernetics: Systems 53 (11) (2023) 6836–6848. doi:
+stable scheduling in dynamic flow shops based on
+10.1109/TSMC.2023.3287655.
+deep reinforcement learning, Journal of Intelligent Man-
+ufacturing 35 (2) (2024) 667–686. doi:10.1007/ [33] D. Ye, Z. Liu, M. Sun, B. Shi, P. Zhao, H. Wu, H. Yu,
+s10845-022-02069-x. S. Yang, X. Wu, Q. Guo, Q. Chen, Y. Yin, H. Zhang,
+T. Shi, L. Wang, Q. Fu, W. Yang, L. Huang, Master-
+[23] F. Pleier, J. Schilp (Eds.), Predictive-Reactive Schedul-
+ingcomplexcontrolinmobagameswithdeepreinforce-
+ingtoIncreaseRobustnessofProductionSystems, 2024.
+ment learning, Proceedings of the AAAI Conference on
+doi:10.1109/iceccme62383.2024.10796054.
+Artificial Intelligence 34 (04) (2020) 6672–6679. doi:
+10.1609/aaai.v34i04.6144.
+[24] F.Ren,H.Liu,Dynamicschedulingforflexiblejobshop
+basedonmachinerankalgorithmandreinforcementlearn-
+[34] T.G.Dietterich,Hierarchicalreinforcementlearningwith
+ing, Scientific reports 14 (1) (2024) 29741. doi:10.
+the maxq value function decomposition, Journal of Ar-
+1038/s41598-024-79593-8.
+tificial Intelligence Research 13 (2000) 227–303. doi:
+10.1613/jair.639.
+[25] D.Ouelhadj,S.Petrovic,Asurveyofdynamicscheduling
+in manufacturing systems, Journal of Scheduling 12 (4)
+[35] S.Richard,B.Andrew,Reinforcementlearning:Anintro-
+(2009)417–431. doi:10.1007/s10951-008-0090-8.
+duction,TheMITPress,Cambridge,MA,1998.
+[26] W. He, D.-h. Sun, Scheduling flexible job shop prob-
+[36] Roman Bartak, Fazel Keshtkar, Michael Franklin (Eds.),
+lem subject to machine breakdown with route changing
+ACloserLookatInvalidActionMaskinginPolicyGradi-
+andright-shiftstrategies,TheInternationalJournalofAd-
+entAlgorithms,Vol.35,2022. doi:10.32473/flairs.
+vanced Manufacturing Technology 66 (1-4) (2013) 501–
+v35i.130584.
+514. doi:10.1007/s00170-012-4344-4.
+URLhttp://arxiv.org/pdf/2006.14171
+[27] W. T. Lunardi, E. G. Birgin, P. Laborie, D. P. Ronconi,
+[37] J. Schulman, F. Wolski, P. Dhariwal, A. Radford,
+H.Voos,Mixedintegerlinearprogrammingandconstraint
+O. Klimov, Proximal policy optimization algorithms,
+programmingmodelsfortheonlineprintingshopschedul-
+arXivpreprintarXiv:1707.06347(2017).
+ing problem, Computers & Operations Research 123
+(2020)105020. doi:10.1016/j.cor.2020.105020. [38] K. Jensen, Coloured petri nets: A high level lan-
+guage for system design and analysis, in: G. Goos,
+[28] D. Silver, J. Schrittwieser, K. Simonyan, I. Antonoglou,
+J. Hartmanis, D. Barstow, W. Brauer, P. Brinch Hansen,
+A. Huang, A. Guez, T. Hubert, L. Baker, M. Lai,
+D. Gries, D. Luckham, C. Moler, A. Pnueli, G. Seeg-
+A. Bolton, Y. Chen, T. Lillicrap, F. Hui, L. Sifre, G. van
+müller, J. Stoer, N. Wirth, G. Rozenberg (Eds.),
+den Driessche, T. Graepel, D. Hassabis, Mastering the
+Advances in Petri Nets 1990, Vol. 483 of Lecture
+gameofgowithouthumanknowledge,Nature550(7676)
+Notes in Computer Science, Springer Berlin Heidelberg,
+(2017)354–359. doi:10.1038/nature24270.
+Berlin, Heidelberg, 1991, pp. 342–416. doi:10.1007/
+URL https://www.nature.com/articles/
+3-540-53863-1{\textunderscore}31.
+nature24270
+[39] J. McCool, Using the Weibull distribution: Reliability,
+[29] C. Ngwu, Y. Liu, R. Wu, Reinforcement learning in
+modeling, and inference, Wiley series in probability and
+dynamic job shop scheduling: a comprehensive review
+statistics,JohnWiley&Sons,HobokenN.J.,2012.
+of ai-driven approaches in modern manufacturing, Jour-
+nalofIntelligentManufacturing(2025). doi:10.1007/ [40] Aricko, Khena, Kaban, O. Zalinda, R. Desy, Compar-
+s10845-025-02585-6. ison of dispatching rules in job-shop scheduling prob-
+lem using simulation: a case study, International Journal
+[30] L. Hu, Z. Liu, W. Hu, Y. Wang, J. Tan, F. Wu, Petri-
+of Simulation Modelling 11 (3) (2012) 129–140. doi:
+net-based dynamic scheduling of flexible manufacturing
+10.2507/IJSIMM11(3)2.201.
+system via deep reinforcement learning with graph con-
+volutionalnetwork,JournalofManufacturingSystems55 [41] A.Hill,al,Stablebaselines(2018).
+(2020)1–14. doi:10.1016/j.jmsy.2020.02.004.
+[42] J. A. Raj, D. Ravindran, M. Saravanan, T. Prabaharan,
+[31] M. Zhang, Y. Lu, Y. Hu, N. Amaitik, Y. Xu, Dynamic Simultaneous scheduling of machines and tools in mul-
+scheduling method for job-shop manufacturing systems timachine flexible manufacturing systems using artificial
+bydeepreinforcementlearningwithproximalpolicyop- immunesystemalgorithm,InternationalJournalofCom-
+timization, Sustainability 14 (9) (2022) 5177. doi:10. puter Integrated Manufacturing 27 (5) (2014) 401–414.
+3390/su14095177. doi:10.1080/0951192X.2013.834461.
+15
+
+===== PAGE 16 =====
+[43] T.Éric,Benchmarksforbasicschedulingproblems,Euro-
+peanJournalofOperationalResearch64(2)(1993)278–
+285. doi:10.1016/0377-2217(93)90182-m.
+16

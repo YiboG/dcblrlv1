@@ -1,0 +1,1118 @@
+===== PAGE 1 =====
+Reinforcement
+LearningMethodsforNeighborhoodSelectioninLocalSearch
+YannickMolinghen1 a,AugustinDelecluse2,3 b,RenaudDeLandtsheer4 candStefanoMichelini4 d
+1UniversitéLibredeBruxelles,Brussels,Belgium
+2UCLouvain,Louvain-La-Neuve,Belgium
+3KULeuven,Gent,Belgium
+4CETICresearchcenter,Charleroi,Belgium
+yannick.molinghen@ulb.be,augustin.delecluse@kuleuven.be,renaud.delandtsheer@cetic.be,stefano.michelini@cetic.be
+Keywords: LocalSearch,ReinforcementLearning,CombinatorialOptimization
+Abstract: Reinforcementlearninghasrecentlygainedtractionasameanstoimprovecombinatorialoptimizationmethods,
+yet its effectiveness within local search metaheuristics specifically remains comparatively underexamined.
+Inthisstudy,weevaluatearangeofreinforcementlearning-basedneighborhoodselectionstrategies–multi-
+armedbandits(upperconfidencebound,ε-greedy)anddeepreinforcementlearningmethods(proximalpolicy
+optimization, doubledeepQ-network)–andcomparethemagainstmultiplebaselinesacrossthreedifferent
+problems: thetravelingsalesmanproblem,thepickupanddeliveryproblemwithtimewindows,andthecar
+sequencingproblem. Weshowhowsearch-specificcharacteristics,particularlylargevariationsincostdueto
+constraintviolationpenalties,necessitatecarefullydesignedrewardfunctionstoprovidestableandinformative
+learning signals. Our extensive experiments reveal that algorithm performance varies substantially across
+problems,althoughthatε-greedyconsistentlyranksamongthebestperformers.Incontrast,thecomputational
+overheadofdeepreinforcementlearningapproachesonlymakesthemcompetitivewithasubstantiallylonger
+runtime.Thesefindingshighlightboththepromiseandthepracticallimitationsofdeepreinforcementlearning
+inlocalsearch.
+1 INTRODUCTION oftuningtoperformwellonsomeinstances.Efficient
+searchproceduresfavortheselectionofneighborhood
+Local search (LS) is a widespread paradigm to operatorsquicklyleadingtohigh-qualitysolutions.
+designmetaheuristicsforNP-hardoptimizationprob- Given a set of neighborhood operators to choose
+lems(Michielsetal.,2007;LenstraandAarts,2018). from, simple neighborhood selection strategies such
+Atitscore,anLS-basedmetaheuristicexploresneigh- as a random or round-robin selection favor diversifi-
+boring solutions iteratively until a stopping criterion cation. However,theseapproachesdonotexploitthe
+ismet. Givenasolutiontotheproblemathand,itsset impact of operators on the objective cost to perform
+ofneighborsisdefinedthroughaneighborhoodstruc- meaningfuldecisions. Incontrast, onecanmakeuse
+ture, which essentially consists in a set of operators of observations from a local search engine such as
+thatdescribehowtoalterit. Ametaheuristicmayuse theruntimeofaneighborhoodoperatororitsimpact
+more than one neighborhood to explore the solution on the objective to design strategies that select the
+space(e.g.variableneighborhoodsearch(Mladenovic´ operatorwiththebestexpectedperformance.
+andHansen,1997)),anditsperformancecantherefore Inspired by recent work on multi-armed bandits
+heavily depend on which neighborhoods are used. (MAB)fortheselectionofheuristicsinmixed-integer
+Search procedures are typically hand-crafted by linearprogrammingsolvers(Chmielaetal.,2023),we
+domainexperts,andmayrequireasubstantialamount experiment with several strategies for neighborhood
+selectioninLS.Ourcontributionsconsistin:
+a https://orcid.org/0009-0008-2757-3737 • Identifying a list of features and challenges
+b https://orcid.org/0000-0001-6285-6515 specifictoneighborhoodselectioninLS;
+c https://orcid.org/0000-0002-5503-9442
+• Designingrewardschemesbasedonsuchfeatures;
+d https://orcid.org/0000-0002-8991-9771
+6202
+naJ
+21
+]GL.sc[
+1v84970.1062:viXra
+
+===== PAGE 2 =====
+• Proposing reinforcement learning selection In the following, we assume we dispose of a set
+strategiesadaptedtoLS; M ={m ,m ,...,m }ofparametrizedmoveoperators
+1 2 n
+foreachproblemunderourconsideration,andthatwe
+• Comparing the performance of various selection
+make use of such a predetermined selection rule σ
+strategies on three optimization problems, show- m
+foreachm∈M.
+ing that while reinforcement learning selection
+Example. In the traveling salesman problem (TSP),
+offer interesting trade-off in performances, they
+whosesolutionsareHamiltoniantoursonagraph(see
+mayfailtobeatsimplebaselinestrategies.
+Section 4.1), the 2-opt(Croes, 1958)operatorswaps
+The paper is structured as follows: Section 2 covers
+the endpoints i and j of two segments of the tour to
+the background on LS and related work. Section 3
+obtainanewsolution.Thisoperatoristhusconfigured
+presentsthedesignofrewardschemesandreinforce- byθ=(i,j),andbyenumeratingallpossible(i,j)we
+mentlearningselectionconsidered. Theexperimental
+build the associated 2-opt neighborhood. Given the
+resultsontheirbehaviorsareoutlinedinSection4. selection rule σ we obtain the deterministic move
+m
+m(s,θ(σ ))fromthecurrentsolutions(e.g.,findthe
+m
+best-improving(i,j)).
+2 BACKGROUND
+2.2 ReinforcementLearning
+We start by introducing the key concepts of LS and
+reinforcementlearning,andthendiscussrelatedworks Reinforcement learning (RL) addresses sequential
+intheliterature. decision-making in which an agent interacts with an
+environmenttomaximizeitsexpectedreturn(Sutton
+2.1 LocalSearch andBarto, 2018). Weevaluatetwostandardsettings
+that differ by their assumptions about how actions
+We consider combinatorial optimization problems affectthefuture:themultiarmedbanditsettingwhere
+described by a finite set of decision variables with the decision-making does not rely on the current
+discrete or continuous domains. Such a problem is state,andtheMarkovdecisionprocess(MDP)setting,
+representedbythetuple⟨S,X,f⟩, whereS istheso- where the decision-making is based on the current
+lutionspace,i.e.,thefinitesetofalldecisionvariable stateandinfluencesfuturestatesandrewards.
+assignments, X ⊆ S is the set of feasible solutions,
+i.e., solutions for which all constraints necessary Bandit setting (single-state): The multi-armed
+to describe the problem are enforced (e.g., vehicle bandit (MAB) problem (Robbins, 1952) formal-
+capacity, time windows, etc.), and f : S → R is the izes the explorationexploitation tradeoff in a static
+objective (or cost) function that measures the fitness decision-making context. In an MAB, an agent
+ofacandidatesolution.Withoutlossofgenerality,we repeatedly selects one action among a finite set of
+considertheminimizationproblemoftheform actions (or arms) A = {a ,...,a } and receives a
+1 n
+∗ stochastic reward according to the pulled arm. Each
+Findx =argminf(x).
+actiona ∈Ayieldsastochasticrewardr(a)drawn
+x∈X i t i
+fromanunknowndistributionwithmeanµ .
+ai
+Equivalently, a bandit can be viewed as a de-
+Move operators and neighborhoods: A move
+generate MDP with a single (unmodeled) state and
+operatormisafunction
+identitydynamicsinwhichfuturerewarddistributions
+m: S×Θ m →S, do not change as a function of the agents actions.
+Theobjectiveoftheagentistomaximizecumulative
+whereaparameterconfigurationθ∈Θ specifieshow
+m rewardbybalancingexplorationandexploitation.
+themoveisinstantiated. Theneighborhoodofs∈S
+inducedbymis
+Markov decision process (multi-state): In the
+N m (s)={m(s,θ)|θ∈Θ m }. generalRLformulation, theenvironmentismodeled
+asanMDP(Bellman,1957)M=⟨S,A,R,T⟩whereSis
+Adeterministicmoveisobtainedviaaselectionrule
+σ (e.g., first or best improving solution found in the
+thesetofstates,Aisthesetofactions,R:S×A×S→R
+is the reward function, and T : S × A → ∆ is the
+associated neighborhood), which can then determine S
+theconfigurationθ(σ)∈Θ . Therefore,atiterationt transition function that determines the distribution
+m of landing states ∆ given a state-action pair. The
+themovemfromsolutions canbeexpressedas S
+t
+( )
+s =m s,θ(σ) .
+t+1 t
+
+===== PAGE 3 =====
+expectedreturnunderagivenpolicyπisnoted thesamesizeasthetarget. Moreover,thepretraining
+[ ]
+durationcanbelong,takinguptotwodaysin(Cappart
+∞
+J(π)=E π ∑γtR(s t ,a t ,s t+1 ) etal.,2021),potentiallyexceedingthebenefitofusing
+RL altogether. Moreover, none of these works com-
+t=0
+paretheirresultstosimplebaselinessuchasrandom
+whereγ∈[0,1]isadiscountfactorparameterthatbal-
+action selection that could potentially outperform
+ancesthevalueofimmediaterewardsincomparisonto
+theirapproach. Finally,wearguethatthesestudiesdo
+futureones. Thegoaloftheagentistofindthepolicy
+notsufficientlycoverthekeyaspectsofagentrewards
+π⋆thatmaximizesJ,i.e.,findπ⋆=argmaxπ J(π).
+andstaterepresentations,whicharenecessarytofully
+leveragethepotentialcapabilitiesofRLinthescope
+2.3 Relatedwork
+ofcombinatorialoptimization.
+Ourapproachsharessomesimilaritiestotheadaptive
+large neighborhood search (ALNS) introduced by
+3 METHODOLOGY
+(Ropke and Pisinger, 2006), which is based on large
+neighborhood search (Shaw, 1998). Given a list of
+Webuildontheoperatorsandneighborhoodsdefined
+relaxationandre-optimizationprocedures,ALNSiter-
+inSection2.1. Ateachiteration,thealgorithmevalu-
+ativelyselectsonesuchrelaxationandre-optimization
+atesthecurrentmoveoperatorsanddecideswhichone
+procedure to improve a solution. Since the perfor-
+toselect. Operatorsleadingtoemptyneighborhoods
+mance of such procedures may change during the
+are tracked in a tabu list, and the algorithm restarts
+search,theselectioncriterionisadaptedaccordingto
+whenallneighborhoodsareempty.
+observedperformances.However,theworkof(Turkeš
+et al., 2021) has highlighted that the adaptiveness of
+ALNS only improved the quality of the solution by Acceptance criterion: We only accept improving
+0.14%onaveragecomparedtoanon-adaptiveversion moves. Let M be the set of parameterized move
+where the procedures are chosen randomly. This operatorsandΘ m (s)theirstate-dependentparameters.
+highlights the need to compare to simple baselines Thesetofadmissibleimprovingmovesatsis
+suchastherandomselectionofprocedures.
+A(s)={(m,θ)|m∈M,θ∈Θ (s),
+In recent years, RL has been used to guide the m
+search procedure of combinatorial optimization f(m(s,θ))<f(s)}. (1)
+methods. In (Cappart et al., 2021), a deep RL agent
+An operator m is improving at s if there exists
+guidesthesearchofaconstraintprogrammingsolver
+θ∈Θ (s)with(m,θ)∈A(s);otherwiseitcannotyield
+with a learned heuristic within the branching system m
+animprovingmoveats. Whenattemptingtoapplya
+ofthesolver. Morerecently,thesearchofadomain-
+move(m,θ),thesolutions isonlyupdatedifthemove
+independent dynamic programming has also been t
+isadmissible,andiskeptotherwise:
+guided with reinforcement learning (Narita et al., {
+2025). Inbothworks, althoughasolutionisreached m(s,θ) if(m,θ)∈A(s)
+infewernodesexpandedduringthesearchprocedure, s t+1 = t t (2)
+s otherwise
+t
+the resolution time is larger when using RL-based
+approaches compared to traditional methods due to
+thecomputationalcostofdeepRL. Constraints: Constraints are treated in two ways.
+InthescopeofLSspecifically,arecentwork(Dan- Hard constraints are enforced by restricting the
+tas et al., 2021) has shown that using deep RL neighborhoodtomovesthatpreservefeasibility(i.e.,
+approaches outperform MAB ones when it comes to m(s,θ)∈X whenevers∈X). Softconstraintsmaybe
+moveoperatorselectioninavehicleroutingproblem, violated,inwhichcasetheobjectiveisdecomposedas
+even without pre-training and with a tight 5 minutes
+f(s)=c(s)+v(s), (3)
+time budget. Similarly, a deep RL agent is used in
+(Zhangetal.,2022)toguidethesearchinacontainer where c : S → R is the cost term and v : S → R+
+terminal truck routing problem, which yields an
+measuresviolation,withv(s)=0iffs∈X.Weassume
+improvementinobjectivefunctionrangingfrom3to feasibilitystrictlydominatesinfeasibility,i.e.,
+8%overmanualheuristics.
+∀x∈X,∀s∈S\X: f(x)<f(s). (4)
+While these studies present good results overall,
+mostofthemrequireanoff-linepretrainingphaseof Thiscanforinstancebeachievedbyscalingvsothat
+theRLagentonprobleminstancescomparabletothe max x∈X c(x) < min s∈/X v(s). With such formulation,
+target one, which requires a dataset of instances of theimagedomainof f islikelytospanacrossmultiple
+
+===== PAGE 4 =====
+orders of magnitude, and we do not require to start selectedactiontothegivenstate,i.e.,applyingthe
+from an initial feasible solution but only from a movetothesolution.
+solutionsatisfyingthehardconstraints.
+AnimportantconceptinRListheepisode,which
+is a complete sequence of states and actions from a
+Tabulist: Evaluatingamoveoperatortodetermine start state to a terminal state from which no further
+whether the associated neighborhood contains an actionscanbetaken,andthereforenofurtherreward
+improving solution carries a certain computational canbecollected. Inthescopeofthiswork,aterminal
+cost. Thus,topreventtheselectionofmoveoperators state is thus a state from which a restart must be
+that have already been shown not lead to improving performed,i.e.,alocalminimum. TheglobalLS–RL
+solutions, we maintain at step t a tabu list T t ⊆ M loopisshowninAlgorithm1.
+ofoperatorstemporarilynotadmissibleforselection.
+Theadmissibleimprovingmovesare Input:M=⟨S,A,R,T⟩,agent:theRLagent
+A t (s)={(m,θ)|m∈M\T t ,θ∈Θ m (s), 1 2 t s 0 ← ∼ 0 Uniform(S)
+f(m(s,θ))<f(s)}. (5) 3 T t ←0/
+We select and apply some (m,θ) ∈ A(s), yielding 4 whiletimeremainingdo
+s according to Equation (2). O t perators that 5 m←agent.get_move(s t ,T t )
+h t a + v 1 e been attempted but found non-improving (i.e., 6 a←(m,θ(σ m ))
+f(m(s,θ))≥ f(s))areaddedtoT. Afteramoveis 7 ifa∈A t then
+accept t ed,thetabu t listisreset:T = t 0/. 8 T t ←0/
+t+1 9 s t+1 ←m(s t ,θ)
+10 else
+R re e a s c t h a a rt l s o : cal I m ti i s ni o m ft u e m nt s h ∈ e S ca , s i e .e t . h ,a at s L ol S ut m io e n th fo o r d w sm hi a c y h 1 1 1 2 T if t | ← T t | T = t ∪ |A { | m th } en
+theimprovingsetisempty(orthereisnoadmissible
+13 agent.terminate_episode()
+i
+a
+m
+r
+p
+es
+ro
+ta
+v
+r
+e
+t
+m
+to
+en
+e
+t
+s
+u
+c
+n
+a
+d
+p
+e
+e
+r
+f
+T
+ro
+t )
+m
+.W
+th
+h
+e
+en
+lo
+t
+c
+h
+a
+is
+l
+o
+m
+c
+i
+c
+n
+u
+i
+r
+m
+s,
+u
+w
+m
+e
+,
+p
+e
+e
+.g
+rf
+.
+o
+,
+r
+b
+m
+y
+14 s t+1 ∼Uniform(S)
+samplinganewcandidateinS. 15 else
+16 s t+1 ←s t
+17 end
+3.1 Reinforcement
+18 end
+LearningFormulation 19 r←R(s t ,a,s t+1 )
+20 agent.learn(s t ,a m ,r,s t+1 )
+We model the LS procedure as a fully observable
+21
+t←t+1
+single-agent RL problem. Given an initial solution 22 end
+s 0 ∈ S, the goal consists in finding the sequence of Algorithm1:LS–RLloop.
+moves that minimizes the objective function f in
+the fewest steps possible. Formally, we model the
+procedureasanMDPM=⟨S,A,R,T⟩where:
+3.2 BanditAlgorithms
+• Sisthestatespace,correspondingtothesolution
+spaceS. Ourfirstcontributionresidesintheexplorationoftwo
+• A={a ,a ,...,a }isthesetofactions. Formally, MABstoguidetheselectionofthemoveoperatorat
+1 2 n
+anactionisadeterministicmapa:S→S. Inthis eachstepofthesearch:ε-greedyandupperconfidence
+study, weassociateeachavailablemoveoperator bound(UCB).Overthecourseofthesearch,anMAB
+toanaction learns an estimate of the instantaneous reward that
+( ) each action yields. To do so, it maintains a vector
+a i (s)=m i s,θ(σ mi ) ∀i∈{1,2,...,n}. rˆ=⟨rˆ a1 ,rˆ a2 ,...,rˆ an ⟩.Ateachtimestept,afterreceiving
+• R:S×A×S→Risafunctionthatdeterminesthe therewardr t fortakingactiona i ,theagentupdatesthe
+rewardestimateinthefollowingway
+reward for taking action a in state s and landing
+t
+in s t+1 . We describe in Section 3.4 the reward rˆ ai,t+1 =(1−α)rˆ ai,t +αr t ,
+functionsthatweconsiderinthiswork. where α ∈ (0,1] is a learning rate. This update is
+• T:S×A→Sisadeterministictransitionfunction performed at line 20 of Algorithm 1. Each MAB
+that maps each state-action (s,a) pair to its next differsinitsapproachtotheexploration-exploitation
+t
+states . Thistransitionismadebyapplyingthe tradeoffandintheactionselectionmechanism.
+t+1
+
+===== PAGE 5 =====
+Table1:NNarchitecturesforDRL.
+ε-greedy: The ε-greedy algorithm balances ex-
+ploration and exploitation according to a parameter GNN
+ε∈[0,1]. ThisMABtakestheactionwiththehighest Layer Outputshape
+expectedrewardwithprobability1−εandarandom
+Input (V:#vertexattrs.,E:#edgeattrs.)
+action otherwise. Given a randomly sampled value GCNConv (V:32,E:3)
+p ∼ Uniform([0,1)) at each time step t, the action LeakyReLU (V:32,E:3)
+selectioncriterionis: GCNConv (V:64,E:3)
+{ GlobalMaxPool 64
+a t = a ∼ rg U m n a if x o a r ∈ m A ( t( A st) ( rˆ s a )) i o f th p e > rw ε i , se. L L i e n a e k a y r ReLU 6 6 4 4
+t t Linear n
+Notethatε=0resultsinafullygreedyalgorithmand CNN
+ε=1inafullyrandomone. Layer Outputshape
+Input Matrix:m×n
+Upper confidence bound: The UCB algorithm Conv1D+LeakyReLU 32×(n−2)
+Conv1D+LeakyReLU 64×(n−4)
+approaches the explorationexploitation trade-off by
+Conv1D+LeakyReLU 16×(n−6)
+maintaininganupperestimateofeachaction’spoten- Flatten x=16×(n−6)
+tialandtakingtheactionwiththehighestestimate.To Linear+LeakyReLU x/2untilx/2≤192
+doso,eacharmisassociatedwiththenumberoftimes Linear n
+that action has already been taken (n ). UCB first
+a
+selects each action once, then selects the best action
+is compatible with the instance at hand. Rather, we
+fromt>nas
+√ trainourDRLagentsfromscratchoneachinstanceas
+2lnt shownatline20ofAlgorithm1.
+a =argmaxrˆ +c ,
+t a
+n
+a∈At(st) a
+DDQN: DDQN is a value-based DRL algorithm
+wherec∈R+isaconfidenceparameter. that relies on the learning of a Q-function that asso-
+ciatesavaluetoeachstate-actionpair. Ateachstep,
+3.3 DeepReinforcementLearning wetakeanactionaccordingtoanε-greedyalgorithm
+{
+Oursecondcontributionliesintheevaluationoftwo a = argmax a∈At(st) Q(s t ,a) ifp≥ε DDQN
+deepRL(DRL)algorithmsappliedtoLS:doubledeep t ∼Uniform(A t (s)) otherwise.
+Q-network(VanHasseltetal.,2016,DDQN)andprox-
+imalpolicyoptimization(Schulmanetal.,2017,PPO).
+PPO: PPO is an actor-critic policy-gradient algo-
+BecausethesizeofthesearchspaceSisverylarge,tab-
+rithm that directly outputs a probability distribution
+ularmethodssuchasQ-learning(WatkinsandDayan, ∆ overthe(non-tabu)actionsA(s). Theactionis
+1992)arenotapplicablebecausetheywouldeithernot
+At(s) t
+thusdirectlysampledfromthisdistribution
+fitinmemory,orbeextremelyslowtoconverge.
+One of the main questions of DRL in the scope a t ∼∆ At(s) .
+of LS is how to feed the current state of the search
+totheneuralnetwork(NN)oftheDRLagent. Since 3.4 RewardFunctions
+we study three different problems (Section 4.1) with
+different structures, we need different types of NN. Animportantfeatureoftherewardfunctionisthatit
+In particular, we leverage graph neural networks must be aligned with the objective of the LS solver,
+(KipfandWelling,2017,GNN)forroutingproblems i.e.,theminimizationof f. Inthissection,wediscuss
+and convolutional neural networks (LeCun et al., andjustifyourapproachtothatend.
+1998,CNN)inschedulingonestotakeadvantagethe
+localityoftheinformation. Inbothcases,theNNhas 3.4.1 TheoreticallyIdealRewardFunction
+oneoutputneuronperaction. Acompletedescription
+of the state encoding is detailed for each problem in
+WemaketheconnectionbetweenV:S→R,thevalue
+Section 4.1, and we present the corresponding GNN function from the RL point of view, and f : S → R
+andCNNarchitecturesinTable1. the objective function from the LS point of view.
+Note that unlike some other works in the field, Since RL formalizes the decision-making problem
+we do not train our DRL agents in advance, which as a maximization problem, and the LS solver as a
+wouldrequireadatasetofinstanceswhosestateshape
+
+===== PAGE 6 =====
+minimization one, we can define the value of a state designathirdrewardfunctionthattakesintoaccount
+V(s)astheoppositeofitscost f(s) thefollowingcriteria:
+V(s)=−f(s). 1. whetherthemoveyieldedanimprovementornot;
+Then, we leverage potential-based reward shap- 2. themoveelapsedcomputationtimeE(s t ,a,s t+1 );
+ing (Y. Ng et al., 1999, PBRS) to design a reward 3. theslopeoftheobjectivegainyieldedbythemove
+function guaranteed to align with the value function. withregardtothecomputationduration.
+PBRSdefinestheshapedrewardfunctionas
+Therefore,wedefinethisrewardfunctionasfollows:
+R(s,a,s )=R(s,a,s )+γϕ(s )−ϕ(s),
+t t+1 i t t+1 t+1 t
+R (s,a,s )=w ×1(f(s )<f(s)) (7)
+3 t t+1 1 t+1 t
+whereR istheinitialrewardfunction. Todesignour
+reward f i unction, we choose ϕ =V (as suggested by +w 2 ×E(s t ,a,s t+1 ) (8)
+theoriginalauthors),anemptyinitialrewardfunction, +w × f(s t )−f(s t+1 ) , (9)
+i.e.,R i (s t ,a,s t+1 )=0foralls t ,a,s t+1 ,andγ=1. The 3 E(s t ,a,s t+1 )
+resultingrewardfunctionR isdefinedasfollows:
+1
+where w ,w and w are hyperparametersassociated
+1 2 3
+R 1 (s t ,a,s t+1 )=V(s t+1 )−V(s t ) withtheaforementionedcriteria,and1istheindicator
+(6)
+=f(s)−f(s ) function.
+t t+1
+Intuitively,therewardfroms tos istheimprove-
+t t+1
+mentincost. Inparticular,thetheoreticalguarantees
+ofPBRSensurethattheoptimalpolicyπ⋆ isaligned 4 COMPUTATIONAL
+with the objective, i.e., the maximization of V and EXPERIMENTS
+thereforetheminimizationof f.
+We present the combinatorial optimization problems
+3.4.2 Log-AdjustedRewardFunction
+on which we perform our experiments, describe our
+experimentalscenarioandfinallydiscussourresults.
+Even though the reward function of (6) is ideal in
+theory, for problems whose objective function has
+theform f(s)=c(s)+v(s)(see(3)),Rspansseveral 4.1 ConsideredProblems
+orders of magnitude. Actions that remove hard con-
+straintviolationswillyieldrewardsthatareordersof We consider the three following problems: the TSP,
+magnitudehigherthanactionsthatimproveafeasible thePickupandDeliveryProblemwithTimeWindows
+solutionwithrespecttoitscost. (PDPTW)andtheCarSequencingProblem(CSP).
+Asaresult,inbothDRLalgorithms,thegradients
+4.1.1 TravelingSalesmanProblem
+ofstate-actionspairsthatremoveahardconstraintwill
+largely dominate the ones of other actions. Overall,
+TheTSP(FloodandSavage,1948)isacombinatorial
+theDRLoptimizationprocessendsupinalocalmin-
+optimization problem that, given a set of cities,
+imumwhereeitherlargeorsmallvaluesareestimated
+consists in finding the shortest possible Hamiltonian
+accurately, but not both. To mitigate this effect, we
+tour,i.e.,theshortestpossibletourthatvisitseachcity
+workwitharewardfunctionR inthelogspace
+2
+exactly once. Formally, for an instance with n cities
+R 2 (s t ,a,s t+1 )=max(0,log 10 (V(s t+1 )−V(s t ))). and a distance matrix D of size n×n where D i,j is
+AdirectconsequenceofsuchrewardfunctionforRL the distance between cities i and j, the objective is
+agentsisthatitismorebeneficialtoperformthreeac- todeterminethepathofcities p={p 1 ,p 2 ,...,p n ,p 1 }
+tionsyieldingacostimprovementof10(i.e.,areward where p i ̸=p j ifandonlyifi̸= j,thatminimizesthe
+of3×log (10)=3andaglobalcostimprovement totaltraveldistance f(p)
+10
+of30)thanasingleactionwithacostimprovementof n
+∑
+100(i.e.,arewardoflog (100)=2. However,using f(p)= D (10)
+10 pi,pi+1
+sucharewardschemedoesnothavethesameimpli- i=1
+cations for MABs, as they only rely on immediate
+where p denotestheithcityofthepath prepresented
+rewardsanddonotconsiderlong-termreturn. i
+inthesolutions.
+This problem is modeled using one sequence
+3.4.3 Duration-AwareRewardFunction
+variable (De Landtsheer et al., 2018), capturing the
+Inordertoincentivizetheagenttoselectmoveoper- travelpath.Itstartsemptyandmaybegrownusingan
+atorsthatrapidlyyieldasubstantialimprovement,we insertoperator,addinganunroutednodetothepath.
+
+===== PAGE 7 =====
+Twootheroperators, moveand2-opt, eithermovea in addition to the vertex attributes already stated for
+nodeorperforma2-optoperation(Croes,1958)toal- the TSP, each vertex is assigned an opening and a
+tertheorderofvisitsofthenodes.Theobjectivefunc- closingtime,aserviceduration,anattribute∆ that
+load
+tioncorrespondstothetotaltraveldistance(10)anda indicatesthedifferenceinvehicleload(∆ >0for
+load
+constraintpenaltyforunroutednodes. Thisformula- pickups and ∆ < 0 for deliveries), and a unique
+load
+tionisnotthemosteffectiveonetosolveTSPwithLS, delivery identifier. Similarly, the additional attribute
+butletusworkwithanobjectiveincludingapenalty fortheedgesisthevehicleloadduringthetravel.
+termonarelativelysimpleoptimizationproblem.
+4.1.3 CarSequencingProblem
+DRL State representation: A solution to the TSP
+TheCSP(ParrelloandKabat,1986)isacombinatorial
+can be represented as a graph where the vertices are
+optimizationproblemarisinginautomotivemanufac-
+the cities (i.e.,the problem statement) and the edges
+turing,whereasequenceofcarsmustbearrangedon
+aretheonesthatconstitutethetour. Theattributesof
+an assembly line to satisfy both production capacity
+each vertex are its normalized coordinates (∈ [0,1])
+and option constraints. Each car belongs to a given
+andadistancevectortoeveryothervertex,whilethe
+class that determines which optional features (such
+attributes of each edge e are the time of departure
+i,j as sunroofs, air conditioning, or specific engines)
+fromvertexiandthetimeofarrivaltovertex j.
+it requires. The assembly line has limited capacity
+for installing each optiontypically expressed as a
+4.1.2 Pickup
+ratio p/q, meaning that at most p cars requiring
+andDeliveryProblemwithTimeWindows
+that option can appear within any subsequence of
+q consecutive vehicles. The goal is to determine a
+ThePDPTW(Dumasetal.,1991)isaVehicleRouting
+feasibleproductionsequencethatsatisfiestheseratio
+Probleminwhichasetoftransportationrequestsmust
+constraints. Formally, let n be the number of cars
+beservedbyoneorseveralvehicles.Eachrequestcon-
+to sequence, O the set of options, and a ∈ {0,1}
+sistsofapickuplocationandacorrespondingdelivery i,o
+a binary parameter indicating whether car i requires
+location,andbothmustbevisitedbythesamevehicle
+optiono. Ifs=(s ,s ,...,s )denotesthecarsequence,
+inthecorrectorderpickupbeforedelivery. Addition- 1 2 n
+and p /q istheconstraintratioofoptiono∈O,the
+ally,eachlocationiisassociatedwithatimewindow o o
+objectivefunctioncanbeexpressedasminimizingthe
+[e,l],specifyingtheearliestandlatesttimesatwhich
+i i
+totalnumberofconstraintviolationsas:
+servicecanoccur.Thegoalistodetermineasetsofve- ( )
+h
+h
+i
+i
+c
+c
+l
+l
+e
+e’
+r
+s
+o
+m
+ut
+a
+e
+x
+s
+i
+t
+m
+ha
+a
+t
+l
+s
+c
+a
+a
+t
+p
+is
+a
+fi
+ci
+e
+t
+s
+y
+a
+a
+l
+n
+l
+d
+re
+e
+q
+a
+u
+c
+e
+h
+s
+l
+t
+o
+s,
+c
+r
+a
+e
+t
+s
+io
+p
+n
+e
+’
+c
+s
+ts
+ti
+e
+m
+a
+e
+ch
+w
+v
+in
+e
+-
+-
+f(s)= ∑
+n−
+∑
+qo −1
+max 0,−p o +
+t+
+∑
+qo −1
+a si,o (11)
+dowconstraint, andminimizesthetotaltravellength o∈O t=1 i=t
+acrossallvehicles.Formally,thecostfunctionis
+wherethemax()componentofEquation(11)counts
+f(s)= ∑∑∑ c ·xv thenumberofviolatedconstraints.
+i,j i,j
+v∈Vi∈Nj∈N Thisproblemismodeledusinganarrayofinteger
+variables,describingthecarsequencebeingproduced.
+whereV isthesetofvehicles, N isthesetofpickup
+The neighborhoods consist in swapping two cars
+and delivery locations (including depots), c is the
+i,j within the sequence, moving one car to another po-
+travel path length from location i to location j, and
+sition,flippingonesubsequenceofcars,orswapping
+xv isabinaryvariableequalto1ifvehiclevtravels
+i,j twosubsequencesofcars.
+directlyfromito j,and0otherwise.
+SimilarlytotheTSP,thisproblemismodeledusing
+DRL State representation: We represent the state
+sequencevariables. Theviolationsoftimewindows,
+ofaCSPastwomatrices.Thefirstmatrixencodesthe
+capacityofvehiclesandprecedencesbetweenpickups
+stateofthesearchandisamatrixofsize|O|×nwhere
+and deliveries are treated as constraint penalty and
+theith columnistheone-hotencodingoftheoptions
+added to the objective term as described in (3). The
+requiredtoproduceaspecificcaratstepi.Thesecond
+moveoperatorsconsistsininsertinganunroutedpair
+matrixofsize|O|×2encodesthemaximalutilization
+ofpickupanddelivery,movingonenodeorapairof
+ratiop/qofeachoption.
+pickupanddelivery,andexchangingtwosegmentsof
+twopaths.
+4.2 ExperimentalSetup
+DRL State representation: Similarly to the TSP,
+Weevaluateourmethodsandrewardfunctionsonthe
+werepresentthePDPTWasagraph. Inthisproblem,
+three problems previously presented in Section 4.1.
+
+===== PAGE 8 =====
+Table2:Summaryofrewardschemesandtheirusesacrossthethreeproblemsunderstudy.
+Reward Description Characteristics Usedin
+R Objectivegain TheoreticallyalignedwiththeLSprocess. CSP
+1
+R Logobjectivegain Lesspronetopenaltydominance. TSP,PDPTW
+2
+R Weightedsumofobjectivegain, Takescomputationtimeintoaccount. TSP,PDPTW
+3
+computationtimeandslope
+1010
+109
+108
+107
+106
+evitcejbO
+Random RoundRobin
+Reset
+Move
+Insert
+2-Opt
+0 50 100
+Iteration
+nekat
+noitcA
+Success
+Failure
+0 50 100
+Iteration
+Figure1: FirststagesofthesearchfortherandomandRRmoveselectorsonasmallTSPinstance(24cities). Thetopplot
+showsthevalueof f overthecourseofthesearch, andthebottomplotshowswhichmoveoperatorhasbeentriedbutnot
+selectedbecausetheydidnotimprovethesolution(grayed),andtheonesthathavebeenselected(colored)ateachiteration.
+Table 2 summarizes which rewards are considered threebaselinemoveselectors:
+on which problem. We use 80 TSP instances from
+• Random, which uniformly samples among
+TSPLib (Reinelt, 1991) with 14 to 1000 cities, 82
+availablemoves;
+CSPinstancesfromCSPLib(GentandWalsh, 1999)
+• Round-robin (RR), which returns the next
+with sequence lengths from 100 to 500, and 206
+availablemoveinapredeterminedcycle;
+PDPTW instances from (Li and Lim, 2001) with 25
+to 150 vehicles and 100 to 600 deliveries. For each • Best slope first (BSF), which always selects
+problem, we reserve 50% of the instances for the the move with the highest slope, averaged over
+hyperparameter tuning with irace (López-Ibáñez previouscalls.
+etal., 2016), andtheremaininginstancesareleftfor
+All experiments were conducted using AMD EPYC
+thefinalevaluationbetweenthemethods. Thetuned
+7763 CPU in single-threaded mode and an NVIDIA
+parametersaretheweightcoefficientsoftheR reward
+3 A100 GPU. The implementation of the LS com-
+functionaswellastheagent-specificparameters(e.g.,
+ponents was done in Scala using the OscaR-CBLS
+εforε-greedy). ThetuningofDDQNwithR onthe
+1 constraint-based local search solver (De Landstheer
+TSP and the PDPTW converged to random policies
+andPonsard,2013). TheMABswereimplementedin
+withε ≈1,thuswedidnotincorporatethem.
+DDQN Scala,whiletheDRLalgorithmswereimplementedin
+AsweaimtocompareRLmethodsacrossawide
+PythonwithaUnixsocketinterconnectionlayerwith
+range of problems, we rely on variables and move
+theOscaRsolver.
+operators that are readily extensible to new problem
+variants. Thebest-performingmoveforeachproblem
+4.3 InsightsFromaSmallTSPInstance
+was deliberately excluded, and the best solutions we
+obtainarenotasgoodasstate-of-the-artresults. We
+Figure 1 shows the behavior of two move selection
+conjecturethatthisdesignbettercapturesdeployment
+baselines–randomandRR–onasmallTSPinstance
+onpreviouslyunseenproblems,whereefficientmove
+with24nodes. Thetoppartshowstheevolutionof f,
+operatorsmaynotyethavebeenidentified.
+and the bottom one the move operator selection and
+We compare our MAB and RL methods against
+whetheritsapplicationfoundanemptyneighborhood,
+
+===== PAGE 9 =====
+in which case it is considered as a failure. Both on the problem, reward scheme and time budget.
+baselinesobviouslyfailtodetectwhensomeoperators Overall, the best move selector varies substantially
+alwaysleadtoemptyneighborhoods,andselectmove depending on the problem, and it is clear that there
+and2-optoperatorswhenfewnodesarerouted(very isnosinglebestperformeracrossallproblems. Yet,
+earlyiterations), orselectinsertalthoughallnodes ε-greedystandsoutasthemostreliablealgorithmby
+arerouted. consistentlyrankingamongthebestperformers.
+Incontrast,Figure2showsthebehaviorofBSF,ε-
+greedyandUCBwiththeirrespectivemoveselection 4.4.1 Problem-WiseAnalysis
+andweights evolutionofthe operators isalso shown
+at the bottom. Given the large impact of constraint On the PDPTW, BSF is the best performer with
+penalty (i.e.,the unrouted nodes) on the objective an average primal gap around 15%, with PPO and
+function (4), BSF always tries to apply an insert ε-greedyfollowingclosely. Wecanalsoobservethat
+move as soon as it is not tabu, as the other moves DDQN is clearly suboptimal with R 2 , and that no
+do not impact the penalty. By doing so, it correctly furtherimprovementislikelytooccursinceitscurve
+identifies that the insert operator is relevant at the flattensbeforetheendofthetimebudget.
+beginningofthesearchandwhennodesareunrouted. On the TSP, there is a clearer ordering of the
+However, it only selects the other operators once all methods regardless of the reward function, as the
+nodes are routed, although using a few move and reward variants of most methods are close to each
+2-opt operators on partially completed paths may otherperformance-wise. Inthisbenchmark,ε-greedy
+already slightly improve the solution. This justifies isthebestperformer(withR 2 ,thenR 3 ). Wenotethat
+thenormalizationchoicesexplainedinSection3.4. DDQNstallswithbothrewardfunctions,resultingin
+Regardingthebanditagents,ε-greedyintertwines aflattenedcurveformostofthesearch. Additionally,
+moveandinsertoperatorsevenwhenthepathdoes the fact that BSF outperforms both the Random and
+notvisitallnodes,and2-optmovearechosenmore RR baselines suggests that intensification is more
+often. Finally,UCBdiversifiesmoretheselectionbut effectivethandiversificationinthiscase.
+takeslongertofavormoveand2-optoperatorswhen The CSP is the only problem where PPO is the
+allnodesarerouted,duetotheslowweightdecrease bestperformer,althoughitonlysurpassestherandom
+fortheinsertoperator. selector–thesecondbestperformer–afteronehour.
+Additionally,letusnotethatbothDRLmethodskeep
+improvinguntiltheend, whichsuggeststhatalarger
+4.4 Results
+time budget may yield even better performance. In
+contrast to the TSP, BSF falls behind random on
+Wepresentsourresultswithregardtotheprimalgap
+g(s)ofasolutions∈S withrespecttoagiveninstance this problem, suggesting that diversification is more
+importantthanintensificationinthatscenario.
+ofeachconsideredproblem(Berthold,2013):
+
+0 if f(s)=c ∗ 4.4.2 Reward-WiseAnalysis
+g(s)= 1 ifv(s)>0 (12)
+ |c(s)−c∗|
+otherwise.
+OurresultsonthePDPTWandtheTSPindicatethat
+max{|c∗|,|c(s)|} both MABs consistently perform better (or equally)
+with the R reward scheme (in the log space) than
+The primal gap g(s) measures the gap between the 2
+costc ∗ ofthebestknownsolution(reportedin (Gent with the R 3 one which aims at incentivizing rapid
+improvements. This is however not the case for
+andWalsh, 1999; Reinelt, 1991; LiandLim, 2001))
+DRLmethods,wherenoclearorderingofthereward
+andthecostc(s)ofthesolutionsintheformof(3). A
+functions can be observed. Still, we note that PPO
+solutionwithalowprimalgapisthereforeasolution
+outperformsallothermethodsontheCSPthatusesthe
+ofhighquality. Thismetricallowstocompareresults
+R scheme, i.e., the ideal reward function discussed
+across instances of different sizes and to account for 1
+inSection3.4.1. OnthePDPTW,wenotethatDDQN
+infeasibility. Inourresults,weplottheprimalgapof
+performs on par with most algorithms with R but
+thebestsolutionfoundoverthecourseofthesearch. 3
+performtheworstwithR ,whereitstallsaround33%.
+Figure 3 shows our results for each method on 2
+In general, we observe that PPO is less sensitive
+theTSP,CSP,andPDPTW,expressedastheaverage
+to the reward function than DDQN, in the sense that
+primal gap over 10 different random seeds. We set
+theresultsoftheformerwiththetworewardfunctions
+thetimelimitto15minutesfortheTSPandPDPTW
+are closer to each other than the latter. We attribute
+and to 90 minutes for the CSP, as DRL approaches
+thisdifferencetothefactthatDDQNisavalue-based
+exhibitedaslowerconvergenceonthisproblem. The
+DRL method, meaning that the Q-function directly
+performanceofeachmethodvariesgreatlydepending
+
+===== PAGE 10 =====
+1010
+109
+108
+107
+106
+evitcejbO
+BSF (cid:15)-Greedy UCB
+Reset
+Move
+Insert
+2-Opt
+nekat
+noitcA
+Success
+Failure
+1
+0
+0 50 100
+Iteration
+sthgieW Insert
+Move
+2-Opt
+0 50 100 0 50 100
+Iteration Iteration
+Figure2:BSF,ε-greedyandUCBmoveoperatorselectionontheTSP.Theweightsarenormalizedbetween[0,1].
+35
+30
+25
+20
+0 250 500 750
+Time (s)
+)%(
+paG
+lamirP
+Algorithm Reward Function
+Random (cid:15)-greedy PPO RR R R
+1 2
+UCB BSF DQN R Not applicable
+3
+PDPTW TSP CSP
+70 45
+40 60
+35 50
+0 250 500 750 0 2000 4000
+Time (s) Time (s)
+Figure3:Primalgap(lowerisbetter)overtimeaveragedacrossallinstancesand10randomseeds.Colorsaccountforthemove
+selectionalgorithmandthelinestylesfortherewardfunction.Thetimebudgetis15minutesforthePDPTWandtheTSP,and
+90minutesfortheCSP.TheCSPistheonlyproblemwhereDRLagentsperformthebest.
+trainedontherewardsignalimpactstheactionselec- which has a more pronounced slope than the other
+tion. Incontrast,PPOisanactor-criticmethodwhere algorithmsbytheendofthetimebudget.
+thelearnedvaluefunctionisonlyusedtoguidetheac- It is expected that DRL algorithms may still
+tornetworkduringtrainingbutnottoselectactions. improvelaterintheprocess,sincetheyaretrainedon
+theflyandrequiresometimetoconverge. Moreover,
+4.4.3 Time-WiseAnalysis DRL methods interact less frequently with the LS
+solver than that their counterparts because of their
+It is important to note that in most cases, the search superiorcomputationaloverhead,whichiscausedby
+does not stabilize by the end of the time budget, theScala-to-Pythoninterconnection,aswellasbythe
+suggestingthattheperformanceorderingcouldvaryif NNinferenceandbackpropagation.
+moretimewereallocated.Thisisparticularlythecase
+forDDQN(andforPPOtoalesserextent)intheCSP,
+
+===== PAGE 11 =====
+5 CONCLUSIONS improve the early performance of DRL methods,
+it introduces additional costs and assumptions on
+We have studied the use of RL strategies – covering instancesimilarityandDRLgeneralizationcapability.
+both MABs and DRL methods – for neighborhood A comparative study between online, offline and
+selection in LS. We have identified search-specific hybrid training schemes would be valuable to better
+challenges such as highly non-uniform cost land- understand the trade-offs between computational
+scapesarisingfromconstraintviolationpenaltiesand overhead and solution quality. Ultimately, this work
+theneedforrewardsignalstobealignedwiththeLS callsforamorecriticalandcontext-awareintegration
+optimization process. Based on these observations, ofRLintolocalsearchwheresimplicityandefficiency
+we have designed three problem-agnostic reward remaindecisivefactors.
+schemes including one theoretically grounded in
+potential-basedrewardshapingthatrewardstheagent
+proportionallytothecostimprovement. ACKNOWLEDGMENTS
+Ourexperimentswithfine-tunedalgorithmsacross
+three different combinatorial optimization problems
+This work was supported by Service Public de Wal-
+–theTSP,thePDPTWandtheCSP–revealthatno
+lonieRechercheundergrantnˇr2010235–ARIACby
+single method dominates in all settings, although ε-
+DIGITALWALLONIA4. The present research ben-
+greedyconsistentlyrankedamongthebestperforming
+efited from computational resources made available
+methods. Whilecapableofachievingcompetitiveor
+on Lucia, the Tier-1 supercomputer of the Walloon
+evensuperiorperformanceontheCSP,DRLmethods
+Region,infrastructurefundedbytheWalloonRegion
+were found to be significantly constrained by their
+underthegrantagreementnˇr1910247. Wewouldalso
+computational overhead, interacting with the solver
+like to thank the members of the Combinatorial Al-
+lessfrequentlythanothermethods. Theiradvantages
+gorithmicsgroupatCETIC(ThomasFayolle,Fabian
+materialize only with substantially longer time bud-
+Germeau and Gustavo Ospina) for their support on
+gets,andtheirsensitivitytorewardscale–especially
+thisproject.
+in the DDQN case – emphasizes the importance of
+carefully designed reward functions. PPO proved
+to be more stable than DDQN in all circumstances,
+REFERENCES
+suggesting that actor-critic methods may be better
+suitedforneighborhoodselectioninLS,althoughthe
+reasonsforthisrequirefurtherinvestigation. Bellman, R. (1957). Dynamic programming. Princeton
+Univ.Pr.
+Overall,ourresultshighlightboththepromiseand
+Berthold,T.(2013). Measuringtheimpactofprimalheuris-
+the limitations of RL-based neighborhood selection.
+tics.OperationsResearchLetters,41(6):611–614.
+WhileDRLmethodscanautomaticallyadaptoperator
+Cappart, Q., Moisan, T., Rousseau, L.-M., Prémont-
+usagetoinstance-specificstructures,theirbenefitsare
+Schwarz, I., and Cire, A. A. (2021). Combining
+farfromguaranteedandmustbeweighedagainsttheir
+reinforcement learning and constraint programming
+computational cost and the complexity of designing forcombinatorialoptimization. InProceedingsofthe
+appropriaterewardsignals. Inparticular,ourfindings AAAIconferenceonartificialintelligence,volume35,
+indicatethatsimpleandinexpensivemethodssuchas pages3677–3687.
+ε-greedy remain remarkably strong baselines thanks Chmiela, A., Gleixner, A., Lichocki, P., and Pokutta, S.
+totheirbalancebetweenadaptivityandefficiency,and (2023). Onlinelearningforschedulingmipheuristics.
+In Cire, A. A., editor, Integration of Constraint
+should therefore not be overlooked when evaluating
+Programming,ArtificialIntelligence,andOperations
+advanced learning-based heuristics. These findings
+Research, pages 114–123, Cham. Springer Nature
+suggest that RL should not be viewed as a direct
+Switzerland.
+replacement for classical LS heuristics, but rather as
+Croes, G. A. (1958). A method for solving traveling-
+a tool whose practical relevance must be carefully salesmanproblems. Operationsresearch, 6(6):791–
+assessed against strong, low-overhead baselines and 812.
+realistictimeconstraints. Dantas,A.,Rego,A.F.D.,andPozo,A.(2021).Usingdeep
+Several directions emerge for future work. First, q-networkforselectionhyper-heuristics. InProceed-
+itremainstobeinvestigatedwhethertheconclusions ings of the Genetic and Evolutionary Computation
+ofthisstudygeneralizetootherLSsolvers,alternative ConferenceCompanion,pages1488–1492.ACM.
+neighborhood structures, or additional classes of DeLandstheer,R.andPonsard,C.(2013). Oscar.cbls: an
+open source framework for constraint-based local
+optimizationproblems. Then, theroleofpretraining
+search.InORBEL2013.
+requiresfurtherstudy. Whileofflinepretrainingcould
+
+===== PAGE 12 =====
+De Landtsheer, R., Guyot, Y., Ospina, G., Germeau, F., Shaw, P.(1998). Usingconstraintprogrammingandlocal
+andPonsard, C.(2018). Reasoningonsequencesin searchmethodstosolvevehicleroutingproblems. In
+constraint-based local search frameworks. In Inter- Internationalconferenceonprinciplesandpracticeof
+nationalConferenceontheIntegrationofConstraint constraintprogramming,pages417–431.Springer.
+Programming,ArtificialIntelligence,andOperations Sutton, R. S. and Barto, A. G. (2018). Reinforcement
+Research,pages117–134.Springer. learning: anintroduction. Adaptivecomputationand
+Dumas,Y.,Desrosiers,J.,andSoumis,F.(1991).Thepickup machinelearningseries.TheMITPress,Cambridge,
+anddeliveryproblemwithtimewindows. European Massachusetts,secondedition.
+JournalofOperationalResearch,54(1):7–22. Turkeš, R., Sörensen, K., and Hvattum, L. M. (2021).
+Flood, M. M. and Savage, L. J. (1948). A Game Theo- Meta-analysis of metaheuristics: Quantifying the
+retic Study of the Tactics of Area Defense. RAND effectofadaptivenessinadaptivelargeneighborhood
+Corporation,SantaMonica,CA. search. European Journal of Operational Research,
+Gent, I. P. and Walsh, T. (1999). Csplib: a benchmark 292(2):423–442.
+libraryforconstraints. InInternationalconferenceon Van Hasselt, H., Guez, A., and Silver, D. (2016). Deep
+principles and practice of constraint programming, reinforcementlearningwithdoubleq-learning. 30th
+pages480–481.Springer. AAAI Conference on Artificial Intelligence, AAAI
+Kipf, T. N. and Welling, M. (2017). Semi-supervised 2016,pages2094–2100.ISBN:9781577357605.
+classificationwithgraphconvolutionalnetworks. Watkins, C. J. C. H. and Dayan, P. (1992). Q-learning.
+LeCun, Y., Bottou, L., Bengio, Y., and Ha, P. (1998). MachineLearning,8(3):279–292.
+Gradient-Based Learning Applied to Document Y. Ng, A., Harada, D., and Russell, S. (1999). Policy
+Recognition.ProceedingsoftheIEEE. Invariance Under Reward Transformations: Theory
+Lenstra,J.K.andAarts,E.(2018). Localsearchincombi- andApplicationtoRewardShaping. InProceedings
+natorialoptimization.PrincetonUniversityPress. of the 16th International Conference on Machine
+Learning, pages 278–287, San Francisco. Morgan
+Li,H.andLim,A.(2001). Ametaheuristicforthepickup
+KaufmannPublishersInc.
+anddeliveryproblemwithtimewindows. InProceed-
+ings13thIEEEInternationalConferenceonToolswith Zhang,Y.,Bai,R.,Qu,R.,Tu,C.,andJin,J.(2022). Adeep
+ArtificialIntelligence.ICTAI2001,pages160–167. reinforcementlearningbasedhyper-heuristicforcom-
+binatorialoptimisationwithuncertainties. European
+López-Ibáñez, M., Dubois-Lacoste, J., Pérez Cáceres, L.,
+JournalofOperationalResearch,300(2):418–427.
+Birattari,M.,andStützle,T.(2016).Theiracepackage:
+Iteratedracingforautomaticalgorithmconfiguration.
+OperationsResearchPerspectives,3:43–58.
+Michiels, W., Aarts, E., and Korst, J. (2007). Theo- APPENDIX
+retical Aspects of Local Search (Monographs in
+Theoretical Computer Science. An EATCS Series).
+Springer-Verlag,Berlin,Heidelberg. ParameterTuning
+Mladenovic´, N. and Hansen, P. (1997). Variable neigh-
+borhood search. Computers & operations research, Thetuningwasperformedusingirace(López-Ibáñez
+24(11):1097–1100. et al., 2016) by running a given configuration for 5
+Narita, M., Kuroiwa, R., and Beck, J. C. (2025). Re- minutes (30 for the CSP) on a training instance and
+inforcement learning-based heuristics to guide keepingtheconfigurationsminimizingtheintegralof
+domain-independentdynamicprogramming. InInter-
+the primal gap (12) (Berthold, 2013). For PPO, we
+nationalConferenceontheIntegrationofConstraint
+tunethec andc (i.e., actorandcriticlossweights)
+Programming,ArtificialIntelligence,andOperations 1 2
+startandendvalue,theannealingduration,thebatch
+Research,pages137–154.Springer.
+andminibatchsizesaswellasthenumberoftraining
+Parrello, B. and Kabat, W. (1986). Job-shop scheduling
+usingautomatedreasoning: Acasestudyofthecar- epochs, and the actor and critic learning rates. For
+sequencingproblem.JournalofAutomatedReasoning. DDQN,wetunetheexplorationparameterε DDQN ,the
+Reinelt, G. (1991). Tspliba traveling salesman problem replay memory size, the batch size and the learning
+library.ORSAjournaloncomputing,3(4):376–384. rate. The weights of the R reward were only tuned
+3
+Robbins, H. (1952). Some aspects of the sequential for ε-greedy and UCB. The values identified with a
+decision-making of experiments. Bulletin of the budget of 800 runs for each tuned agent and reward
+AmericanMathematicalSociety,58(5):527–535. arepresentedinTables3,4,5and6.
+Ropke, S. and Pisinger, D. (2006). An adaptive large
+neighborhood search heuristic for the pickup and
+deliveryproblemwithtimewindows. Transportation
+science,40(4):455–472.
+Schulman, J., Wolski, F., Dhariwal, P., Radford, A., and
+Klimov, O. (2017). Proximal policy optimization
+algorithms.arXiv,pages1–12.arXiv:1707.06347.
+
+===== PAGE 13 =====
+Table3:R weights.
+3
+Problem w ε-greedy UCB DDQN&PPO
+w 0.614 0.693 0.400
+1
+TSP w 0.891 0.838 0.200
+2
+w 0.132 0.482 0.400
+3
+w 0.464 0.240 0.400
+1
+PDPTW w 0.243 0.417 0.200
+2
+w 0.502 0.657 0.400
+3
+w 0.362 0.239 0.400
+1
+CSP w 0.059 0.577 0.200
+2
+w 0.770 0.195 0.400
+3
+Table4:PPOparameters.
+TSP PDPTW CSP
+Parameter
+R R R R R
+2 3 2 3 1
+c start 0.24 0.61 0.09 0.53 0.34
+1
+c end 0.96 0.04 0.53 0.42 0.06
+1
+c annealing 196s 56s 41s 236s 196s
+1
+c start 0.05 0.9 0.27 0.19 0.39
+2
+c end 0.04 0.88 0.06 0.04 0.20
+2
+c annealing 171s 241s 171s 181s 431s
+2
+batchsize 345 25 725 995 1015
+minibatchsize 5 5 255 445 15
+#epochs 71 65 75 82 65
+Clipping 13.85 44.09 47.1 41.55 11.8
+αactor(×10 −4) 0.176 1.82 35.9 0.175 18.1
+αcritic(×10 −4) 0.826 6.75 0.514 22.8 7.31
+Table5:DDQNparameters.
+TSP PDPTW CSP
+Parameter
+R R R R R
+2 3 2 3 1
+α(×10 −2) 0.01 0.01 0.01 0.2 0.05
+ε 0.83 0.65 0.03 0.38 0.2
+DDQN
+Batchsize 19 16 236 17 250
+Gradientclipping 49.5 45.5 0.55 30 35
+Memorysize(×103) 5 5 10 10 10
+Table6:ε-greedyandUCBparameters.
+TSP PDPTW CSP
+Agent Param.
+R R R R R
+2 3 2 3 1
+ε 0.015 0.043 0.006 0.005 0.405
+ε-greedy
+α 0.040 0.581 0.506 0.523 0.829
+c 0.332 0.303 0.395 4.563 4.281
+UCB
+α 0.136 0.307 0.967 0.618 0.138

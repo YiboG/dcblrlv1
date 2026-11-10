@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>甲板一体化任务推演台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-block">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <p class="eyebrow">DECK OPS · INTEGRATED RL</p>
+          <h1>甲板一体化任务推演台</h1>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span id="scenarioName">—</span>
+        <span class="status-indicator"><i></i><b id="scenarioStatus">等待数据</b></span>
+      </div>
+    </header>
+
+    <main>
+      <section id="benchmarkPanel" class="benchmark-panel panel" aria-labelledby="benchmarkTitle" hidden>
+        <div class="benchmark-heading">
+          <div>
+            <p class="section-kicker">PAIRED ALGORITHM REVIEW</p>
+            <h2 id="benchmarkTitle">算法评测结果审查</h2>
+            <p id="benchmarkSuiteMeta" class="benchmark-suite-meta">—</p>
+          </div>
+          <div class="benchmark-controls" aria-label="评测结果选择">
+            <label>
+              <span>评测场景</span>
+              <select id="benchmarkCaseSelect" aria-label="选择评测场景"></select>
+            </label>
+            <label>
+              <span>当前算法</span>
+              <select id="benchmarkAlgorithmSelect" aria-label="选择算法"></select>
+            </label>
+          </div>
+        </div>
+
+        <div class="benchmark-summary" aria-label="当前算法整体评测摘要">
+          <div>
+            <span>整体排名</span>
+            <strong id="benchmarkRank">—</strong>
+            <small id="benchmarkRankDetail">—</small>
+          </div>
+          <div>
+            <span>完成率</span>
+            <strong id="benchmarkCompletion">—</strong>
+            <small id="benchmarkCompletionDetail">—</small>
+          </div>
+          <div id="benchmarkDeltaMetric">
+            <span>当前场景相对基线</span>
+            <strong id="benchmarkDelta">—</strong>
+            <small id="benchmarkDeltaDetail">—</small>
+          </div>
+          <div>
+            <span>整体配对胜 / 平 / 负</span>
+            <strong id="benchmarkPairwise">—</strong>
+            <small id="benchmarkPairwiseDetail">—</small>
+          </div>
+        </div>
+
+        <div id="benchmarkNotice" class="benchmark-notice" role="status" aria-live="polite"></div>
+
+        <div class="benchmark-table-scroll">
+          <table class="benchmark-table">
+            <thead>
+              <tr>
+                <th scope="col">算法</th>
+                <th scope="col">结果</th>
+                <th scope="col">Makespan</th>
+                <th scope="col">Δ <span id="benchmarkBaselineName">基线</span></th>
+                <th scope="col">墙钟耗时</th>
+                <th scope="col">环境步</th>
+                <th scope="col">飞机调运 / 距离</th>
+                <th scope="col">预算状态</th>
+                <th scope="col"><span class="sr-only">查看</span></th>
+              </tr>
+            </thead>
+            <tbody id="benchmarkComparisonBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="kpi-strip" aria-label="方案指标">
+        <article class="kpi-item">
+          <span>全流程完工时间</span>
+          <strong id="kpiMakespan">—</strong>
+          <small>首架回收至末架放飞</small>
+        </article>
+        <article class="kpi-item">
+          <span>回收布列完成</span>
+          <strong id="kpiRecovery">—</strong>
+          <small id="kpiRecoveryDetail">—</small>
+        </article>
+        <article class="kpi-item">
+          <span>原位保障窗口</span>
+          <strong id="kpiSupport">—</strong>
+          <small>保障期间飞机不离开回收机位</small>
+        </article>
+        <article class="kpi-item">
+          <span>调运 / 放飞</span>
+          <strong id="kpiMoves">—</strong>
+          <small id="kpiLaunchDetail">—</small>
+        </article>
+      </section>
+
+      <section id="solverPanel" class="solver-strip" aria-label="当前算法求解详情" hidden>
+        <div class="solver-identity">
+          <div>
+            <p class="section-kicker">SELECTED SOLVER RUN</p>
+            <h2 id="solverTitle">当前算法求解详情</h2>
+          </div>
+          <span id="solverSource" class="solver-source">—</span>
+        </div>
+        <div class="solver-metric">
+          <span id="solverReferenceLabel">参考 / 保底方案</span>
+          <strong id="solverRuleMakespan">—</strong>
+          <small id="solverReferenceDetail">全局 incumbent</small>
+        </div>
+        <div class="solver-metric improvement">
+          <span id="solverSelectedLabel">当前方案</span>
+          <strong id="solverSelectedMakespan">—</strong>
+          <small id="solverImprovement">—</small>
+        </div>
+        <div class="solver-metric">
+          <span id="solverWorkLabel">求解工作量</span>
+          <strong id="solverRepairStats">—</strong>
+          <small id="solverIterationStats">—</small>
+        </div>
+        <div class="solver-guarantee" id="solverGuarantee">
+          <span class="guarantee-mark" aria-hidden="true">✓</span>
+          <span><b>结果状态</b><small>等待求解器声明</small></span>
+        </div>
+      </section>
+
+      <section class="workspace-grid">
+        <article class="panel deck-panel">
+          <div class="panel-heading deck-heading">
+            <div>
+              <p class="section-kicker">DECK SITUATION</p>
+              <h2>甲板态势与布列结果</h2>
+            </div>
+            <div class="segmented" role="group" aria-label="阶段快照">
+              <button class="segment active" data-view="process">全过程</button>
+              <button class="segment" data-view="recovery">回收布列</button>
+              <button class="segment" data-view="launch">放飞布列</button>
+            </div>
+          </div>
+
+          <div class="deck-stage">
+            <svg id="deckSvg" role="img" aria-label="航空母舰飞行甲板、舰载机布列与调运轨迹"></svg>
+            <div class="phase-stamp">
+              <span id="phaseName">准备</span>
+              <strong id="currentTime">T + 00:00</strong>
+            </div>
+            <div class="deck-legend" aria-label="图例">
+              <span><i class="legend-plane j15"></i>J15</span>
+              <span><i class="legend-plane f35"></i>F35C</span>
+              <span><i class="legend-plane e2c"></i>E2C</span>
+              <span><i class="legend-line move"></i>当前调运</span>
+              <span><i class="legend-point recovery"></i>理想回收点</span>
+            </div>
+          </div>
+
+          <div class="timeline-control">
+            <button id="playButton" class="play-button" type="button" aria-label="播放或暂停">▶</button>
+            <input id="timeSlider" type="range" min="0" max="1" value="0" step="0.01" aria-label="推演时间">
+            <div class="speed-control">
+              <label for="speedSelect">速度</label>
+              <select id="speedSelect">
+                <option value="0.5">0.5×</option>
+                <option value="1" selected>1×</option>
+                <option value="2">2×</option>
+                <option value="4">4×</option>
+              </select>
+            </div>
+            <label class="trail-toggle"><input id="trailToggle" type="checkbox" checked>显示历史轨迹</label>
+          </div>
+        </article>
+
+        <aside class="panel inspector-panel">
+          <div class="panel-heading compact">
+            <div>
+              <p class="section-kicker">LIVE SLICE</p>
+              <h2>当前切片</h2>
+            </div>
+            <span id="phaseCode" class="phase-code">REC</span>
+          </div>
+          <div id="sliceSummary" class="slice-summary"></div>
+
+          <div class="subsection-heading">
+            <h3>飞机状态</h3>
+            <span>点击甲板飞机查看</span>
+          </div>
+          <div id="aircraftDetail" class="aircraft-detail empty-state">尚未选择飞机</div>
+
+          <div class="subsection-heading">
+            <h3>调运序列</h3>
+            <span id="relocationCount">0 段</span>
+          </div>
+          <div id="relocationList" class="relocation-list"></div>
+        </aside>
+      </section>
+
+      <section class="panel gantt-panel">
+        <div class="panel-heading gantt-heading">
+          <div>
+            <p class="section-kicker">ONE-STOP SUPPORT SCHEDULE</p>
+            <h2>原位保障任务调度甘特图</h2>
+          </div>
+          <div id="ganttLegend" class="gantt-legend"></div>
+        </div>
+        <div class="gantt-scroll">
+          <svg id="ganttSvg" role="img" aria-label="各架飞机回收、保障、调运和放飞任务的甘特图"></svg>
+        </div>
+        <p class="gantt-note">加油与军械作业可并行；惯导在该机其他保障完成后执行。点击任一任务条可跳转到对应时刻。</p>
+      </section>
+    </main>
+  </div>
+
+  <div id="tooltip" class="tooltip" hidden></div>
+  <script src="data.js"></script>
+  <script src="capacity_case.js"></script>
+  <script src="capacity_case_labels.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

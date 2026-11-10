@@ -1,0 +1,40 @@
+{
+  "schema": "deck-v2-program/1",
+  "scenario": "configs/deck_v2_4ac.yaml",
+  "output_dir": "output/v2/mission_demo",
+  "options": {
+    "time_limit_s": 20,
+    "seed": 7,
+    "two_phase": true,
+    "write_viewer": true,
+    "write_figure": true
+  },
+  "flights": [
+    {
+      "aircraft": "P01",
+      "landing_time_min": 4.0,
+      "takeoff_time_min": 24.0,
+      "launch_required": true,
+      "tasks": ["fuel", "ins"],
+      "fuel_tons": 3.0,
+      "weapon_type": "A"
+    },
+    {
+      "aircraft": "P02",
+      "takeoff_time_min": 23.0,
+      "launch_required": true,
+      "tasks": ["fuel", "disarm"],
+      "fuel_tons": 4.0,
+      "weapon_type": "B"
+    }
+  ],
+  "deck_aircraft": [
+    {
+      "id": "D01",
+      "type": "F35C",
+      "slot": "R105",
+      "wings": "folded",
+      "movable": false
+    }
+  ]
+}

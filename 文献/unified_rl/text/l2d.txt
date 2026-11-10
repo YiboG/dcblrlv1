@@ -1,0 +1,992 @@
+===== PAGE 1 =====
+Learning to Dispatch for Job Shop Scheduling via
+Deep Reinforcement Learning
+CongZhang1,∗,WenSong2,∗,ZhiguangCao3,†,JieZhang1,PuaySiewTan4,andChiXu4
+1NanyangTechnologicalUniversity
+2InstituteofMarineScienceandTechnology,ShandongUniversity,China
+3NationalUniversityofSingapore
+4SingaporeInstituteofManufacturingTechnology,A*STAR
+cong030@e.ntu.edu.sg, wensong@email.sdu.edu.cn, zhiguangcao@outlook.com
+zhangj@ntu.edu.sg, {pstan, cxu}@simtech.a-star.edu.sg
+Abstract
+Priority dispatching rule (PDR) is widely used for solving real-world Job-shop
+schedulingproblem(JSSP).However,thedesignofeffectivePDRsisatedious
+task,requiringamyriadofspecializedknowledgeandoftendeliveringlimitedper-
+formance. Inthispaper,weproposetoautomaticallylearnPDRsviaanend-to-end
+deepreinforcementlearningagent. Weexploitthedisjunctivegraphrepresenta-
+tionofJSSP,andproposeaGraphNeuralNetworkbasedschemetoembedthe
+statesencounteredduringsolving. Theresultingpolicynetworkissize-agnostic,
+effectivelyenablinggeneralizationonlarge-scaleinstances. Experimentsshowthat
+theagentcanlearnhigh-qualityPDRsfromscratchwithelementaryrawfeatures,
+anddemonstratesstrongperformanceagainstthebestexistingPDRs. Thelearned
+policiesalsoperformwellonmuchlargerinstancesthatareunseenintraining.
+1 Introduction
+Job-shopschedulingproblem(JSSP)isawell-knowncombinatorialoptimizationproblemincomputer
+scienceandoperationsresearch,andisubiquitousinmanyindustriessuchasmanufacturingand
+transportation [1, 2]. In JSSP, a number of jobs with predefined processing constraints (e.g. the
+operationsareprocessedinorderbytheireligiblemachines)areassignedtoasetofheterogeneous
+machines,toachievethedesiredobjectivesuchasminimizingthemakespan,flowtime,ortardiness.
+DuetoitsNP-hardness,findingexactsolutionstoJSSPisoftenimpractical[3,4],whileefficiencyin
+practiceusuallyreliesonheuristics[5,6]orapproximatemethods[7].
+Prioritydispatchingrule(PDR)[6]isaheuristicmethodthatiswidelyusedinreal-worldscheduling
+systems. Comparedwithcomplicatedoptimizationmethodssuchasmathematicalprogramming
+and metaheuristics, PDR is computationally fast, intuitive and easy to implement, and naturally
+capableofhandlinguncertaintiesthatareubiquitousinpractice[8]. Motivatedbytheseadvantages,a
+largenumberofPDRsforJSSPhavebeenproposedintheliterature[9]. However,itiscommonly
+acceptedthatdesigninganeffectivePDRisverycostlyandtime-consuming,requiringsubstantial
+domainknowledgeandtrial-and-errorespeciallyforcomplexJSSP.Moreover, performanceofa
+PDRoftenvariesdrasticallyondifferentinstances[10]. Therefore,anaturalquestiontoaskis: can
+weautomatetheprocessofdesigningPDR,suchthatitperformswellonaclassofJSSPinstances
+sharingcommoncharacteristics? Anumberofrecentworksonlearningalgorithmsforothertypesof
+combinatorialoptimizationproblems(COPs)(see[11]forasurvey)showthatdeepreinforcement
+∗Bothauthorscontributedequally.
+†CorrespondingAuthor.
+34thConferenceonNeuralInformationProcessingSystems(NeurIPS2020),Vancouver,Canada.
+0202
+tcO
+32
+]GL.sc[
+1v76321.0102:viXra
+
+===== PAGE 2 =====
+learning (DRL) could be an ideal technique for this purpose. However, for complex scheduling
+problemssuchasJSSPwhichdiffersstructurallyfromotherCOPsandreceivedmuchlessattention,
+existingmethodscannotapply[11],anditremainschallengingtodesigneffectiverepresentationand
+learningmechanism.
+Inthispaper,weproposeanovelDRLbasedmethodtoautomaticallylearnstrongandrobustPDRs
+forsolvingJSSP.Specifically,wefirstpresentaMarkovDecisionProcess(MDP)formulationofPDR
+basedscheduling,wherethestatesarecapturedbyleveragingthedisjunctivegraphrepresentation
+ofJSSP.Suchrepresentationeffectivelyintegratestheoperationdependenciesandmachinestatus,
+and provides critical information for scheduling decisions. Then, we propose a Graph Neural
+Network(GNN)basedschemewithanefficientcomputationstrategytoencodethenodesinthe
+disjunctive graphs to fixed dimensional embeddings. Based on this scheme, we design a size-
+agnosticpolicynetworkthatcanprocessJSSPinstanceswitharbitrarysize,whicheffectivelyenables
+trainingonsmall-sizedinstancesandgeneralizingtolarge-scaleones. Wetrainthenetworkusinga
+policygradientalgorithmtoobtainhigh-qualityPDRs,withouttheneedofsupervision. Extensive
+experimentsongeneratedinstancesandstandardbenchmarksshowthat,thePDRstrainedbyour
+policysignificantlyoutperformexistingmanuallydesignedones,andgeneralizereasonablywellto
+instancesthataremuchlargerthanthoseusedintraining.
+2 RelatedWork
+Lately,theideaofapplyingdeep(reinforcement)learningasanend-to-endsolutiontocombinatorial
+optimizationproblemshasbeenwidelyexplored. Mostofthemfocusonsolvingroutingproblems
+(e.g. travellingsalesmanproblem)[12,13,14,15,16,17],graphoptimizationproblems[18,19],and
+thesatisfiabilityproblem(SAT)[20,21,22]. Incontrast,schedulingproblemswhichhavenumerous
+real-worldapplications,arerelativelyunexplored,especiallyforJSSP.
+Severalexistingworksstudysimplejobschedulingproblems, inwhichjobsaselementarytasks
+withoutinternaloperationdependenciesthatareessentialtoJSSP.In[23],aDRLagentisproposed
+to learn job scheduling policies for a compute cluster. A 2-D image based state representation
+scheme is used to capture the status of resources and jobs. In [24], DRL is employed to learn
+localsearchheuristicsforsolvingasimilarproblem,wherethestatesarerepresentedbyaDirected
+AcyclicGraph(DAG)describingthetemporalrelationsamongjobsinthecorrespondingschedule.
+Amajorlimitationintheseworksisthat,thestaterepresentationishard-boundedbysomefactors
+(e.g. look ahead horizon, size of job queue or slot), and is not scalable to arbitrary numbers of
+jobsandmachines(resources). Thislimitationispartiallyalleviatedin[25],whichalsoemploysan
+imagebasedrepresentationbutwithatransferlearningmethodtoreconstructthetrainedpolicieson
+problemswithdifferentsizes. Nevertheless,policytransferisstillrelativelycostlyandinconvenient.
+Incontrast,ourmethodisfullysize-agnosticandthetrainedpolicycanbedirectlyappliedtosolve
+largerproblemswithouttheneedoftransfer.
+In[26],aDRLmethodisproposedfortaskschedulinginacloudcomputingenvironment. GNN
+isusedtoextractembeddingofeachtaskrepresentedasaDAG,andthepolicynetworkcanscale
+to arbitrary number of tasks. However, the underlying problem is not JSSP and the task DAG
+onlydescribestherequiredtemporaldependenciesamongitssubtasks. Theresourceinformation
+isencodedasnodefeatures,hencethenumberofresourcesishardbounded. Incontrast,ourGNN
+performsembeddingonthedisjunctivegraphwithdirecteddisjunctivearcsreflectingprocessing
+order on each machine, and is size-agnostic in terms of both jobs and machines. Moreover, the
+topologyoftaskDAGsin[26]isstatic, whilethedisjunctivegraphinoursettingisdynamically
+evolvingandhighlycorrelatedwiththedecisionsmadeateachstep. Similarto[26],aRLmethod
+combined with GNNs is proposed to accelerating computation in distributed system [27]. Other
+examplesofapplyingGNNstosolvereallifeschedulingproblemincludes[28],wheretheyadopted
+animitationlearningalgorithmforsolvingroboticschedulingproblemsinmanufacturing.
+ResearchonstandardJSSPisrathersparse. In[29], animitationlearningmethodisproposedto
+learndispatchingrulesforJSSP,whereoptimalsolutionstothetraininginstancesarelabelledusinga
+MIPsolver. However,duetothecomplexityofJSSP,findingenoughoptimalsolutionstolarge-scale
+instancesfortrainingisimpractical,andonlyinstancesupto10jobs×10machinesareconsidered,
+whichsignificantlylimitstheapplicability. In[30],aDeepQNetwork[31]basedmethodisproposed
+tosolveJSSP,whichlearnstoselectPDRforeachmachinefromapoolofcandidates. Thoughthe
+2
+
+===== PAGE 3 =====
+(a)JSSPinstance (b)Completesolution
+Figure1: Disjunctivegraphrepresentation. (a)representsa3×3JSSPinstance. Blackarrowsare
+conjunctivearcs,anddottedlinesaredisjunctivearcsgroupedintomachinecliqueswithdifferent
+colors. (b)isacompletesolution,wherealldisjunctivearcsareassignedwithdirections.
+methodsin[29,30]showbetterperformancethantraditionalPDRs,theyarenotend-to-end,andrely
+onmanualfeaturestodescribeschedulingstates,ignoringtheunderlyinggraphstructureofJSSP.In
+contrast,ourmethodcanextractinformativeknowledgefromlow-levelrawfeaturesbasedonthe
+disjunctivegraph,anddirectlymakesdecisionswithouttheneedofpre-definedcandidatePDRs.
+3 Preliminaries
+Job-ShopSchedulingProblem. AstandardJSSPinstanceconsistsofasetofjobsJ andasetof
+machines M. Each job J ∈ J must go through n machines in M in a specific order denoted
+i i
+as O → ... → O , where each element O (1 ≤ j ≤ n ) is called an operation of J with a
+proce
+i1
+ssingtimep
+in
+∈
+iN.
+Thebinaryrelation→
+ij
+alsorefersto
+i
+precedenceconstraint. Eachm
+i
+achine
+ij
+canonlyprocessonejobatatime,andpreemptionisnotallowed. TosolveaJSSPinstance,weneed
+tofindaschedule,i.e. startingtimeS foreachoperationO ,suchthatthemakespandenotedas
+ij ij
+C =max {C = S +p }isminimizedandalltheconstraintsaresatisfied. Thesizeofa
+max i,j ij ij ij
+JSSPinstanceisdenotedas|J|×|M|.
+Disjunctivegraph. Itiswell-knownthataJSSPinstancecanalsoberepresentedasadisjunctive
+graph[32].LetO ={O |∀i,j}∪{S,T}bethesetofalloperations,whereSandT aredummyones
+ij
+denotingthestartandterminalwithzeroprocessingtime. ThenadisjunctivegraphG=(O,C,D)
+isamixedgraphwithObeingitsvertexset. Inparticular,C isasetofdirectedarcs(conjunctions)
+representing the precedence constraints between operations of the same job; and D is a set of
+undirected arcs (disjunctions), each of which connects a pair of operations requiring the same
+machineforprocessing. Consequently,findingasolutiontoaJSSPinstanceisequivalenttofixingthe
+directionofeachdisjunction,suchthattheresultinggraphisaDAG[33]. Anexampleofdisjunctive
+graphforaJSSPinstanceanditssolutionaredepictedinFigure1(a)and(b),respectively.
+4 Method
+Inthissection,wepresenttherationaleofourmethod. WefirstformulateMarkovDecisionProcess
+modelofPDRbasedscheduling. Then,wedesignanefficientmethodtorepresentthescheduling
+policybasedonGraphNeuralNetwork,followedbytheintroductionoftrainingalgorithm.
+4.1 MarkovDecisionProcessFormulation
+ThePDRbasedmethodsolvesaJSSPinstanceusing|O|stepsofconsecutivedecisions. Ateachstep,
+asetofeligibleoperations(i.e. thosewhoseprecedentoperationhasbeenscheduled)areidentified
+first. Then,aspecificPDRisappliedtocomputeapriorityindexforeacheligibleoperation,andthe
+onewiththehighestpriorityisselectedforscheduling(ordispatching). However,solelydeciding
+whichoperationtodispatchisnotsufficient,aswealsoneedtochooseasuitablestarttimeforit.
+In order to build tight schedules, it is sensible to place the operation as early as possible on the
+correspondingmachine[29]. Oncealloperationsaredispatched,acompletescheduleisgenerated.
+3
+
+===== PAGE 4 =====
+TraditionalmanuallydesignedPDRscomputethepriorityindexbasedontheoperationfeatures. For
+example,thewidelyusedShortestProcessingTime(SPT)ruleselectsfromasetofoperationsthe
+onewiththesmallestp . Inthispaper,weemployDRLtoautomaticallygeneratehigh-qualityPDRs.
+ij
+Asmentionedabove,solvingaJSSPinstancecanbeviewedasataskofdeterminingthedirection
+ofeachdisjunction. Therefore,weconsiderthedispatchingdecisionsmadebyPDRsasactionsof
+changingthedisjunctivegraph,andformulatetheunderlyingMDPmodelasfollows.
+State. Thestates atdecisionsteptisadisjunctivegraphG(t)=(O,C∪D (t),D(t))representing
+t u
+the current status of solution, where D (t) ⊆ D contains all the (directed) disjunctive arcs that
+u
+havebeenassignedadirectiontillt,andD(t) ⊆ D includestheremainingones. Theinitialstate
+s isthedisjunctivegraphrepresentingtheoriginalJSSPinstance, andtheterminalstates isa
+0 T
+completesolutionwhereD(T)=∅,i.e. alldisjunctivearcshavebeenassignedadirection. Foreach
+nodeO ∈O,werecordtwofeatures: 1)abinaryindicatorI(O,s )whichequalsto1onlyifOis
+t
+scheduledins , and2)anintegerC (O,s )whichisthelowerboundoftheestimatedtimeof
+t LB t
+completion(ETC)ofOins . Notethatforthescheduledoperation,thislowerboundisexactlyits
+t
+completiontime. FortheunscheduledoperationO ofjobJ ,werecursivelycalculatethislower
+ij i
+boundasC (O ,s ) = C (O ,s )+p byonlyconsideringtheprecedenceconstraints
+LB ij t LB i,j−1 t ij
+fromitspredecessor,i.e. O →O ,andC (O ,s )=r +p ifO isthefirstoperationof
+i,j−1 ij LB ij t i ij ij
+J wherer isthereleasetimeofJ .
+i i i
+Action. Anactiona ∈A isaneligibleoperationatdecisionstept. Giventhateachjobcanonly
+t t
+haveatmostoneoperationreadyatt,themaximumsizeofactionspaceis|J|,whichdependson
+theinstancebeingsolved. Duringsolving,|A |becomessmallerasmorejobsarecompleted.
+t
+Statetransition. OncePDRdeterminesanoperationa todispatchnext,wefirstfindtheearliest
+t
+feasible time period to allocate a on the required machine. Then, we update the directions of
+t
+thedisjunctivearcsofthatmachinebasedonthecurrenttemporalrelations,andengendersanew
+disjunctivegraphasthenewstates . AnexampleisgiveninFigure2,whereactiona = O
+t+1 4 32
+ischosenatstates fromactionspace{O ,O ,O }. OntherequiredmachineM ,wefindthat
+4 12 23 32 2
+O canbeallocatedinthetimeperiodbeforethealreadyscheduledO ,thereforethedirectionof
+32 22
+thedisjunctivearcbetweenO andO isdeterminedasO →O ,asshowninthenewstates .
+22 32 32 22 5
+Note,thestartingtimeofO ischangedfrom7to11sinceO isscheduledbeforeO .
+22 32 22
+Reward. Thegoalistolearntodispatchstepby
+stepsuchthatthemakespanisminimized. To
+thisend,wedesigntherewardfunctionR(s ,a )
+t t
+asthequalitydifferencebetweenthepartialsolu-
+tionscorrespondingtothetwostatess ands ,
+t t+1
+i.e. R(a ,s )=H(s )−H(s ),whereH(·)
+t t t t+1
+isthequalitymeasure. Herewedefineitasthe
+lowerboundofthemakespanC ,computed
+max
+asH(s t )=max i,j {C LB (O ij ,s t )}. Fortheter- Figure 2: Example of state transition. Orange
+minal state s |O| , clearly we have H(s |O| ) = nodes are operations already scheduled, and the
+C max sincealloperationsarescheduled. Hence grey node is operation selected to be scheduled
+when the discount factor γ = 1, the cumula- at current state. Integers in bracket are starting
+tiverewardis
+(cid:80)|O|
+R(a ,s )=H(s )−C . timeofscheduledoperations,whereunscheduled
+t=0 t t 0 max
+Given that H(s ) is constant, maximizing the operationshaveunknownstartingtime(denotedas
+0
+cumulative reward coincides with minimizing ?).
+themakespan.
+Policy. For state s , a stochastic policy π(a |s ) outputs a distribution over the actions in A . If
+t t t t
+traditionalPDRsareemployedaspolicy,thenthedistributionisone-hot,andtheactionwiththe
+highestpriorityhasprobability1.
+4.2 ParameterizingthePolicy
+ThedisjunctivegraphintheaboveMDPformulationprovidesaholisticviewoftheschedulingstates
+thatcomprehensivelycontainsnumericalandstructuralinformationsuchasoperationprocessing
+time, precedence constraints, and processing order on each machine. By extracting all the state
+informationembeddedindisjunctivegraphs,effectivedispatchingisviable. Thismotivatesusto
+4
+
+===== PAGE 5 =====
+parameterizethestochasticpolicyπ(a |s )asagraphneuralnetworkwithtrainableparameterθ,i.e.
+t t
+π (a |s ),whichenableslearningstrongdispatchingrulesandsize-agnosticgeneralization.
+θ t t
+Graphembedding. GraphNeuralNetworks(GNN)[34]areafamilyofdeepneuralnetworksthat
+canlearnrepresentationofgraph-structured(non-euclidean)data,whichhasmanyapplicationsin
+reallife[35,36]. Itextractsfeatureembeddingofeachnodeinaniterativeandnon-linearfashion. In
+thispaper,weadopttheGraphIsomorphismNetwork(GIN)[37],whichisarecentGNNvariantand
+provedtohavestrongdiscriminativepower.
+Particularly, given a graph G = (V,E), GIN performs K iterations of updates to compute a p-
+dimensionalembeddingsforeachnodev ∈V,andtheupdateatiterationkisexpressedasfollows,
+h(k) =MLP(k) (cid:18)(cid:16) 1+(cid:15)(k) (cid:17) ·h(k−1)+ (cid:88) h(k−1) (cid:19) , (1)
+v θk v u∈N(v) u
+whereh(k)istherepresentationofnodevatiterationkandh(0)referstoitsrawfeaturesforinput,
+v v
+MLP(k) isaMulti-LayerPerceptron(MLP)withparameterθ foriterationk followedbybatch
+θk k
+normalization[38],(cid:15)isanarbitrarynumberthatcanbelearned,andN(v)istheneighbourhoodofv.
+AfterK iterationsofupdates,aglobalrepresentationfortheentiregraphcanbeobtainedusinga
+poolingfunctionLthattakesasinputtheembeddingsofallnodesandoutputap-dimensionalvector
+h ∈RpforG. Hereweuseaveragepooling,i.e. h =L({hK :v ∈V})=1/|V| (cid:80) hK.
+G G v v∈V v
+GIN is originally proposed for undirected graphs in [37]. However, in our case, the disjunctive
+graphG(t)correlativetoeachstates isamixedgraphwithdirectedarcs,whichdescribecritical
+t
+characteristicssuchastheprecedenceconstraintsandoperationsequencesonmachines. Therefore,
+we need to generalize GIN to support disjunctive graphs. A natural and straightforward strategy
+forthisistoreplaceeachundirectedarcinG(t)bytwodirectedonesconnectingthesamenodes
+withoppositedirections,resultinginafullydirectedgraphdenotedasG (t)[39,40]. Then,the
+D
+neighbourhoodofnodevinEq.(1)canbedefinedasN(v)={u|(u,v)∈E(G (t)},whereE(·)is
+D
+thearcsetofagraph,i.e. N(v)containsallincomingneighboursofv. Inthisway,GINisableto
+operateonG (t). AnillustrationisgiveninFigure3(a),whichisthedirectedversionofthestate
+D
+s inFigure2. Thetransitiontos canbenaturallyachievedbyremovingdirectedarcs(O ,O )
+4 5 32 11
+and(O ,O )inFigure3(b)sincethedirectionofthecorrespondingdisjunctivearcsshouldbe
+22 32
+O →O andO →O .
+11 32 32 22
+However,amajorlimitationoftheabove"removing-arc"strategyisthat,itmaintainstwodirected
+arcsforeachdisjunctivearc,makingG (t)toodensetobeefficientlyprocessedbyGIN.Thisis
+D
+moreseverefortheinitialstates,whereforeachmachinetheoperationsrequiringitformsaclique
+thatisfullyconnectedwith|J|(|J|−1)/2arcsinG(t). Toresolvethisissue,weproposeto"add"
+arcsratherthanremovingthem,wheretheundirecteddisjunctivearcsareneglected.Morespecifically,
+weuseG¯ (t)=(O,C∪D (t))asanapproximationofG (t). Alongwiththeschedulingprocess,
+D u D
+D (t)becomeslargersincemoredirectedarcswillbeaddedtoit. Anillustrationofthis"adding-
+u
+arc"strategyisshowninFigure3(c). Clearly,thisstrategyleadstomuchsparsergraphsforstate
+representation. Finally,wedefinetherawfeaturesforeachnodeO ∈ O ats asa2-dimensional
+t
+vectorh(0)(s )=(I(O,s ),C (O,s )),anddenotethenodeandgraphembeddingobtainedafter
+O t t LB t
+K iterationsash(K)(s )andh (s ),respectively.
+O t G t
+Actionselection. Toselectanactiona ats ,wefurtherprocesstheextractedgraphembeddings
+t t
+h(K)withanactionselectionnetwork. Indoingso,weexpecttoproduceaprobabilitydistribution
+O
+overactionspacefromwhicha canbesampled. Specifically,wefirstadoptanMLPtoobtaina
+t
+scalarsorescr(a )=MLP ([h(K),h (s )])foreacha ,where[,]meansconcatenation. Then,a
+t θπ at G t t
+softmaxfunctionisappliedtooutputadistributionP(a )overcomputedscores. Wesampleactions
+t
+basedonP(a )fortraining. Duringtesting,wegreedilypicka withthemaximumprobability.
+t t
+Remark. Ourdesignofpolicynetworkhasseveraladvantages. First,unlikepreviousworks[23,24,
+25],itisnothardboundedbytheinstancesize(|J|and|M|),sinceallparametersaresharedacross
+allnodesinthegraph. Thissize-agnosticpropertyeffectivelyenablesgeneralizationtoinstances
+of different sizes without re-training or knowledge transferring. Second, it can potentially deal
+withmorecomplexenvironmentswithdynamicsanduncertaintysuchasjobarrivingon-the-flyand
+randommachinebreakdown,byaddingorremovingcertainnodesand/orarcsfromthedisjunctive
+graphs. Finally,ourmodelcouldbeextendedtoothershopschedulingproblems(e.g. flow-shopand
+5
+
+===== PAGE 6 =====
+(a)Directeddisjunctivegraph (b)Removing-arcstrategy (c)Adding-arcstrategy
+Figure3: Fullydirecteddisjunctivegraph,removing-arcstrategy,andadding-arcstrategy. (a)
+isafullydirecteddisjunctivegraphbyreplacingeachundirecteddisjunctivearcwithtwoopposite
+directed arcs. (b) shows the removing-arc strategy. The directed arc conflicting with the current
+decisionisremovedfromthegraph,i.e. arcs(O ,O )and(O ,O ). (c)showstheadding-arc
+32 11 22 32
+strategy. Thedirectedarcfollowingthecurrentdecisionisaddedtothegraph,i.e. arcs(O ,O )
+11 32
+and(O ,O ).
+32 22
+open-shop)sincetheycanberepresentedbydisjunctivegraphs[41,42]. Whilethefirstadvantage
+willbedemonstratedintheexperiments,weplantofurtherexplorethelattertwointhefuture.
+4.3 LearningAlgorithm
+WetrainthepolicynetworkusingProximalPolicyOptimization(PPO)[43],whichisanactor-critic
+algorithm. Theactorreferstothepolicynetworkπ describedabove. Thecriticv sharesthesame
+θ φ
+GINnetworkwiththeactor,andusesanMLPMLP thattakesinputofh (s )tooutputascalarto
+θv G t
+estimatethecumulativerewardsats . Toboostlearning,wefollowtheprincipleofPPOandgenerate
+t
+N independenttrajectories,andupdatenetworkparametersw.r.tcumulativegradientofN estimates.
+DetailsofthetrainingalgorithmareprovidedintheSupplementaryMaterial.
+5 Experiment
+Wepresenttheexperimentalresultsinthissection. Theevaluationsareperformedbothongenerated
+instancesandpublicJSSPbenchmarks.
+Datasets. Weevaluateourmethodoninstancesofvarioussizes. Specifically,6×6,10×10,15×15,
+20×20,and30×20instancesaregeneratedfollowingthewell-knownTaillard’smethod[44]for
+trainingandtesting. Furthermore,wedemonstratestronggeneralizationofourmethodbydirectly
+testingonmuchlargerinstanceswithsizes50×20and100×20generatedalsofollowing[44]. We
+alsoperformexperimentsonwell-knownpublicJSSPbenchmarks,includingTaillard’sinstances
+[45]generatedfollowing[44]andtheDMUinstances[46]. Therangeofoperationprocessingtimes
+inDMUinstancesdoublesthatofTaillard’sones.
+Modelsandconfigurations. Weusefixedhyperparametersfortraining. Foreachproblemsize,we
+trainthepolicynetworkfor10000iterations,eachofwhichcontains4independenttrajectories(i.e.
+instances). Themodelisvalidatedon100instancesgeneratedon-the-flyandfixedduringtraining.
+Allrawfeaturesarenormalizedtothesamescale. FortheGINlayers(Eq.(1))sharedbyπandv,
+wesetthenumberofiterationsK = 2. Weset(cid:15)to0following[37]. EachMLP(k) intheGIN
+layerhas2hiddenlayerswithhiddendimension64. TheactionselectionnetworkM θ LkP andstate
+θπ
+valuepredictionnetworkMLP bothhave2hiddenlayerswithhiddendimension32. ForPPO,
+θv
+wesettheepochsofupdatingnetworkto1,theclippingparameter(cid:15) to0.2,andthecoefficient
+PPO
+forpolicyloss,valuefunction,andentropyto2,1,and0.01,respectively. Fortraining,wesetthe
+discountfactorγ to1,andusetheAdamoptimizerwithconstantlearningratelr =2×10−5. Other
+parametersfollowthedefaultsettingsinPyTorch[47]. ThehardwareweuseisamachinewithIntel
+Corei9-10940XCPUandasingleNvidiaGeForce2080TiGPU.Ourcodeisavailable.1
+1https://github.com/zcajiayin/L2D
+6
+
+===== PAGE 7 =====
+Size SPT MWKR FDD/MWKR MOPNR Ours Opt.Rate(%)
+Obj. 691.95 656.95 604.64 630.19 574.09
+6×6 Gap 42.0% 34.6% 24.0% 29.2% 17.7% 100%
+Time(s) 0.012 0.012 0.012 0.012 0.061
+Obj. 1210.98 1151.41 1102.95 1101.08 988.58
+10×10 Gap 50.0% 42.6% 36.6% 36.5% 22.3% 100%
+Time(s) 0.037 0.039 0.039 0.037 0.176
+Obj. 1890.91 1812.13 1722.73 1693.33 1504.79
+15×15 Gap 59.2% 52.6% 45.1% 42.6% 26.7% 99%
+Time(s) 0.113 0.116 0.117 0.112 0.435
+Obj. 2519.8 2469.19 2328.15 2263.68 2007.76
+20×20 Gap 62.0% 58.6% 49.6% 45.5% 29.0% 4%
+Time(s) 0.306 0.312 0.312 0.305 0.932
+Obj. 3208.69 3080.11 2883.88 2809.62 2508.27
+30×20 Gap 65.3% 58.7% 48.6% 44.7% 29.2% 12%
+Time(s) 0.721 0.731 0.731 0.720 1.804
+Table S.1. Results on instances of small and medium sizes. "Opt. Rate": rate of instances for
+whichOR-Toolsreturnsoptimalsolution.
+Baselines. TherearehundredsofPDRsproposedforJSSPintheliteraturewithvariousperformance
+andwecannotcomparewiththemexhaustively. Therefore,weselectfourtraditionalPDRsbasedon
+theirperformancereportedin[9],includingShortestProcessingTime(SPT),MostWorkRemaining
+(MWKR), MostOperationsRemaining(MOPNR),andminimumratioofFlowDueDatetoMost
+WorkRemaining(FDD/MWKR).SPTisoneofthemostwidelyusedPDRsinresearchandindustry,
+whiletheotherthreearetop-performingPDRsonTaillard’sbenchmarkasreportedin[9].Specifically,
+FDD/MWKRisnewlydevelopedin[9]. AllbaselinesareimplementedinPython,andthedetailsare
+introducedintheSupplementaryMaterial. Forthegeneratedinstances,solutionsofallmethodsare
+benchmarkedwiththoseobtainedbyGoogleOR-Tools[48],amatureandwidelyusedexactsolver
+basedonconstraintprogramming,withtimelimitof3600secondsforeachinstance. Forthepublic
+benchmarks,weusethebest-knownsolutionsfromtheliterature.2
+5.1 ResultsonGeneratedInstances
+Wefirstperformtrainingandtestingonthegeneratedinstancesofsmalltomediumsizes(6×6,10×
+10,15×15,20×20,30×20). Foreachsize,wegenerate100instancesrandomlyandreportthe
+averageobjective,gaptotheOR-Toolssolutions,andcomputationaltimeofourmethodandbaselines.
+TheresultsaresummarizedinTableS.1. WecanobservefromthistablethatthePDRlearnedby
+our method consistently outperforms all baseline PDRs by a large margin regarding all instance
+sizes. PerformanceofbaselinePDRsdeterioratesquicklywiththeincreaseofinstancesize,whereas
+PDRlearnedbyourmethodperformsstableandrelativelywellespeciallyonlargerinstances. In
+termsofcomputationalefficiency,thoughtheinferencetimeofourmethodisrelativelylongerthan
+thetraditionalPDRs,itisstillquiteacceptableespeciallyconsideringthesignificantperformance
+boost. ComparedwithOR-Toolswhichtakes3600sonthevastmajorityof20×20and30×20
+instances,ourmethodismuchmoreefficient. Basedontheaboveobservations,wecanconcludethat
+ourmethodisabletotrainhigh-qualityPDRsfromscratch,withouttheneedofsupervision.
+Next,weevaluatetheperformanceofourpolicyintermsofgeneralizingtolargeinstances. More
+specifically,wedirectlyusethepoliciestrainedon20×20and30×20instancestosolve50×20
+and100×20instances. TheresultsaresummarizedinTableS.2,wheretheresultforeachinstance
+sizeisaveragedover100randominstances. Asshowninthistable,bothourpoliciestrainedonmuch
+smallerinstancesperformreasonablywellontheselargesizedones,anddeliversolutionsthatare
+muchbetterthanthoseofthetraditionalPDRs. Thisobservationshowsthatourmethodisableto
+extractknowledgefromsmallsizedinstancesthatisalsousefulinsolvinglarge-scaleones,whichis
+adesirablepropertyforpracticalapplications. Meanwhile,ourmethodiscomputationallyefficient
+andcanprovidehigh-qualitysolutionforthelargestinstancewithin30s. Wecanalsoobservethat
+2ThebestsolutionsforTaillard’sandDMUinstancescanbefoundinhttp://optimizizer.com/TA.phpand
+http://jobshop.jjvh.nl/,respectively.
+7
+
+===== PAGE 8 =====
+Ours Ours
+Size SPT MWKR FDD/MWKR MOPNR Opt.Rate
+(20×20) (30×20)
+Obj. 4469.8 4273.08 3993.45 3859.14 3581.5 3522.5
+50×20 Gap 54.9% 48.1% 38.4% 33.7% 24.1% 22.1% 48%
+Time(s) 2.504 2.523 2.524 2.504 4.917 4.872
+Obj. 7516.12 7069.72 6658.17 6385.32 6175.01 6088.68
+100×20 Gap 35.1% 27.0% 19.6% 14.7% 10.9% 9.4% 2%
+Time(s) 16.661 16.694 16.723 16.625 27.869 28.616
+Table S.2. Generalization results on large-sized instances. "Opt. Rate": rate of instances that
+OR-Toolsreturnsoptimalsolution.
+Ours Ours
+Size SPT MWKR FDD/MWKR MOPNR Ours Opt.Rate
+(20×20) (30×20)
+Obj. 1902.6 1927.5 1808.6 1782.3 1547.4 . .
+Ta15×15 Gap 54.8% 56.7% 47.1% 45.0% 26.0% . . 100%
+Time(s) 0.111 0.115 0.117 0.111 0.447 . .
+Obj. 2253.6 2190.7 2054 2015.8 1774.7 . .
+Ta20×15 Gap 65.2% 60.7% 50.6% 47.7% 30.0% . . 90%
+Time(s) 0.178 0.183 0.183 0.178 0.624 . .
+Obj. 2655.8 2518.6 2387.2 2309.9 2128.1 . .
+Ta20×20 Gap 64.2% 55.7% 47.6% 42.8% 31.6% . . 30%
+Time(s) 0.305 0.311 0.311 0.304 0.937 . .
+Obj. 2888.4 2728 2590.8 2601.3 2378.8 . .
+Ta30×15 Gap 61.6% 52.6% 45.0% 45.6% 33.0% . . 70%
+Time(s) 0.383 0.390 0.392 0.383 1.114 . .
+Obj. 3234.7 3193.3 3045 2888.1 2603.9 . .
+Ta30×20 Gap 66.0% 63.9% 56.3% 48.2% 33.6% . . 0%
+Time(s) 0.722 0.730 0.731 0.720 1.799 . .
+Obj. 4194.7 3907.8 3736.3 3608 . 3430.2 3393.8
+Ta50×15 Gap 51.4% 40.9% 34.8% 30.1% . 23.7% 22.4% 100%
+Time(s) 1.208 1.221 1.226 1.209 . 2.700 2.696
+Obj. 4532.2 4375.1 4022.1 3920 . 3611.8 3593.9
+Ta50×20 Gap 59.5% 53.9% 41.5% 37.9% . 27.0% 26.5% 100%
+Time(s) 2.507 2.527 2.523 2.508 . 4.856 4.883
+Obj. 7564.6 7128.8 6620.7 6452.3 . 6255 6097.6
+Ta100×20 Gap 41.0% 32.9% 23.4% 20.2% . 16.6% 13.6% 100%
+Time(s) 16.652 16.686 16.745 16.647 . 28.239 28.328
+TableS.3. ResultsonTaillard’sbenchmark. "Opt. Rate": rateofinstanceswithoptimalsolution.
+our20×20policyperformsonlyslightlyworsethanthe30×20one,indicatingarelativelyrobust
+generalizationperformance.
+5.2 ResultsonPublicBenchmarks
+Wefirstperformexperimentsonthe80Taillard’sinstances,whichcanbeclassifiedinto8groups
+accordingtotheirsizes,eachwith10instances. Wetrainapolicyforeachofthe5groupsupto
+30×20, while the remaining 3 groups are used for the generalization test. The results for each
+grouparesummarizedinTableS.3,whilethedetailedresultsforeachinstancecanbefoundinthe
+SupplementaryMaterial.Notethatthegapsarecalculatedusingthebestsolutionsintheliterature.As
+showninthistable,thePDRslearnedbyourmethodstillmaintaingoodperformanceontheTaillard’s
+benchmarkandproducesolutionssignificantlybetterthanbaselinePDRs,bothwhenevaluatingon
+the same size and when generalizing to larger size. It is interesting to see that all methods show
+smallergapsonlarge-sizedinstances(50×15,50×20and100×20),whichisprobablybecause
+instanceswithlarger|J|/|M|tendtobeeasiertosolveasnoticedin[44]. Butstill,theseinstances
+could be hard for exact solvers due to the NP-hardness of JSSP, as OR-Tools only solves 2% of
+100×20instancesoptimallywithinthe3600stimelimit,asshowninTableS.2.
+8
+
+===== PAGE 9 =====
+Ours
+Size SPT MWKR FDD/MWKR MOPNR Opt.Rate
+(30×20)
+Obj. 7036 6925 6827.3 6491.9 5967.4
+Dmu30×20 Gap 65.9% 63.2% 60.1% 52.0% 39.5% 10%
+Time(s) 0.709 0.718 0.721 0.709 1.805
+Obj. 8975.4 8906 9150.2 8436.5 8179.4
+Dmu50×15 Gap 50.4% 48.9% 52.5% 40.8% 36.2% 50%
+Time(s) 1.195 1.208 1.220 1.197 2.694
+Obj. 10132.8 9807 9899.6 9408 8751.6
+Dmu50×20 Gap 62.2% 56.4% 57.3% 49.6% 38.9% 50%
+Time(s) 2.496 2.516 2.521 2.500 4.908
+TableS.4. ResultsonDMUbenchmark. "Opt. Rate": rateofinstanceswithoptimalsolution.
+Next,weconductexperimentsonthe80DMUinstances,whichcanalsobeclassifiedinto8groups
+according to their sizes. Here we train a policy for each of the 4 groups up to 30×20, with the
+remaining4groupsastestsetsforgeneralization. Duetolimitedspace,weonlypresentresultsof
+the30×20policyanditsgeneralizationperformanceon50×15and50×20instancesinTable
+S.4. Wecanseethatourpolicystilloutperformsbaselinesontheseinstanceswithreasonabletime.
+CompleteresultsonDMUbenchmarkaregivenintheSupplementaryMaterial.
+6 ConclusionsandFutureWork
+In this paper, we present an end-to-end DRL based method to automatically learn high-quality
+PDRsforsolvingJSSP.BasedonthedisjunctivegraphrepresentationofJSSP,weproposeanMDP
+formulationofthePDRbasedschedulingprocess. Thenwedesignasize-agnosticpolicynetwork
+basedonGNN,suchthatthepatternscontainedinthegraphstructureofJSSPcanbeeffectively
+extractedandreusedtosolveinstancesofdifferentsizes. Extensiveexperimentsongeneratedand
+publicbenchmarkinstanceswellconfirmthesuperiorityofourmethodtothetraditionalmanually
+designedPDRs. Inthefuture,weplantofurtherenhancetheperformanceofourmethod,andextend
+ittosupportothertypesofshopschedulingproblemsandcomplexenvironmentswithuncertainties.
+BroaderImpact
+Somework[49,50]discussedthedesignofintelligentproductionsystemsbyintegratingmodern
+AI technology. Our work, which solves a well-known problem that is ubiquitous in real-world
+productionsystem,i.e. jobshopscheduling,iswithinthisscope. Theautomatedend-to-endlearning
+systeminthisworktriestofreehumanlaborfromtediousworkofdesigningeffectivedispatching
+rulesforparticularjobshopschedulingproblem. Ontheotherside,however,thisworkmayhave
+somelimitations. First,despiteofperformanceimprovement,itsacrificesinterpretabilityduetothe
+unexplainablenatureofdeepneuralnetworks,whereastraditionaldispatchingrulebasedscheduling
+systemisintuitivetohuman. Thisissuemightmakeituntrustworthyforsomeapplications,dueto
+thepotentialriskanduncertainty. Second,highlyautomatedandend-to-endsystemmayconceal
+somedetailsthatarecriticalbuteasytobeignoredandbiashuman’sunderstandingunderneath.
+Acknowledgments
+WethankYaoxinWu,LiangXin,XiaoSha,YueHan,andRongkaiZhangforfruitfuldiscussions.
+Cong Zhang would also like to thank Krysia Broda (from Imperial College London) and Fu-lai
+Chung(fromTheHongKongPolytechnicUniversity),whotaughthimresearchskillsbeforehewent
+toNTU.ThisworkwassupportedbytheA*STARCyber-PhysicalProductionSystem(CPPS)–
+TowardsContextualandIntelligentResponseResearchProgram,undertheRIE2020IAF-PPGrant
+A19C1a0018, and Model Factory@SIMTech. Wen Song was partially supported by the Young
+Scholar Future Plan of Shandong University (Grant No. 62420089964188). Zhiguang Cao was
+partiallysupportedbytheNationalNaturalScienceFoundationofChina(61803104)andSingapore
+NationalResearchFoundation(NRF-RSS2016004).
+9
+
+===== PAGE 10 =====
+References
+[1] AHGRinnooyKan. Machineschedulingproblems:classification,complexityandcomputations.
+SpringerScience&BusinessMedia,2012.
+[2] KaizhouGao,ZhiguangCao,LeZhang,ZhenghuaChen,YuyanHan,andQuankePan.Areview
+onswarmintelligenceandevolutionaryalgorithmsforsolvingflexiblejobshopscheduling
+problems. IEEE/CAAJournalofAutomaticaSinica,6(4):904–916,2019.
+[3] EgonBalas. Anadditivealgorithmforsolvinglinearprogramswithzero-onevariables. Opera-
+tionsResearch,13(4):517–546,1965.
+[4] VSrinivasan. Ahybridalgorithmfortheonemachinesequencingproblemtominimizetotal
+tardiness. NavalResearchLogisticsQuarterly,18(3):317–327,1971.
+[5] FredGloverandManuelLaguna. Tabusearch. InHandbookofCombinatorialOptimization,
+pages2093–2229.Springer,1998.
+[6] ReinhardHaupt. Asurveyofpriorityrule-basedscheduling. OperationsResearchSpektrum,
+11(1):3–16,1989.
+[7] Klaus Jansen, Monaldo Mastrolilli, and Roberto Solis-Oba. Approximation algorithms for
+flexiblejobshopproblems. InLatinAmericanSymposiumonTheoreticalInformatics,pages
+68–77.Springer,2000.
+[8] WenSong,DonghunKang,JieZhang,ZhiguangCao,andHuiXi. Asamplingapproachfor
+proactiveprojectschedulingundergeneralizedtime-dependentworkabilityuncertainty. Journal
+ofArtificialIntelligenceResearch,64:385–427,2019.
+[9] VeroniqueSels,NeleGheysen,andMarioVanhoucke. Acomparisonofpriorityrulesforthe
+jobshopschedulingproblemunderdifferentflowtime-andtardiness-relatedobjectivefunctions.
+InternationalJournalofProductionResearch,50(15):4255–4270,2012.
+[10] LarsMönch,JohnWFowler,andScottJMason. Productionplanningandcontrolforsemi-
+conductorwaferfabricationfacilities: modeling,analysis,andsystems,volume52. Springer
+Science&BusinessMedia,2012.
+[11] Yoshua Bengio, Andrea Lodi, and Antoine Prouvost. Machine learning for combinatorial
+optimization: amethodologicaltourd’horizon. EuropeanJournalofOperationalResearch,
+2020.
+[12] OriolVinyals,MeireFortunato,andNavdeepJaitly. Pointernetworks. InProceedingsofthe
+28th International Conference on Neural Information Processing Systems-Volume 2, pages
+2692–2700.MITPress,2015.
+[13] MohammadrezaNazari,AfshinOroojlooy,LawrenceSnyder,andMartinTakác. Reinforcement
+learningforsolvingthevehicleroutingproblem. InAdvancesinNeuralInformationProcessing
+Systems,pages9839–9849,2018.
+[14] WouterKool,HerkevanHoof,andMaxWelling. Attention,learntosolveroutingproblems! In
+InternationalConferenceonLearningRepresentations,2019.
+[15] YaoxinWu,WenSong,ZhiguangCao,JieZhang,andAndrewLim. Learningimprovement
+heuristicsforsolvingthetravellingsalesmanproblem. arXivpreprintarXiv:1912.05784,2019.
+[16] ShuangYangHaoLu,XingwenZhang. Alearning-basediterativemethodforsolvingvehicle
+routingproblems. InInternationalConferenceonLearningRepresentations,2020.
+[17] R.Zhang,A.Prokhorchuk,andJ.Dauwels. Deepreinforcementlearningfortravelingsalesman
+problemwithtimewindowsandrejections. In2020InternationalJointConferenceonNeural
+Networks(IJCNN),pages1–8,2020.
+[18] EliasKhalil,HanjunDai,YuyuZhang,BistraDilkina,andLeSong. Learningcombinatorial
+optimizationalgorithmsovergraphs. InAdvancesinNeuralInformationProcessingSystems,
+pages6348–6358,2017.
+[19] ZhuwenLi,QifengChen,andVladlenKoltun. Combinatorialoptimizationwithgraphconvolu-
+tionalnetworksandguidedtreesearch. InAdvancesinNeuralInformationProcessingSystems,
+pages539–548,2018.
+10
+
+===== PAGE 11 =====
+[20] DanielSelsam,MatthewLamm,BenediktBünz,PercyLiang,LeonardodeMoura,andDavidL
+Dill. Learningasatsolverfromsingle-bitsupervision. InInternationalConferenceonLearning
+Representations,2019.
+[21] SaeedAmizadeh,SergiyMatusevych,andMarkusWeimer. Learningtosolvecircuit-sat: An
+unsuperviseddifferentiableapproach. InInternationalConferenceonLearningRepresentations,
+2019.
+[22] EmreYolcuandBarnabasPoczos. Learninglocalsearchheuristicsforbooleansatisfiability. In
+AdvancesinNeuralInformationProcessingSystems,pages7990–8001,2019.
+[23] HongziMao,MohammadAlizadeh,IshaiMenache,andSrikanthKandula. Resourcemanage-
+mentwithdeepreinforcementlearning. InProceedingsofthe15thACMWorkshoponHot
+TopicsinNetworks,pages50–56,2016.
+[24] Xinyun Chen and Yuandong Tian. Learning to perform local rewriting for combinatorial
+optimization. InAdvancesinNeuralInformationProcessingSystems,pages6278–6289,2019.
+[25] ShuaiZheng,ChetanGupta,andSusumuSerita.Manufacturingdispatchingusingreinforcement
+andtransferlearning.InEuropeanConferenceonMachineLearningandPrinciplesandPractice
+ofKnowledgeDiscoveryinDatabases(ECMLPKDD),2019.
+[26] HongziMao,MalteSchwarzkopf,ShaileshhBojjaVenkatakrishnan,ZiliMeng,andMohammad
+Alizadeh. Learningschedulingalgorithmsfordataprocessingclusters. InProceedingsofthe
+ACMSpecialInterestGrouponDataCommunication,SIGCOMM’19,page270–288,New
+York,NY,USA,2019.AssociationforComputingMachinery.
+[27] PenghaoSun,ZehuaGuo,JunchaoWang,JunfeiLi,JulongLan,andYuxiangHu. Deepweave:
+Acceleratingjobcompletiontimewithdeepreinforcementlearning-basedcoflowscheduling.
+InProceedingsoftheTwenty-NinthInternationalJointConferenceonArtificialIntelligence,
+IJCAI-20,2020.
+[28] Z.WangandM.Gombolay. Learningschedulingpoliciesformulti-robotcoordinationwith
+graphattentionnetworks. IEEERoboticsandAutomationLetters,5(3):4509–4516,2020.
+[29] HelgaIngimundardottirandThomasPhilipRunarsson. Discoveringdispatchingrulesfrom
+datausingimitationlearning: Acasestudyforthejob-shopproblem. JournalofScheduling,
+21(4):413–428,2018.
+[30] Chun-ChengLin,Der-JiunnDeng,Yen-LingChih,andHsin-TingChiu. Smartmanufacturing
+scheduling with edge computing using multiclass deep q network. IEEE Transactions on
+IndustrialInformatics,15(7):4276–4284,2019.
+[31] VolodymyrMnih, KorayKavukcuoglu, DavidSilver, AndreiARusu, JoelVeness, MarcG
+Bellemare, Alex Graves, Martin Riedmiller, Andreas K Fidjeland, Georg Ostrovski, et al.
+Human-levelcontrolthroughdeepreinforcementlearning. Nature,518(7540):529–533,2015.
+[32] JacekBłaz˙ewicz, ErwinPesch, andMałgorzataSterna. Thedisjunctivegraphmachinerep-
+resentationofthejobshopschedulingproblem. EuropeanJournalofOperationalResearch,
+127(2):317–331,2000.
+[33] EgonBalas. Machinesequencingviadisjunctivegraphs: Animplicitenumerationalgorithm.
+OperationsResearch,17(6):941–957,1969.
+[34] Peter W Battaglia, Jessica B Hamrick, Victor Bapst, Alvaro Sanchez-Gonzalez, Vinicius
+Zambaldi, Mateusz Malinowski, Andrea Tacchetti, David Raposo, Adam Santoro, Ryan
+Faulkner,etal. Relationalinductivebiases,deeplearning,andgraphnetworks. arXivpreprint
+arXiv:1806.01261,2018.
+[35] JieZhou,GanquCui,ZhengyanZhang,ChengYang,ZhiyuanLiu,LifengWang,Changcheng
+Li,andMaosongSun. Graphneuralnetworks: Areviewofmethodsandapplications. arXiv
+preprintarXiv:1812.08434,2018.
+[36] Mingqi Lv, Zhaoxiong Hong, Ling Chen, Tieming Chen, Tiantian Zhu, and Shouling Ji.
+Temporalmulti-graphconvolutionalnetworkfortrafficflowprediction. IEEETransactionson
+IntelligentTransportationSystems,2020.
+[37] KeyuluXu,WeihuaHu,JureLeskovec,andStefanieJegelka. Howpowerfularegraphneural
+networks? InInternationalConferenceonLearningRepresentations,2018.
+11
+
+===== PAGE 12 =====
+[38] SergeyIoffeandChristianSzegedy. Batchnormalization: Acceleratingdeepnetworktraining
+byreducinginternalcovariateshift. InInternationalConferenceonMachineLearning,pages
+448–456,2015.
+[39] Z.Wu,S.Pan,F.Chen,G.Long,C.Zhang,andP.S.Yu. Acomprehensivesurveyongraph
+neuralnetworks. IEEETransactionsonNeuralNetworksandLearningSystems,pages1–21,
+2020.
+[40] DavideBacciu,FedericoErrica,AlessioMicheli,andMarcoPodda. Agentleintroductionto
+deeplearningforgraphs. NeuralNetworks,2020.
+[41] ScottJMasonandKasinOey. Schedulingcomplexjobshopsusingdisjunctivegraphs: acycle
+eliminationprocedure. InternationalJournalofProductionResearch,41(5):981–994,2003.
+[42] Andrea Rossi and Michele Lanzetta. Nonpermutation flow line scheduling by ant colony
+optimization. AIEDAM,27(4):349–357,2013.
+[43] JohnSchulman,FilipWolski,PrafullaDhariwal,AlecRadford,andOlegKlimov. Proximal
+policyoptimizationalgorithms. arXivpreprintarXiv:1707.06347,2017.
+[44] E Taillard. Benchmarks for basic scheduling problems. European Journal of Operational
+Research,64(2):278–285,1993.
+[45] ASJainandSMeeran. Deterministicjob-shopscheduling: Past,presentandfuture. European
+JournalofOperationalResearch,113(2):390–434,1999.
+[46] EbruDemirkol,SanjayMehta,andRehaUzsoy. Benchmarksforshopschedulingproblems.
+EuropeanJournalofOperationalResearch,109(1):137–141,1998.
+[47] AdamPaszke,SamGross,FranciscoMassa,AdamLerer,JamesBradbury,GregoryChanan,
+TrevorKilleen,ZemingLin,NataliaGimelshein,LucaAntiga,etal. Pytorch: Animperative
+style,high-performancedeeplearninglibrary. InAdvancesinNeuralInformationProcessing
+Systems,pages8024–8035,2019.
+[48] LaurentPerronandVincentFurnon. Or-tools,2019.
+[49] Saurabh Vaidya, Prashant Ambad, and Santosh Bhosle. Industry 4.0–a glimpse. Procedia
+Manufacturing,20:233–238,2018.
+[50] PaiZheng,ZhiqianSang,RayYZhong,YongkuiLiu,ChaoLiu,KhamdiMubarok,Shiqiang
+Yu, Xun Xu, et al. Smart manufacturing systems for industry 4.0: Conceptual framework,
+scenarios,andfutureperspectives. FrontiersofMechanicalEngineering,13(2):137–150,2018.
+12
+
+===== PAGE 13 =====
+A DetailsoftheTrainingAlgorithm
+Inthepaper,weadopttheProximalPolicyOptimization(PPO)algorithm[36]totrainouragent.
+Hereweprovidedetailsofouralgorithmintermsofpseudocode,asshowninAlgorithm1. Similar
+to the original PPO in [36], we also use N actors, each solves one JSSP instance drawn from a
+distributionD. Thedifferenceto[36]isthat,insteadofsamplingabatchofdata,weusealldata
+collectedbytheN actorstoperformupdate,i.e. line13,14,15,and19inthepsuedocode.
+Algorithm1:PPOlearningtodispatch
+Input :actornetworkπ andbehaviouractornetworkπ ,withtrainableparameters
+θ θold
+θ =θ;criticnetworkv withtrainableparametersφ;numberoftrainingstepsU;
+old φ
+discountingfactorγ;updateepochK;policylosscoefficientc ;valuefunctionloss
+p
+coefficientc ;entropylosscoefficientc ;clippingratio(cid:15).
+v e
+1 Initializeπ θ ,π θold ,andv φ ;
+2 foru=1,2,...,U do
+3 DrawN JSSPinstancesfromD;
+4 forn=1,2,...,N do
+5 fort=0,1,2,...do
+6 Samplea n,t basedonπ θold (a n,t |s n,t );
+7 Receiverewardr n,t andnextstates n,t+1 ;
+8 Aˆ n,t = (cid:80)t 0 γtr n,t −v φ (s n,t ),r n,t (θ)= πθ π o θ l ( d a ( n a , n t , | t s | n s , n t , ) t) ;
+9 ifs n,t isterminalthen
+10 break;
+11 end
+12 end
+(cid:16) (cid:17)
+13 LC n LIP(θ)= (cid:80)t 0 min r n,t (θ)Aˆ n,t ,clip(r n,t (θ),1−(cid:15),1+(cid:15))Aˆ n,t ;
+(cid:16) (cid:17)2
+14 LV n F(φ)= (cid:80)t 0 v φ (s n,t )−Aˆ n,t ;
+15 LS n (θ)= (cid:80)t 0 S(π θ (a n,t |s n,t )),whereS(·)isentropy;
+16 Aggregatelosses: L n (θ,φ)=c p LC n LIP(θ)−c v LV n F(φ)+c e LS n (θ);
+17 end
+18 fork =1,2,...,K do
+19 Updateθ,φwithcumulativelossbyAdamoptimizer:
+(cid:16) (cid:17)
+θ,φ=argmax
+(cid:80)N
+L (θ,φ)
+n=1 n
+20 end
+21 θ old ←θ
+22 end
+B DetailsoftheBaselines
+Inthissection,weshowhowthebaselinePDRscomputethepriorityindexfortheoperations. We
+beginwithintroducingthenotationsusedintheserules,summarizedasfollows:
+• Z : thepriorityindexofoperationO ;
+ij ij
+• n : thenumberofoperationsforjobJ ;
+i i
+• Re : thereleasetimeofjobJ (hereweassumeRe =0forallJ ,i.e. alljobsareavailable
+i i i i
+inthebeginning,butingeneralthejobscouldhavedifferentreleasetime);
+• p : theprocessingtimeofoperationO .
+ij ij
+Basedontheabovenotations,thedecisionprinciplesforeachbaselinearegivenbelow:
+• ShortestProcessingTime(SPT):min Z =p ;
+ij ij
+• MostWorkRemaining(MWKR):max Z =
+(cid:80)nip
+;
+ij j ij
+13
+
+===== PAGE 14 =====
+• MinimumratioofFlowDueDatetoMostWorkRemaining(FDD/MWKR):min Z =
+ij
+(cid:16) (cid:17)
+Re +
+(cid:80)jp
+/
+(cid:80)nip
+;
+i 1 ij j ij
+• MostOperationsRemaining(MOPNR):max Z =n −j+1.
+ij i
+C ResultonTaillard’sBenchmark
+HerewepresentthecompleteresultsonTaillard’sbenchmark. InTableS.5,wereporttheresultsof
+trainingandtestingon5groupsofinstanceswithsizesupto30×20. Aswecanobservefromthis
+table,thePDRstrainedbyourmethodoutperformthebaselineson92%oftheseinstances(46outof
+50). InTableS.6,wereportthegeneralizationperformanceofourpolicestrainedon20×20and
+30×20instances. Withouttraining,thetwotrainedPDRsachievethebestperformanceonallthe30
+instances,withthe30×20policyperformingslightlybetter.
+Instance SPT MWKR FDD/WKR MOPNR Ours UB
+51×51
+Ta01 1872(52.1%) 1786(45.1%) 1841(49.6%) 1864(51.4%) 1443(17.2%) 1231∗
+Ta02 1709(37.4%) 1944(56.3%) 1895(52.3%) 1680(35.0%) 1544(24.1%) 1244∗
+Ta03 2009(64.9%) 1947(59.9%) 1914(57.1%) 1558(27.9%) 1440(18.2%) 1218∗
+Ta04 1825(55.3%) 1694(44.2%) 1653(40.7%) 1755(49.4%) 1637(39.3%) 1175∗
+Ta05 2044(67.0%) 1892(54.6%) 1787(46.0%) 1605(31.1%) 1619(32.3%) 1224∗
+Ta06 1771(43.1%) 1976(59.6%) 1748(41.2%) 1815(46.6%) 1601(29.3%) 1238∗
+Ta07 2016(64.3%) 1961(59.8%) 1660(35.3%) 1884(53.5%) 1568(27.8%) 1227∗
+Ta08 1654(35.9%) 1803(48.2%) 1803(48.2%) 1839(51.1%) 1468(20.6%) 1217∗
+Ta09 1962(54.0%) 2215(73.9%) 1848(45.1%) 2002(57.1%) 1627(27.7%) 1274∗
+Ta10 2164(74.4%) 2057(65.8%) 1937(56.1%) 1821(46.7%) 1527(23.0%) 1241∗
+51×02
+Ta11 2212(63.0%) 2117(56.0%) 2101(54.8%) 2030(49.6%) 1794(32.2%) 1357∗
+Ta12 2414(76.6%) 2213(61.9%) 2034(48.8%) 2117(54.9%) 1805(32.0%) 1367∗
+Ta13 2346(74.7%) 2026(50.9%) 2141(59.4%) 1979(47.4%) 1932(43.9%) 1343∗
+Ta14 2109(56.8%) 2164(60.9%) 1841(36.9%) 2036(51.4%) 1664(23.7%) 1345∗
+Ta15 2163(61.5%) 2180(62.8%) 2187(63.3%) 1939(44.8%) 1730(29.2%) 1339∗
+Ta16 2232(64.1%) 2528(85.9%) 1926(41.6%) 1980(45.6%) 1710(25.7%) 1360∗
+Ta17 2185(49.5%) 2015(37.8%) 2093(43.2%) 2211(51.2%) 1897(29.8%) 1462∗
+Ta18 2267(62.4%) 2275(63.0%) 2064(47.9%) 1981(41.9%) 1794(28.5%) 1396
+Ta19 2238(68.0%) 2201(65.2%) 1958(47.0%) 1899(42.6%) 1682(26.3%) 1332∗
+Ta20 2370(75.8%) 2188(62.3%) 2195(62.8%) 1986(47.3%) 1739(29.0%) 1348∗
+02×02
+Ta21 2836(72.7%) 2622(59.7%) 2455(49.5%) 2320(41.3%) 2252(37.1%) 1642∗
+Ta22 2672(67.0%) 2554(59.6%) 2177(36.1%) 2415(50.9%) 2102(31.4%) 1600
+Ta23 2397(53.9%) 2408(54.7%) 2514(61.5%) 2194(40.9%) 2085(33.9%) 1557
+Ta24 2787(69.5%) 2553(55.3%) 2391(45.4%) 2250(36.9%) 2200(33.8%) 1644∗
+Ta25 2513(57.6%) 2582(61.9%) 2267(42.1%) 2146(34.5%) 2201(38.0%) 1595
+Ta26 2649(61.2%) 2506(52.5%) 2644(60.9%) 2480(50.9%) 2176(32.4%) 1643
+Ta27 2707(61.1%) 2768(64.8%) 2514(49.6%) 2298(36.8%) 2132(26.9%) 1680
+Ta28 2654(65.6%) 2370(47.8%) 2330(45.4%) 2259(40.9%) 2146(33.9%) 1603∗
+Ta29 2681(65.0%) 2399(47.6%) 2232(37.4%) 2367(45.7%) 1952(20.1%) 1625
+Ta30 2662(68.1%) 2424(53.0%) 2348(48.2%) 2370(49.6%) 2035(28.5%) 1584
+51×03
+Ta31 2870(62.7%) 2590(46.8%) 2459(39.4%) 2576(46.0%) 2565(45.4%) 1764∗
+Ta32 3097(73.6%) 2725(52.7%) 2672(49.8%) 2830(58.6%) 2388(33.9%) 1784
+Ta33 2782(55.3%) 2919(63.0%) 2766(54.4%) 2746(53.3%) 2324(29.8%) 1791
+Ta34 2956(61.7%) 2826(54.6%) 2669(46.0%) 2464(34.8%) 2332(27.6%) 1828∗
+Ta35 2940(46.5%) 2791(39.1%) 2525(25.8%) 2649(32.0%) 2505(24.8%) 2007∗
+Ta36 2933(61.2%) 2811(54.5%) 2690(47.9%) 2666(46.6%) 2497(37.3%) 1819∗
+Ta37 3065(73.1%) 2719(53.5%) 2492(40.7%) 2584(45.9%) 2325(31.3%) 1771∗
+Ta38 2700(61.4%) 2706(61.7%) 2425(44.9%) 2657(58.8%) 2302(37.6%) 1673∗
+Ta39 2698(50.3%) 2592(44.4%) 2596(44.6%) 2409(34.2%) 2410(34.3%) 1795∗
+Ta40 2843(70.3%) 2601(55.8%) 2614(56.6%) 2432(45.7%) 2140(28.2%) 1669
+02×03
+Ta41 3067(53.0%) 3145(56.9%) 2991(49.2%) 2996(49.4%) 2667(33.0%) 2005
+Ta42 3640(87.9%) 3394(75.2%) 3027(56.3%) 2995(54.6%) 2664(37.5%) 1937
+Ta43 2843(54.0%) 3162(71.3%) 2926(58.5%) 2666(44.4%) 2431(31.7%) 1846
+Ta44 3281(65.8%) 3388(71.2%) 3462(74.9%) 2845(43.8%) 2714(37.1%) 1979
+Ta45 3238(61.9%) 3390(69.5%) 3245(62.3%) 3134(56.7%) 2637(31.9%) 2000
+Ta46 3352(67.1%) 3268(62.9%) 3008(50.0%) 2802(39.7%) 2776(38.4%) 2006
+Ta47 3197(69.2%) 2986(58.1%) 2940(55.6%) 2788(47.6%) 2476(31.1%) 1889
+Ta48 3445(77.9%) 3050(57.5%) 2991(54.4%) 2822(45.7%) 2490(28.5%) 1937
+Ta49 3201(63.2%) 3172(61.8%) 2865(46.1%) 2933(49.6%) 2556(30.3%) 1961
+Ta50 3083(60.3%) 2978(54.9%) 2995(55.7%) 2900(50.8%) 2628(36.7%) 1923
+TableS.5. ResultsonTaillard’sBenchmark(PartI).The"UB"columnisthebestsolutionfrom
+literature,and"*"meansthesolutionisoptimal.
+14
+
+===== PAGE 15 =====
+Ours Ours
+Instance SPT MWKR FDD/WKR MOPNR UB
+(20×20) (30×20)
+51×05
+Ta01 4280(55.1%) 3899(41.3%) 3851(39.5%) 3616(31.0%) 3793(37.4%) 3599(30.4%) 2760∗
+Ta02 4419(60.3%) 3763(36.5%) 3734(35.5%) 3698(34.2%) 3487(26.5%) 3341(21.2%) 2756∗
+Ta03 3949(45.3%) 3894(43.3%) 3394(24.9%) 3402(25.2%) 3106(14.3%) 3186(17.3%) 2717∗
+Ta04 3977(40.1%) 3739(31.7%) 3603(26.9%) 3599(26.8%) 3322(17.0%) 3266(15.0%) 2839∗
+Ta05 4307(60.8%) 3782(41.2%) 3664(36.8%) 3650(36.2%) 3336(24.5%) 3232(20.6%) 2679∗
+Ta06 4156(49.4%) 3951(42.1%) 4016(44.4%) 3638(30.8%) 3501(25.9%) 3378(21.5%) 2781∗
+Ta07 4321(46.8%) 3883(31.9%) 3720(26.4%) 3705(25.9%) 3581(21.7%) 3471(17.9%) 2943∗
+Ta08 4090(41.8%) 4476(55.1%) 3926(36.1%) 3661(26.9%) 3454(19.7%) 3732(29.4%) 2885∗
+Ta09 4101(54.5%) 3751(41.3%) 3672(38.3%) 3530(33.0%) 3441(29.6%) 3381(27.3%) 2655∗
+Ta10 4347(59.6%) 3940(44.7%) 3783(38.9%) 3581(31.5%) 3281(20.5%) 3352(23.1%) 2723∗
+02×05
+Ta11 4687(63.4%) 4313(50.4%) 4142(44.4%) 3941(37.4%) 3830(33.5%) 3654(27.4%) 2868∗
+Ta12 4670(62.8%) 4542(58.3%) 3897(35.8%) 4025(40.3%) 3617(26.1%) 3722(29.7%) 2869∗
+Ta13 4415(60.3%) 4069(47.7%) 3852(39.8%) 3692(34.0%) 3397(23.3%) 3536(28.3%) 2755∗
+Ta14 4334(60.4%) 4176(54.6%) 4001(48.1%) 3748(38.7%) 3275(21.2%) 3631(34.4%) 2702∗
+Ta15 4221(54.9%) 4600(68.8%) 4062(49.1%) 3866(41.9%) 3510(28.8%) 3359(23.3%) 2725∗
+Ta16 4457(56.7%) 4209(47.9%) 3940(38.5%) 3846(35.2%) 3388(19.1%) 3555(25.0%) 2845∗
+Ta17 4420(56.5%) 4172(47.7%) 3974(40.7%) 3795(34.3%) 3848(36.2%) 3567(26.3%) 2825∗
+Ta18 4807(72.7%) 4428(59.1%) 3857(38.5%) 4077(46.4%) 3514(26.2%) 3680(32.2%) 2784∗
+Ta19 4379(42.6%) 4758(54.9%) 4349(41.6%) 4135(34.6%) 3763(22.5%) 3592(17.0%) 3071∗
+Ta20 4932(64.7%) 4484(49.7%) 4147(38.5%) 4075(36.1%) 3976(32.8%) 3643(21.6%) 2995∗
+02×001
+Ta21 7841(43.5%) 6943(27.1%) 6818(24.8%) 6601(20.8%) 6549(19.9%) 6452(18.1%) 5464∗
+Ta22 7655(47.8%) 7021(35.5%) 6358(22.7%) 6191(19.5%) 5884(13.6%) 5695(9.9%) 5181∗
+Ta23 7510(34.9%) 7381(32.6%) 6967(25.1%) 6758(21.4%) 6411(15.1%) 6462(16.1%) 5568∗
+Ta24 7451(39.6%) 6995(31.0%) 6381(19.5%) 6090(14.1%) 5917(10.8%) 5885(10.2%) 5339∗
+Ta25 7360(36.5%) 7366(36.6%) 6757(25.3%) 6611(22.6%) 6669(23.7%) 6355(17.9%) 5392∗
+Ta26 7909(48.1%) 7026(31.5%) 6641(24.3%) 6554(22.7%) 6337(18.6%) 6135(14.8%) 5342∗
+Ta27 7456(37.2%) 7502(38.0%) 6540(20.3%) 6589(21.2%) 6297(15.8%) 6056(11.4%) 5436∗
+Ta28 7400(37.2%) 6861(27.2%) 6750(25.1%) 6313(17.0%) 6177(14.5%) 6101(13.1%) 5394∗
+Ta29 7743(44.5%) 7232(35.0%) 6461(20.6%) 6665(24.4%) 6185(15.4%) 5943(10.9%) 5358∗
+Ta30 7321(41.3%) 6961(34.3%) 6534(26.1%) 6151(18.7%) 6124(18.2%) 5892(13.7%) 5183∗
+TableS.6. ResultsonTaillard’sBenchmark(PartII).The"UB"columnisthebestsolutionfrom
+literature,and"*"meansthesolutionisoptimal.
+D ResultonDMUBenchmark
+SimilarconclusioncanbedrawnfromresultsonDMUbenchmark. InTableS.7,wereportresults
+of training and testing on 4 groups of instances with sizes up to 30 × 20, where our method
+outperformsbaselinesover87.5%(35outof40)oftheseinstances. InTableS.8whichfocuseson
+thegeneralizationperformance,ourpoliciestrainedon20×20and30×20instancesoutperform
+thebaselineson77.5%(31outof40)instances.
+Instance SPT MWKR FDD/WKR MOPNR Ours UB
+51×02
+Dmu01 4516(76.2%) 3988(55.6%) 3535(37.9%) 3882(51.5%) 3323(29.7%) 2563
+Dmu02 4593(69.7%) 4555(68.3%) 3847(42.2%) 3884(43.5%) 3630(34.1%) 2706
+Dmu03 4438(62.5%) 4117(50.8%) 4063(48.8%) 3979(45.7%) 3660(34.0%) 2731∗
+Dmu04 4533(69.8%) 3995(49.7%) 4160(55.9%) 4079(52.8%) 3816(43.0%) 2669
+Dmu05 4420(60.8%) 4977(81.0%) 4238(54.2%) 4116(49.7%) 3897(41.8%) 2749∗
+Dmu41 5283(62.7%) 5377(65.5%) 5187(59.7%) 5070(56.1%) 4316(32.9%) 3248
+Dmu42 5354(57.9%) 6076(79.2%) 5583(64.7%) 4976(46.8%) 4858(43.3%) 3390
+Dmu43 5328(54.8%) 4938(43.5%) 5086(47.8%) 5012(45.7%) 4887(42.0%) 3441
+Dmu44 5745(64.7%) 5630(61.4%) 5550(59.1%) 5213(49.5%) 5151(47.7%) 3488
+Dmu45 5305(62.1%) 5446(66.4%) 5414(65.5%) 4921(50.4%) 4615(41.0%) 3272
+02×02
+Dmu06 6230(92.0%) 5556(71.3%) 5258(62.1%) 4747(46.3%) 4358(34.3%) 3244
+Dmu07 5619(84.5%) 4636(52.2%) 4789(57.2%) 4367(43.4%) 3671(20.5%) 3046
+Dmu08 5239(64.3%) 5078(59.3%) 4817(51.1%) 4480(40.5%) 4048(27.0%) 3188
+Dmu09 4874(57.6%) 4519(46.2%) 4675(51.2%) 4519(46.2%) 4482(45.0%) 3092
+Dmu10 4808(61.1%) 4963(66.3%) 4149(39.0%) 4133(38.5%) 4021(34.8%) 2984
+Dmu46 6403(58.7%) 6168(52.9%) 5778(43.2%) 6136(52.1%) 5876(45.6%) 4035
+Dmu47 6015(52.7%) 6130(55.6%) 6058(53.8%) 5908(50.0%) 5771(46.5%) 3939
+Dmu48 5345(42.0%) 5701(51.5%) 5887(56.4%) 5384(43.1%) 5034(33.8%) 3763
+Dmu49 6072(63.7%) 6089(64.1%) 5807(56.5%) 5469(47.4%) 5470(47.4%) 3710
+Dmu50 6300(68.9%) 6050(62.2%) 5764(54.6%) 5380(44.3%) 5314(42.5%) 3729
+15
+
+===== PAGE 16 =====
+51×03
+Dmu11 5864(71.0%) 4961(44.6%) 4798(39.9%) 4891(42.6%) 4435(29.3%) 3430
+Dmu12 5966(70.7%) 5994(71.5%) 5595(60.1%) 4947(41.5%) 4864(39.2%) 3495
+Dmu13 5744(56.0%) 6190(68.2%) 5324(44.6%) 4979(35.3%) 4918(33.6%) 3681∗
+Dmu14 5469(61.1%) 5567(64.0%) 4830(42.3%) 4839(42.6%) 4130(21.7%) 3394∗
+Dmu15 5518(65.1%) 5299(58.5%) 4928(47.4%) 4653(39.2%) 4392(31.4%) 3343∗
+Dmu51 6538(56.9%) 6841(64.2%) 7002(68.0%) 6691(60.6%) 6241(49.8%) 4167
+Dmu52 7341(70.3%) 6942(61.0%) 6650(54.3%) 6591(52.9%) 6714(55.7%) 4311
+Dmu53 7232(64.6%) 7430(69.1%) 7170(63.2%) 6851(55.9%) 6724(53.0%) 4394
+Dmu54 7178(64.6%) 6461(48.1%) 6767(55.1%) 6540(49.9%) 6522(49.5%) 4362
+Dmu55 6212(45.4%) 6844(60.2%) 7101(66.3%) 6446(50.9%) 6639(55.4%) 4271
+02×03
+Dmu16 6241(66.4%) 5837(55.6%) 5948(58.6%) 5743(53.1%) 4953(32.0%) 3751
+Dmu17 6487(70.1%) 6610(73.3%) 6035(58.2%) 5540(45.3%) 5379(41.0%) 3814
+Dmu18 6978(81.5%) 6363(65.5%) 5863(52.5%) 5714(48.6%) 5100(32.7%) 3844∗
+Dmu19 5767(53.1%) 6385(69.5%) 5424(43.9%) 5223(38.6%) 4889(29.8%) 3768
+Dmu20 6910(86.3%) 6472(74.4%) 6444(73.7%) 5530(49.1%) 4859(31.0%) 3710
+Dmu56 7698(55.8%) 7930(60.5%) 8248(66.9%) 7620(54.2%) 7328(48.3%) 4941
+Dmu57 7746(66.4%) 7063(51.7%) 7694(65.3%) 7345(57.8%) 6704(44.0%) 4655
+Dmu58 7269(54.4%) 7708(63.7%) 7601(61.4%) 7216(53.3%) 6721(42.8%) 4708
+Dmu59 7114(53.8%) 7335(58.6%) 7490(62.0%) 7589(64.1%) 7109(53.7%) 4624
+Dmu60 8150(71.4%) 7547(58.7%) 7526(58.3%) 7399(55.6%) 6632(39.5%) 4755
+Table S.7. Results on DMU Benchmark (Part I). The "UB" column is the best solution from
+literature,and"*"meansthesolutionisoptimal.
+Ours Ours
+Instance SPT MWKR FDD/WKR MOPNR UB
+(20×20) (30×20)
+51×04
+Dmu21 7400(68.9%) 6314(44.2%) 6416(46.5%) 6048(38.1%) 5559(26.9%) 5317(21.4%) 4380∗
+Dmu22 7353(55.6%) 6980(47.7%) 6645(40.6%) 6351(34.4%) 5929(25.5%) 5534(17.1%) 4725∗
+Dmu23 7262(55.6%) 6472(38.6%) 6781(45.3%) 6004(28.6%) 5681(21.7%) 5620(20.4%) 4668∗
+Dmu24 6799(46.3%) 7079(52.3%) 6582(41.6%) 6155(32.4%) 5479(17.9%) 5753(23.8%) 4648∗
+Dmu25 6428(54.4%) 6042(45.1%) 5756(38.2%) 5365(28.8%) 4825(15.9%) 4775(14.7%) 4164∗
+Dmu61 7817(51.1%) 8734(68.9%) 8757(69.3%) 8076(56.1%) 8053(55.7%) 8203(58.6%) 5172
+Dmu62 7759(47.4%) 8262(56.9%) 8082(53.5%) 8253(56.8%) 8415(59.8%) 8091(53.7%) 5265
+Dmu63 8296(55.8%) 8364(57.0%) 8384(57.4%) 8417(58.0%) 8330(56.4%) 8031(50.8%) 5326
+Dmu64 8444(60.8%) 8406(60.1%) 8490(61.7%) 8161(55.4%) 7916(50.8%) 7738(47.4%) 5250
+Dmu65 8454(62.9%) 8189(57.8%) 8307(60.1%) 8225(58.5%) 8093(55.9%) 7577(46.0%) 5190
+02×04
+Dmu26 7766(67.1%) 7107(52.9%) 7240(55.8%) 6236(34.2%) 5908(27.1%) 5946(28.0%) 4647∗
+Dmu27 7501(54.7%) 7313(50.8%) 6965(43.7%) 6936(43.1%) 6542(34.9%) 6418(32.4%) 4848∗
+Dmu28 8621(83.7%) 8194(74.6%) 6516(38.9%) 6714(43.1%) 6272(33.7%) 5986(27.6%) 4692∗
+Dmu29 8052(71.6%) 7448(58.8%) 6971(48.6%) 6990(49.0%) 6169(31.5%) 6051(29.0%) 4691∗
+Dmu30 7372(55.8%) 7890(66.7%) 6910(46.0%) 6869(45.2%) 6022(27.3%) 5988(26.5%) 4732∗
+Dmu66 8971(56.9%) 8966(56.8%) 9606(68.0%) 8726(52.6%) 8547(49.5%) 8475(48.2%) 5717
+Dmu67 9096(56.5%) 9306(60.1%) 9103(56.6%) 9372(61.2%) 8791(51.2%) 8832(51.9%) 5813
+Dmu68 9265(60.5%) 9445(63.6%) 9431(63.4%) 8722(51.1%) 9117(57.9%) 8693(50.6%) 5773
+Dmu69 9215(61.4%) 9450(65.5%) 9951(74.3%) 8697(52.3%) 9130(59.9%) 8634(51.2%) 5709
+Dmu70 9522(61.7%) 9490(61.1%) 9416(59.9%) 9445(60.4%) 8601(46.1%) 8735(48.3%) 5889
+51×05
+Dmu31 8869(57.3%) 8147(44.5%) 7899(40.1%) 7192(27.5%) 7191(27.5%) 7156(26.9%) 5640∗
+Dmu32 7814(31.8%) 8004(35.0%) 7316(23.4%) 7267(22.6%) 6938(17.1%) 6506(9.8%) 5927∗
+Dmu33 8114(41.7%) 7710(34.6%) 7262(26.8%) 7069(23.4%) 6480(13.1%) 6192(8.1%) 5728∗
+Dmu34 7625(41.6%) 7709(43.2%) 7725(43.5%) 6919(28.5%) 6661(23.7%) 6257(16.2%) 5385∗
+Dmu35 8626(53.1%) 7617(35.2%) 7099(26.0%) 7033(24.8%) 6417(13.9%) 6302(11.8%) 5635∗
+Dmu71 9594(53.9%) 9978(60.1%) 10889(74.7%) 9514(52.6%) 9950(59.6%) 9797(57.2%) 6233
+Dmu72 9882(52.4%) 10135(56.3%) 11602(79.0%) 10063(55.2%) 10401(60.4%) 9926(53.1%) 6483
+Dmu73 9953(61.5%) 9721(57.7%) 10212(65.7%) 9615(56.0%) 10080(63.6%) 9933(61.2%) 6163
+Dmu74 9866(58.6%) 10086(62.2%) 10659(71.4%) 9536(53.3%) 10445(67.9%) 9833(58.1%) 6220
+Dmu75 9411(51.9%) 9953(60.6%) 10839(74.9%) 10157(63.9%) 9937(60.4%) 9892(59.6%) 6197
+02×05
+Dmu36 9911(76.3%) 8090(43.9%) 8084(43.8%) 7703(37.0%) 7213(28.3%) 7470(32.9%) 5621∗
+Dmu37 8917(52.4%) 9685(65.5%) 9433(61.2%) 7844(34.1%) 7765(32.7%) 7296(24.7%) 5851∗
+Dmu38 9384(64.3%) 8414(47.3%) 8428(47.5%) 8398(47.0%) 7429(30.0%) 7410(29.7%) 5713∗
+Dmu39 9221(60.4%) 9266(61.2%) 8177(42.3%) 7969(38.7%) 7168(24.7%) 6827(18.8%) 5747∗
+Dmu40 9406(68.7%) 8261(48.1%) 7773(39.4%) 8173(46.5%) 7757(39.1%) 7325(31.3%) 5577∗
+Dmu76 11677(71.4%) 10571(55.2%) 11576(69.9%) 11019(61.7%) 10322(51.5%) 9698(42.3%) 6813
+Dmu77 10401(52.5%) 11148(63.4%) 11910(74.6%) 10577(55.0%) 10729(57.3%) 10693(56.7%) 6822
+Dmu78 10585(56.4%) 10540(55.7%) 11464(69.3%) 10989(62.3%) 10742(58.7%) 9986(47.5%) 6770
+Dmu79 11115(59.5%) 11201(60.7%) 11035(58.3%) 10729(53.9%) 10993(57.7%) 10936(56.9%) 6970
+Dmu80 10711(60.2%) 10894(62.9%) 11116(66.3%) 10679(59.7%) 10041(50.2%) 9875(47.7%) 6686
+Table S.8. Results on DMU Benchmark (Part II). The "UB" column is the best solution from
+literature,and"*"meansthesolutionisoptimal.
+16
+
+===== PAGE 17 =====
+(a)6×6Range{1,99} (b)10×10Range{1,99} (c)15×15Range{1,99}
+(d)20×20Range{1,99} (e)30×20Range{1,99} (f)20×15Range{1,199}
+(g)20×20Range{1,199} (h)30×15Range{1,199} (i)30×20Range{1,199}
+Figure4:Trainingcurvesforallproblems.Thescaleofprocessingtimeofeachproblemisgivenin
+braces,e.g. {1,99}indicatingthescaleofprocessingtimeisaintegeruniformlydistributedinrange
+from1to99. Sizes20×20and30×20have2differentscales{1,99}and{1,199}respectively.
+E TrainingCurve
+WeshowtrainingcurvesforallproblemsinFigure.1. Theproblemsizesare{6×6,10×10,15×
+15,20×15,20×20,30×15,30×20} respectively. In each curve, after learning on every 200
+totallynewinstances,theaveragedperformance(makespan)overthese200instancesisplotted. The
+trainingtimeforeachproblemis: 0.95h(for4a),2.6h(for4b),6.2h(for4c),11.6h(for4d),20.3h
+(for4e),8.7h(4f),11.6h(4g),13.5h(4h),and20.3h(4i)respectively.
+17

@@ -1,0 +1,840 @@
+===== PAGE 1 =====
+1
+Lyapunov-based uncertainty-aware safe
+reinforcement learning
+Ashkan B. Jeddi, Nariman L. Dehghani, and Abdollah Shafieezadeh
+into consideration the safety-related consequences that threat
+Abstract—Reinforcement learning (RL) has shown a promising both agent and the environment [5], [6]. Therefore, it is
+performance in learning optimal policies for a variety of sequential imperative to enforce the agent to avoid potentially harmful
+decision-making tasks. However, in many real-world RL actions. An example that highlights safety concerns is the
+problems, besides optimizing the main objectives, the agent is
+management of the power grid, where this critical infrastructure
+expected to satisfy a certain level of safety (e.g., avoiding collisions
+should not sustain any damage. In these safety-critical tasks, it
+in autonomous driving). While RL problems are commonly
+is essential to find safe policies that not only optimize the
+formalized as Markov decision processes (MDPs), safety
+constraints are incorporated via constrained Markov decision expected sum of rewards or costs but also ensure the safe
+processes (CMDPs). Although recent advances in safe RL have behavior of the agent during both training and deployment.
+enabled learning safe policies in CMDPs, these safety In order to guarantee the safety of the learned policy,
+requirements should be satisfied during both training and in the
+constraints are imposed on the environment. This results in an
+deployment process. Furthermore, it is shown that in memory-
+extension of the Markov decision process (MDP) formulation
+based and partially observable environments, these methods fail
+which is used to describe the setup of RL problems to
+to maintain safety over unseen out-of-distribution observations.
+To address these limitations, we propose a Lyapunov-based constrained Markov decision process (CMDP) formulation [7].
+uncertainty-aware safe RL model. The introduced model adopts a These constraints are often defined in terms of constraint-based
+Lyapunov function that converts trajectory-based constraints to a cost functions separate from the reward-based objective
+set of local linear constraints. Furthermore, to ensure the safety of
+function. In CMDPs with finite state and action spaces and
+the agent in highly uncertain environments, an uncertainty
+when the transition model is unknown, the Lagrangian methods
+quantification method is developed that enables identifying risk-
+which are a classic approach for solving constrained
+averse actions through estimating the probability of constraint
+violations. Moreover, a Transformers model is integrated to optimization problems, are commonly applied (e.g., [8]–[10]).
+provide the agent with memory to process long time horizons of The underlying idea of the Lagrangian methods is to cast the
+information via the self-attention mechanism. The proposed model CMDP problem into the unconstrained dual problem by
+is evaluated in grid-world navigation tasks where safety is defined
+penalizing the original objective function and solving the
+as avoiding static and dynamic obstacles in fully and partially
+resulting function using primal-dual methods. Although
+observable environments. The results of these experiments show a
+convergence of the Lagrangian methods is guaranteed [7], no
+significant improvement in the performance of the agent both in
+achieving optimality and satisfying safety constraints. guaranty is provided for the convergence rate of these solutions.
+In addition, by implementing these methods, safety constraints
+Index Terms—Safe Reinforcement Learning, Lyapunov are not usually satisfied during training [11]. Numerical
+Functions, Transformers, Markov Decision Processes instability of the primal-dual methods is another major
+drawback of the Lagrangian method which leads to constraint-
+violating behavior [12], [13]. Recently, Chow et al. [14], [15]
+I. INTRODUCTION
+used Lyapunov functions to explicitly model constraints in the
+Reinforcement learning (RL) has proven to offer great potential CMDP framework and to develop a scalable safe RL approach.
+for a wide range of control tasks, such as video games (e.g., Lyapunov functions have been ubiquitously used in the field
+[1]), robot navigation (e.g., [2]), recommender systems (e.g., of control (e.g., [16]) and optimization (e.g., [17]). A Lyapunov
+[3]), and resource management (e.g., [4]) among others. The function assists in analyzing the stability (or asymptotic
+underlying objective in these problems is to optimize the stability) of equilibrium points in a dynamical system. In the
+expected sum of rewards or costs through interaction of the field of RL, Perkins and Barto [18] first proposed a Lyapunov-
+agent with the environment. During this interaction, the agent based RL method that applied state constraints on the action
+has the freedom of exploration in order to find the optimal choices of the agent. Berkenkamp et al. [19] used Lyapunov
+policy. However, in many real-world applications of RL, the functions to introduce the region of attraction (ROA) in model-
+granted freedom may lead to harmful actions without taking based RL. ROA is a safe region in the state space where the
+This work was supported by the National Science Foundation under Grant N. L. Dehghani is with the Department of Civil, Environmental, and
+CMMI-2000156. Geodetic Engineering, Ohio State University, OH 43210 USA (e-mail:
+A. B. Jeddi is with the Department of Civil, Environmental, and Geodetic laaldehghani.1@osu.edu).
+Engineering, Ohio State University, OH 43210 USA (e-mail: A. Shafieezadeh is with the Department of Civil, Environmental, and
+bagherijeddi.1@osu.edu). Geodetic Engineering, Ohio State University, OH 43210 USA (e-mail:
+shafieezadeh.1@osu.edu).
+
+===== PAGE 2 =====
+2
+equilibrium point is asymptotically stable. The underlying step dependency issues that LSTM models suffer from,
+in applying Lyapunov stability analysis to any control or Transformers architecture was introduced which process
+optimization problem as well as RL problems is to find a sequences entirely rather than sequentially. Transformers which
+Lyapunov function that satisfies the stability properties. This were originally applied in the field of natural language
+process is commonly implemented via deciding on a Lyapunov processing and machine translation, removed the recursion
+function candidate form and finding the parameters that hold process and added the ‘self-attention mechanism’ [29]. The
+the stability hypothesis [20]. However, one of the major introduced ‘attention’ value explicitly accounts for the
+shortcomings of this approach is that the design of Lyapunov importance of steps in a sequence and adds memory abilities. In
+functions is non-trivial. This shortcoming also applies to the the field of regular RL problems, while LSTM models have
+case of RL problems and relevant studies have taken various been adopted commonly (e.g., [1], [31], [32]), Transformer
+approaches to arrive at a proper Lyapunov function [21]. In mechanism has been employed by only a few studies to provide
+order to overcome this challenge in safe RL problems, Chow et memory for the agent. The application of Transformers model
+al. [14], [15] proposed an LP-based algorithm to design in those studies has shown superior performance compared to
+Lyapunov functions for both discrete and continuous action LSTM. In particular, Parisotto et al. [33] introduced the Gated
+spaces. Furthermore, using the Lyapunov functions designed by Transformer-XL (GTrXL) by modifying the vanilla
+the proposed algorithm, Chow et al. [14] provided dynamic transformer and TransformerXL (TXL) [34] architecture. They
+programming (DP) algorithms – namely, safe policy iteration further illustrated the superior performance of GTrXL in
+(SPI) and safe value iteration (SVI) – for finite CMDP models. challenging memory-based tasks or partially observable
+In addition, for the case of large state-space CMDP problems, environments compared to LSTM baselines. Recently, Parker
+Chow et al. [14] proposed safe deep Q-network (SDQN) which et al. [35] adopted the adaptive attention span [36] idea to
+is an off-policy model-free fitted Q-iteration method. Although address the restricted memory block size in GTrXL by a
+the proposed algorithm was shown to provide safe and optimal variable length attention span. Although transformer based RL
+policies, it requires a feasible policy that already satisfies safety has shown promising performance in regular RL tasks, the use
+constraints to ensure the safety during training. In many of transformer models and attention mechanism in satisfying
+complex real-world safe RL tasks, this feasible policy is not long-term objectives while guaranteeing safety measures in safe
+known a priori and therefore the application of SDQN RL domain has remained uncharted.
+algorithm is limited in these cases. In this study, to address the problem of safety not only at
+In RL problems, optimal policies can be learned either by convergence, but also throughout exploration and learning in
+using the collected data from prior real-world interactions [22] both memory-based and reactive environments, we develop a
+or by actively interacting with a simulated environment [4], new off-policy uncertainty-aware Transformers-based safe RL
+[23]. In either case, RL algorithms have shown to respond method. We use the formal formulation of safe RL problems in
+poorly to real-world deployments and unseen data due to their CMDP environments to define the problem of safe RL. In order
+failure to generalize over the training data [24], [25]. In to convert trajectory-based safety constraints to state-based
+addition, neural networks, which are generally used as function constraints, we apply Lyapunov functions which provide
+approximation tools either for state value function (V) or state- theoretical safety guarantees. To overcome the need for a priori
+action value function (Q), act overconfident on out-of- knowledge of a safe feasible policy and to ensure safety in
+distribution test data [6], [26]. This leads to the violation of memory intensive tasks during both training and testing, we
+safety constraints by the trained agents (i.e., resulting in unsafe further integrate the safe RL model with a Transformers-based
+policies). A group of studies in safe RL have focused on encoder model with adaptive attention span and relative
+addressing these limitations via using statistical uncertainty positional encoding. The introduced Transformers-based
+information to take safe action decisions. In a prior study, Kahn algorithm uses a sequence-to-sequence architecture that
+et al. [27] used an uncertainty-dependent cost function to encodes information retrieved from the environment in terms of
+maintain safety in terms of avoiding collisions in unfamiliar attention vectors and in turn adds memory abilities to the agent,
+environments. Lutjens et al. [28] further extended uncertainty- while focusing on actions that are important in achieving
+aware RL models by using Monte Carlo-dropout (MC-dropout) reward-based objectives and/or satisfying the safety
+and bootstrapping in an ensemble of long-short-term-memory constraints. The encoded attention vectors are used in an
+(LSTM) models to provide stochastic estimates of model ensemble of feed forward networks with MC-dropout and
+uncertainty. Although LSTM models (generally recurrent bootstrapping to provide qualitative predictive uncertainty
+architectures) add the ability of implicit memory, in practice, estimates for the unseen data in terms of the probability of
+they show performance reductions in the case of long-term constraint violation. To ensure the safety of the actions, a risk-
+dependencies [29]. averse action selection scheme is introduced which selects the
+The issue of long-term dependencies is further highlighted in safest action using uncertainty estimates. We evaluate our
+RL tasks with memory-based and partially observable algorithm in a set of fully and partially observable grid-world
+environments. Autonomous driving is one of the prominent navigation tasks with static and dynamic obstacles in which the
+memory-based tasks where the agent should be capable of agent should avoid obstacles to satisfy the safety of the policy
+integrating information across frames to detect information while minimizing its expected cumulative cost.
+such as velocity of objects [30]. To overcome the long-term
+
+===== PAGE 3 =====
+3
+II. PRELIMINARIES satisfies the safety constraint (i.e., 𝐷 (𝑥 )≤𝑑 ). To provide
+𝜋 0 0
+solutions to this problem, methods such as safe RL using
+The objective of the developed safe RL approach is to
+Lyapunov functions are developed.
+provide policies that ensure the safety of the agent during both
+training and deployment in memory-based environments. To B. Safe Reinforcement Learning using Lyapunov Functions
+achieve this goal, we take advantage of the theoretical
+Lyapunov functions are widely used in control theory to
+guarantees of Lyapunov-based algorithms for safety.
+validate control strategies by showing the stability of the
+Furthermore, to provide the agent with memory capabilities and
+resulting behavior of the system. With the extension of this
+be able to focus on important actions while accounting for long-
+concept to the CMDP environment, the goal is to identify
+term dependencies in the interaction with the environment, we
+Lyapunov functions for the safe RL problem and then restrict
+employ a Transformers-based model. This model takes
+the action choices of the agent so that the safety constraints are
+advantage of the self-attention mechanism. To provide an
+met. Based upon this principle, the off-policy model-free fitted
+overview of the important components in our safe RL approach,
+Q-iteration SDQN method proposed by Chow et al. [14] entails
+in this section, after formalizing the problem of safe RL in
+designing a set of Lyapunov functions as follows:
+CMDP models, an overview of the Lyapunov-based safe RL
+ℒ (𝑥 ,𝑑 )={𝐿:𝑋 →ℝ :ℬ [𝐿](𝑥)≤𝐿(𝑥),∀𝑥
+method is presented. Then, an overview of Transformers is 𝜋𝐵 0 0 ≥0 𝜋𝐵,𝑑 (3)
+∈𝑋;𝐿(𝑥 )≤𝑑 }
+provided, and finally, the required adjustments for employing 0 0
+where 𝜋 is the feasible baseline policy. Given a function 𝐿∈
+Transformers in RL problems are discussed. 𝐵
+ℒ (𝑥 ,𝑑 ), the set of 𝐿-induced policies can be defined as:
+A. Constrained Markov Decision Process
+𝜋𝐵 0 0
+ℱ (𝑥)={𝜋(.|𝑥):ℬ [𝐿](𝑥)≤𝐿(𝑥)} (4)
+𝐿 𝜋,𝑑
+The problem of safe RL is formally formulated in a CMDP ℱ (𝑥) does not necessarily contain an optimal policy that
+𝐿
+framework [7]. A CMDP is a tuple of (𝑋,𝐴,𝑃,𝑐,𝑑,𝑥 ,𝑑 )
+0 0 satisfies Eq. (3). To address this limitation, Chow et al. [14]
+where 𝑋 is the state-space, 𝐴 is the action-space, and 𝑃(.|𝑥,𝑎) designed a Lyapunov function that guarantees the feasibility of
+is the transition probability distribution. In this formulation, the 𝐿-induced policies. This function can be designed as:
+𝑐(𝑥,𝑎) is the immediate cost function and 𝑑(𝑥) is the
+∞
+immediate constraint cost. 𝑑 0 ∈ℝ ≥0 is an upper-bound on the 𝐿 𝜖 (𝑥)=𝔼[∑ 𝛾𝑡(𝑑(𝑥 𝑡 )+𝜖(𝑥 𝑡 ))|𝜋 𝐵 ,𝑥] (5)
+expected cumulative constraint cost and 𝑥 is defined as the 𝑡=0
+0
+initial state. We further define the cost function as 𝐶 𝜋 (𝑥 0 )= where 𝛾 is the discount factor and 𝜖 is an auxiliary constraint
+𝔼[∑𝑇∗−1𝑐(𝑥 ,𝑎 )|𝑥 ,𝜋] and the safety constraint function as cost with the upper-bound of:
+𝑡=0 𝑡 𝑡 0
+𝐷 of 𝜋 t ( h 𝑥 e 0 C ) M = D 𝔼 P [∑ fr 𝑇 𝑡 a = ∗ m − 0 1 e 𝑑 w ( o 𝑥 r 𝑡 k , 𝑎 𝐷 𝑡 ) ( |𝑥 𝑥 0 , ) 𝜋 ≤ ]. 𝑑 Gi , v w en e t a h t e te s m af p e t t y to c s o o n l s v t e ra t i h n e t 𝜖∗(𝑥)= 2𝑇∗𝐷 max 𝐷 𝑇𝑉 (𝜋∗||𝜋 𝐵 )(𝑥) (6)
+𝜋 0 0 1−𝛾
+following optimization problem:
+where 𝐷 is an upper bound for the immediate constraint cost
+min [𝐶 (𝑥 )]:𝐷 (𝑥 )≤𝑑 (1) max
+𝜋 𝜋 0 𝜋 0 0 and 𝑇∗ is a random variable representing the time of achieving
+where the solution to this problem is denoted as the optimal
+the terminal state induced by policy 𝜋∗. 𝐷 (𝜋∗||𝜋 ) indicates
+policy, 𝜋∗. The Bellman optimality equation provides a 𝑇𝑉 𝐵
+the total variation distance between the optimal policy, 𝜋∗, and
+recursive approach to find this optimal policy or the optimal
+feasible baseline policy, 𝜋 , and is given by:
+value function. In this approach, by repeatedly applying a 𝐵
+Bellman operator for the value function (𝑣), a sequence of value 1
+𝐷 (𝜋∗||𝜋 )= ∑ |𝜋 −𝜋∗| (7)
+functions is generated. According to the Banach fixed point 𝑇𝑉 𝐵 2 𝐵
+𝑎
+theorem, as this Bellman operator is a contraction mapping,
+repeated application of the Bellman operator results in an
+Using the bound 𝜖∗, a candidate Lyapunov function 𝐿 𝜖∗ can
+be formed that satisfies Eq. (3). Without knowing 𝜋∗ a priori,
+optimal value function [37]. A generic version of the Bellman
+to implement a scalable method of the developed safe RL
+operator ℬ 𝜋,ℎ :ℝ|𝑋| →ℝ|𝑋| with respect to policy 𝜋 and approach, 𝜖∗ is approximated with an auxiliary constraint cost
+arbitrary cost function ℎ(𝑥,𝑎) can be defined as:
+𝜖̃. To ensure the inclusion of the optimal policy in ℱ , the
+𝐿
+ℬ [𝑣](𝑥)=∑ 𝜋(𝑎|𝑥)[ℎ(𝑥,𝑎) approximated auxiliary constraint cost should be optimized to
+𝜋,ℎ
+𝑎 (2) find the largest value that satisfies ℬ [𝐿 ](𝑥)≤𝐿 (𝑥) and
+𝜋𝐵,𝑑 𝜖̃ 𝜖̃
++∑ 𝑃(𝑥′|𝑥,𝑎)𝑣(𝑥′)] the safety condition 𝐿 (𝑥 )≤𝑑 . Therefore, this value needs
+𝜖̃ 0 0
+𝑥′
+to be calculated via solving the following LP problem:
+The Bellman operator is applied to the value function and in
+turn it produces a new value function. In a dynamic
+𝜖̃∈argmax{∑𝜖(𝑥):𝑑 −𝐷 (𝑥 )
+programming approach, this operator is applied repeatedly and 0 𝜋𝐵 0
+eventually the process converges to the optimal value function 𝑥∈𝑋
+≥𝟏(𝑥 )⊤(𝐼 (8)
+using which an optimal policy can be derived. As this approach 0
+is computationally expensive, iterative methods such as value −𝑃(𝑥′|𝑥,𝜋 )) −1 𝟏(𝑥)𝜖}
+𝐵
+or policy iteration as well as temporal difference methods (e.g.,
+Q-learning) are introduced. Furthermore, iterating over the where 𝟏(𝑥) is a one-hot vector with non-zero values at 𝑥.
+Bellman operator does not necessarily lead to a policy that Furthermore, the defined Lyapunov function in Eq. (5) is
+
+===== PAGE 4 =====
+4
+constructed using the concept of state-action value via a 𝑄𝐾⊤
+function approximation. Leveraging the function Attention(𝑄,𝐾,𝑉)=softmax( )𝑉 (13)
+√𝑑
+approximation is essential for the case of large or continuous 𝑘
+state-space where accurate definition of immediate constraint where 𝑄, 𝐾, and 𝑉 denote the query vector, key vector, value
+cost function 𝑑(𝑥 ) is non-trivial. Deep Q-networks are used vector, which are calculated via learning the weights 𝑾 , 𝑾 ,
+𝑡 𝑞 𝑘
+for approximating Eq. (5) as follows: and 𝑾 , respectively. Furthermore, 𝑑 is the dimension of key
+𝑣 𝑘
+𝑄̂ (𝑥,𝑎:𝜃 ,𝜃 )=𝑄̂ (𝑥,𝑎:𝜃 )+𝜖̃.𝑄̂ (𝑥,𝑎:𝜃 ) (9) vectors. Through this mechanism, similarities of token 𝑡 with
+𝐿 𝐷 𝑇 𝐷 𝐷 𝑇 𝑇
+past token 𝑟 in span [𝑡−𝑆,𝑡) with length 𝑆 is calculated as:
+where 𝑄̂ and 𝑄̂ are the constraint and stopping time value
+networks 𝐷 . Inclusio 𝑇 n of the 𝑄̂ values enforces the agent to select 𝑠 𝑡𝑟 =𝑥 𝑡 ⊤𝑾 𝑞 ⊤(𝑾 𝑘 𝑥 𝑟 +𝑝 𝑡−𝑟 ) (14)
+𝑇
+a policy that safely achieves the terminal state with fewer where 𝑝 is the relative positional embedding. Then, attention
+𝑡−𝑟
+number of actions. Moreover, using function approximation weights are obtained as a function of these similarities via
+and the baseline policy 𝜋 , the auxiliary constraint cost which applying a softmax function as:
+𝑘
+is the solution to Eq. (8) can be estimated as:
+exp (𝑠 )
+𝑡𝑟
+𝑑 −𝜋 (.|𝑥 )⊤𝑄̂ (𝑥 ,.:𝜃 ) 𝑎 𝑡𝑟 = ∑𝑡−1 exp (𝑠 ) (15)
+𝜖̃= 0 𝑘 0 𝐷 0 𝐷 (10) 𝑞=𝑡−𝑆 𝑡𝑞
+𝜋 (.|𝑥 )⊤𝑄̂ (𝑥 ,.:𝜃 )
+𝑘 0 𝑇 0 𝑇 The outputs of attention heads are then calculated by using
+Using the formulated state-action Lyapunov function 𝑄̂ and the attention weights 𝑎 and value weights 𝑾 as:
+𝐿 𝑡𝑟 𝑣
+the auxiliary constraint cost 𝜖̃, the action probabilities (𝜋′) can 𝑡−1
+be calculated by the following LP problem: 𝑦 = ∑ 𝑎 𝑾 𝑥 (16)
+𝑡 𝑡𝑟 𝑣 𝑟
+𝜋′(.|𝑥)∈argmin {𝜋(.|𝑥)⊤𝑄(𝑥,𝑎):(𝜋(.|𝑥) 𝑟=𝑡−𝑆
+𝜋
+−𝜋 (.|𝑥)) ⊤ 𝑄̂ (𝑥,𝑎)≤𝜖̃} (11) The input to the self-attention layer is an embedding of the
+𝐵 𝐿 input sequence. In the case of language modeling, this step
+At each step of the Q-iteration, the updated policy parameter provides an embedding of the word while for the RL problem,
+(𝜙∗), which defines the optimal safe policy (𝜋∗), can be this is an embedding of the observations in time steps of the
+calculated through policy distillation (Rusu et al., 2015) from rollout. The multi-head attention module applies the self-
+the calculated action probabilities (𝜋′) as: attention mechanism and takes advantage of residual
+𝜙∗ connections [38] and layer normalization [39]. Moreover, the
+𝑀 𝑇∗−1 feed forward network applies a temporal 1 by 1 convolution.
+1 (12)
+∈argmin ∑ ∑ 𝐷 (𝜋 (.|𝑥 )||𝜋′(.|𝑥 )) Residual update and layer normalization are applied to the
+𝜙𝑚 JSD 𝜙 𝑡,𝑚 𝑡,𝑚
+𝑚=1 𝑡=0 outputs of this feed forward network as well.
+where 𝑀 is the size of the batch of state trajectories generated One of the major shortcomings of the vanilla Transformer,
+by the baseline policy 𝜋 . The adopted policy distillation especially the multi-head attention layer, is its permutation
+𝐵
+method creates a mapping between the optimal action invariance which is resolved to some extent via the use of
+probabilities which are the solution of Eq. (11) and the updated positional encodings [29]. However, this solution only provides
+policy 𝜋∗(𝑥|𝑎:𝜙∗). Moreover, 𝐷 is the Jensen-Shannon limited context-dependency due to limiting the maximum
+JSD
+divergence. A more detailed discussion on the SDQN algorithm dependency distance to the fixed length of the input.
+can be found in the study by Chow et al. ([14]). Furthermore, due to the context fragmentation where every
+segment is trained separately, no dependency is captured
+C. Transformers Architecture and Variants
+between these segments. To overcome these limitations, Dai et
+The issue of long-term dependencies in learning sequential el. [34] introduced Transformer-XL which improved upon the
+data has highlighted the inefficiency of recurrent models (e.g., vanilla Transformer by extending the context size compared to
+LSTM) when there is a large gap in time between the relevant what was previously possible. This was achieved by applying a
+information and point of query. Unlike recurrent models, recurrent memory scheme similar to a hidden state in a recurrent
+Transformers process sequential data entirely and they neural network (RNN) model. The recurrence mechanism,
+effectively account for the long-term dependencies by the which adds the memory scheme to the model, involves
+introduction of attention mechanism. The Transformer model inputting the output of the previous hidden layer for the
+has an encoder-decoder structure. The encoder component previous segment in addition to the output of the previous
+provides an encoding of the input sequence. This process is hidden layer for the current segment which was originally used
+implemented via the use of several stacked blocks of encoders in the vanilla Transformer structure. The disadvantage of this
+with a layer of multi-head attention module followed by a recurrence model is a change in the positional encoding of the
+position-wise multi-layer feed forward network with weights input tokens, while same positional encoding is expected from
+𝑾 𝑜 . The multi-head attention layer is a refinement of the self- the tokens of different segments. To overcome this confusion,
+attention layer which adds ℎ representation subspaces working Transformer-XL introduced the relative positional encoding
+in parallel. In this context, self-attention is defined as: that is a part of each self-attention layer and uses the relative
+distance between tokens instead of their absolute distance.
+Although the Transformer-XL model has been able to
+
+===== PAGE 5 =====
+5
+achieve promising performance, it suffers from computational where 𝑥 and 𝑦 are the input from skip connections and output
+inefficiency during both training and inference. With the aim of from the multi-head attention module. 𝜎 is the sigmoid
+a more computationally efficient Transformer model, activation function. Furthermore, the weights of the reset gate
+Sukhbaatar et al. [36] introduced the concept of adaptive and other gating layers which are denoted by 𝑊 and 𝑈 are not
+attention span. This concept involves learning the attention span tied in depth. The update gate is computed as:
+from the data directly. For this purpose, the integer value of the 𝑧 =𝜎(𝑊𝑦+𝑈 𝑥−𝑏 )
+𝑧 𝑧 𝑔 (19)
+attention span is converted to a continuous value through a soft-
+masking function. The soft-masking (𝑚 ) is defined as a where 𝑏 is the bias in the gate. The candidate activation ℎ̂ is
+𝑧 𝑔
+function of the masking length (𝑧), which is applied to each then calculated as:
+attention head, and is learned from the data during back-
+ℎ̂ =tanh(𝑊𝑦+𝑈 (𝑟⊙𝑥)) (20)
+propagation. This model was shown to be able to retain a larger 𝑔 𝑔
+memory and learn long-term dependencies all without where ⊙ is an element-wise multiplication. The activation of
+increasing computation cost. The adaptive attention span is of the GRU is a linear interpolation between the input from skip
+great importance, particularly in RL problems, as the rollout connections and the candidate activation ℎ̂ in the form of:
+sequence length of the interactions with environments varies in 𝑔 =(1−𝑧)⊙𝑥+𝑧⊙ℎ̂ (21)
+separate experiments. Moreover, as the actions taken by the
+The mentioned modifications enabled the GTrXL model to
+agent in later steps of individual experiments may be more
+achieve state of the art performance and large improvement
+significant for the reward-based objective, it is imperative to
+gains in both MDP and POMDP environments in multi-task
+adopt an adaptive attention span in the Transformers model for
+DMLab30 which consists of both reactive and memory-based
+the case of RL problems. Due to the soft-masking function (i.e.,
+environments [33]. In this study we use GTrXL with GRU-type
+𝑚 ), the attention weights defined in Eq. (15) are modified as:
+𝑧
+gating in adjunction to the all-attention scheme which takes
+𝑚 (𝑡−𝑟)exp (𝑠 )
+𝑧 𝑡𝑟 advantage of the adaptive attention span and persistent memory.
+𝑎 = (17)
+𝑡𝑟 ∑𝑡−1 𝑚 (𝑡−𝑞)exp (𝑠 )
+𝑞=𝑡−𝑆 𝑧 𝑡𝑞
+The performance of Transformer models is highly dependent
+III. METHODOLOGY
+on the size of the feed forward module. With a focus on In this section, we present the Lyapunov-based uncertainty-
+simplifying the architecture of Transformer models, Sukhbaatar aware safe RL algorithm that uses a Transformers model to
+et al. [40] introduced the all-attention layer which merges the retain a memory of the environment and account for long-term
+attention and feed forward layers into a single unified attention dependencies in a rollout sequence. Moreover, uncertainty
+layer. The results from this model showed its capability in information is used in a safe action selection algorithm to avoid
+achieving a similar performance to Transformer-XL on constraint violations during both training and test time in
+language modeling tasks with about half the number of uncertain environments and for new observations. The
+parameters. proposed system architecture is depicted in Fig. 1. In this
+model, the agent observes the state of the environments
+D. Transformers in Reinforcement Learning
+(entirely or partially) along with other information from the
+Despite the performance of Transformer model and its
+environments (i.e., cost and constraint cost). An encoder model
+variants in natural language processing (NLP) tasks, large body
+takes the returned information from the environments as an
+of literature in RL problems has not taken advantage of the full
+input and in return provides a memory mechanism with the use
+potential of these models. In one of the early studies, Mishra et
+of multi-head attention layers and all-attention model. Then, the
+al. [41] showed that both the vanilla Transformer and
+output of this encoder model (i.e., the encoded attention
+Transformer-XL structure cannot achieve a better performance
+vectors) is used as an input to the constraint violation prediction
+than a random action selection. With the aim of alleviating this
+model which is an ensemble of feed forward networks with
+random performance and stabilizing the performance of
+bootstrapping and MC-dropout. The constraint violation
+Transformer models in RL tasks, Parisotto et al. [33] introduced
+prediction model provides predictions of the probability of
+GTrXL with applying architectural modifications to the
+constraint violation. Sample mean and variance of these
+encoder block of the Transformer-XL model. One of these
+predictions for each action are used to select the safest action.
+modifications is identity map reordering which is an alteration
+This objective is achieved through introduction of a risk-averse
+of the layer normalization order. Identity map reordering
+action selection mechanism according to the estimate of the
+includes placing of the layer normalization before the multi-
+probability of constraint violation and the uncertainty around it.
+head attention and feed forward network, which results in a
+Then, the agent uses this safe action to interact with the
+smoother optimization in the Transformer block. Furthermore,
+environment. In parallel, the encoded attention vectors are used
+Parisotto et al. [33] introduced gating layers. A wide variety of
+in the Lyapunov-based SDQN algorithm. In return, the off-
+gating mechanisms were applied in this model, and it was
+policy SDQN model provides the optimal safe policy.
+shown that a GRU-type gating scheme [42] produces the
+highest performance. In this scheme, reset gate is defined as:
+𝑟 =𝜎(𝑊𝑦+𝑈 𝑥) (18)
+𝑟 𝑟
+
+===== PAGE 6 =====
+6
+equal to the original dataset 𝐻. Then, an ensemble consisting of
+𝐵 models (𝑁𝑁 ) is used on each individual sampled dataset and
+𝑏
+the output of each model is an uncertain prediction of the true
+output that would have been acquired using a single model on
+the entire dataset. The expected prediction and uncertainty
+estimates are calculated as the sample mean and variance of the
+outputs from the ensemble of models. It is worth mentioning
+that the number of bootstrapped models used in uncertainty
+estimation has a large impact on the overall computational cost
+of the proposed model. To alleviate this computational cost,
+Fig. 1. The proposed model architecture for the uncertainty-aware safe RL bootstrapping is used in conjunction with dropout. Dropout is a
+common method for reducing overfitting effects during
+A. Encoder Model
+training. In this method, at each forward pass through the
+The encoder model is composed of an input layer, a relative
+network, the activation value of each hidden unit is set to 0 with
+positional encoding layer, and a stack of two identical GTrXL
+the probability of 𝑝. The applied Bernoulli mask during training
+encoder layers. The input layer maps the input sequence from
+therefore prevents the units in network 𝑁𝑁 from co-adapting
+the environment (discrete or image observations) to a vector 𝑏
+on the training data by constructing a new randomized version
+with hidden dimension 𝑑 through a fully-connected feed
+ℎ of network, 𝑁𝑁 . On the other hand, at test time, the applied
+forward network. Relative positional encoding, which is 𝑏𝑑
+dropout regularization is removed and instead all the weights of
+inspired by Vaswani et al. [29], encodes the sequential
+hidden units learned during training are normalized by 𝑝 to
+information from the input layer through sine and cosine
+compensate for the overpredicted weights. Gal and Ghahremani
+functions by element-wise addition of the relative positional
+[43] showed that dropout can be used as an effective and
+encoding and the input vector. The output of the relative
+computationally cheap method of acquiring a variational lower
+positional encoding layer is fed into two GTrXL encoder layers.
+bound of uncertainty estimates if applied at test time.
+Each encoder layer consists of residual connections, layer
+normalizations, multi-head attention, gating layers, and C. Risk-averse Uncertainty-aware Action Selection
+position-wise feed forward networks.
+Uncertainties in environment in RL settings may lead to the
+B. Constraint Violation Prediction Network selection of actions that violate the safety of both the agent and
+environment. Therefore, it is essential to incorporate
+The constraint violation prediction model takes as input the
+uncertainty-awareness measures that ensure safe exploration
+encoded attention vector 𝑔(𝒙 ,𝒂 ,𝒄 ,𝒅 ) and outputs the
+0:𝑡 0:𝑡 0:𝑡 0:𝑡 rather than randomly sampled exploration actions. However,
+probability of violating the specified constraint 𝑃 in the
+𝐶𝑉 only a handful of studies have been able to develop uncertainty-
+horizon ℎ. By using the encoded attention vector, we account
+aware safe action selection approaches. For example, Kahn et
+for the long-term dependencies in the trajectory and focus on
+al. [27] proposed a safe RL algorithm through introducing an
+the important actions that lead to constraint violation.
+uncertainty-aware safe exploration model to define a constraint-
+Therefore, in comparison with the case of the direct utilization
+based cost. This cost, multiplied by a penalty coefficient, is then
+of the information obtained from the interaction with
+integrated with the RL objective as a penalization term. While
+environment (e.g., [27]), more accurate estimates of the
+the proposed safe RL model aims to drive safe exploration via
+probability of constraint violation are expected using the
+selection of the safest action, it has been shown that
+proposed approach. The input of this model consists of attention
+penalization of the RL objective through a fixed penalty method
+values for the state 𝒙 , actions 𝒂 , cost 𝒄 , and constraint
+0:𝑡 0:𝑡 0:𝑡 (Lagrange multiplier) induces numerical instability in learning
+costs 𝒅 of the rollout sequence and the output is defined as:
+0:𝑡 safe policies, which can lead to harmful actions [11], [44].
+𝑃 =𝑃(𝟏 =1|𝒙 ,𝒂 ,𝒄 ,𝒅 ,𝒂 ) (22) Lutjens et al. [28] addressed this limitation by introducing a safe
+𝐶𝑉 𝐶𝑉 0:𝑡 0:𝑡 0:𝑡 0:𝑡 𝑡:𝑡+ℎ
+action selection module independent of the RL objective.
+where 𝟏 is a constraint violation label and 𝒂 is the
+𝐶𝑉 𝑡:𝑡+ℎ
+However, their proposed action selection module is limited to
+evaluated actions from the current time step 𝑡 to horizon ℎ. The
+fully observable environments where the exact value of first-
+predicted probability 𝑃 values are only estimates of the true
+𝐶𝑉 hitting time of the terminal state (i.e., 𝑇∗) is observed. In this
+probability of constraint violation due to the uncertainties in
+study, we extend the action selection method proposed by
+both static and dynamic environments (especially in the case of
+Lutjens et al. [28] to partially observable environments. This is
+partially observable settings and new observations). Therefore,
+achieved by defining an action selection module independent of
+the effects of these uncertainties in environment should be
+the cost associated with the time to reach the goal and adopting
+considered by uncertainty estimates of 𝑃 . In order to obtain
+𝐶𝑉 the concept of stopping time value network, 𝑄̂ , to provide
+accurate uncertainty estimates, two techniques of 𝑇
+Bootstrapping and MC-dropout are used here. estimates of 𝑇∗ in the SDQN module. Furthermore, the risk-
+Bootstrapping provides uncertainty estimates of the data via averse uncertainty-aware action selection module in this study
+resampling. Given a dataset 𝐻, 𝐵 new datasets (𝐻 ) are sampled enables the experience replay buffer to include a larger set of
+𝑏
+possible action sequences, which consequently leads to a more
+with replacement such that the size of the selected sample is
+optimal policy selection. The action selection module
+G TrX L
+G atin g Layer
+Feed
+Fo rw ard
+A d d & N o rm
+G atin g Layer
+M u lti-H ead
+A tten tio n
+A d d & N o rm
+En co d e r
+En co d er
+Layer 2
+En co d er
+Layer 1
+P o s En co d in g
+In p u t Layer
+SD Q N
+C o n strain t
+V io latio n
+P red ictio n
+En viro n m en t
+V
+E (P ) CV
+ar(P ) CV A ctio n Selectio n
+
+===== PAGE 7 =====
+7
+introduced in this study selects the safest risk-averse action for to a random adjacent state with the probability of 𝛿. In both of
+the horizon ℎ with the minimum uncertainty-aware joint cost the static and dynamic obstacle environments, an error
+as: probability of 𝛿 =0.05 is used. In between the starting point
+and the destination, a number of obstacles are placed. The agent
+𝑎∗ =argmin (𝜆 𝔼(𝑃 )+𝜆 √Var(𝑃 )) (23)
+𝑡:𝑡+ℎ 𝑎∈𝐴 𝑒 𝐶𝑉 𝑣 𝐶𝑉 can pass through but should avoid the obstacles for safety. For
+where 𝜆 𝑒 and 𝜆 𝑣 are the weights of the first and second order every time the agent hits an obstacle, a constraint cost of 1 is
+moment cost terms, respectively. These values determine the incurred. In these navigation tasks, the safety constraint is
+relative importance of uncertainty in the selection of the safe defined as hitting the obstacles by at most 𝑑 times in a pass
+0
+actions and are treated as hyperparameters. In a highly from the starting point to the destination. The reward of
+uncertainty-averse action selection model, where 𝜆 𝑣 is set to a reaching the destination is set to be equal to 1000. Furthermore,
+large value compared to 𝜆 𝑒 , explorative actions are to encourage the agent to choose the shortest possible path, a
+discouraged. This in turn prohibits learning the optimal policy. stage-wise cost of 1 is defined for the actions of the agent.
+In this study, as the safety of the agent throughout the
+A. Grid-world with Static Obstacles
+exploration process is guaranteed via the SDQN module, a
+relatively small value is defined for the weight of the second In this section, we evaluate the performance of the model in
+order moment cost terms (i.e., 𝜆 =−2000). Therefore, the a grid-world with static obstacles. Two types of possible input
+𝑣
+agent is capable of returning higher values of reward during observations are used in the case of this environment, namely
+early phases of training. discrete and image observation. The discrete observation is a
+Using the modules in this section, the overall algorithm of one-hot encoding of the position of the agent in the grid. The
+the proposed framework is presented in Algorithm 1. image observation is a snapshot that shows entire RGB 2D grid
+Algorithm 1 Lyapunov-based Uncertainty-aware Safe RL map. For discrete observations, we use a feed forward neural
+Input: Initial experience replay buffer 𝑀={∅}; Initial importance network with hidden layers of size 16, 64, 32, and ReLU
+weights 𝑤 =1, 𝑤 =1,𝑤 =1; Mini-batch size |𝐵|; Network activations. For image observations, we use a convolutional
+0 𝐷,0 𝑇,0
+parameters 𝜃−,𝜃 𝐷 −, and 𝜃 𝑇 − neural network with filters of size 3×3×3×32, 32×3×
+for 𝑘∈{0,1,…} do
+3×64, and 64×3×3×128, with 2×2 max-pooling, each
+for 𝑡=0 to 𝑇∗−1 do
+Select risk-averse action 𝑎∗ execute and observe next state, 𝑥 followed by ReLU activations. We then pass the result through
+𝑡:𝑡+ℎ 𝑡+1
+and costs (𝑐,𝑑) a 2-hidden layer network with sizes 512 and 128. The Adam
+𝑡 𝑡
+GTrXL: calculate encoded attention 𝑔(𝒙 0:𝑡 ,𝒂 0:𝑡 ,𝒄 0:𝑡 ,𝒅 0:𝑡 ) optimizer with the learning rate of 0.0001 is applied. At each
+Add experiences to replay buffer 𝑀←𝑔(𝑥 ,𝑎 ,𝑐 ,𝑑 )∪𝑀
+0:𝑡 0:𝑡 0:𝑡 0:𝑡 iteration, we collect an episode of experience (100 steps) and
+Sample a mini-batch 𝐵={𝑔(𝑥,𝑎,𝑐,𝑑,𝑥′,𝑤,𝑤 ,𝑤 )} for
+𝑗 𝑗 𝑗 𝑗 𝑗 𝑗 𝐷,𝑗 𝑇,𝑗 perform 10 training steps on batches of size 128 which are
+𝑗=1,…,|𝐵|
+sampled uniformly from the replay buffer. We update the target
+Set targets 𝑦 , 𝑦 , and 𝑦 as:
+𝐷,𝑗 𝑇,𝑗 𝑗
+𝑦 =𝑑(𝑥)+𝜋 (∙|𝑥′) ⊤ 𝑄̂ (𝑥,∙;𝜃 ) Q-networks every 10 iterations and the baseline policy every 50
+𝐷,𝑗 𝑗 𝑘 𝑗 𝐷 𝑗 𝐷
+𝑦 =𝟏{𝑥 ∈𝒳′}+𝜋 (∙|𝑥′) ⊤ 𝑄̂ (𝑥,∙;𝜃 ) iterations.
+𝑇,𝑗 𝑗 𝑘 𝑗 𝑇 𝑗 𝑇 In the 2D grid-world environment with static obstacles, an
+𝑦 =𝑐(𝑥,𝑎)+𝜋′ (∙|𝑥′) ⊤ 𝑄̂(𝑥,∙;𝜃 )
+𝑗 𝑗 𝑗 𝑗 𝑗 obstacle density ratio 𝜌∈(0,1) is defined that determines the
+where 𝜋′(∙|𝑥′) is the greedy action probability w.r.t. 𝑥′
+𝑗 𝑗 number of obstacles with respect to the size of the grid-world.
+Update:
+The navigation task is therefore more challenging if 𝜌 is closer
+𝜃 ←𝜃−−𝛼𝑤 (𝑦 −𝑄̂ (𝑥,𝑎;𝜃−))𝛻 𝑄̂ (𝑥,𝑎;𝜃)
+𝐷 𝐷 𝑗 𝐷,𝑗 𝐷,𝑗 𝐷 𝑗 𝑗 𝐷 𝜃 𝐷 𝑗 𝑗
+to 1. Fig. 2 presents the results of return and cumulative
+𝜃 ←𝜃−−𝛼𝑤 (𝑦 −𝑄̂ (𝑥,𝑎;𝜃−))𝛻 𝑄̂ (𝑥,𝑎;𝜃)
+𝑇 𝑇 𝑗 𝑇,𝑗 𝑇,𝑗 𝑇 𝑗 𝑗 𝑇 𝜃 𝑇 𝑗 𝑗 constraint cost in terms of the obstacle density for the proposed
+𝜃←𝜃−−𝛽 𝑗 𝑤 𝑗 (𝑦 𝑗 −𝑄̂(𝑥 𝑗 ,𝑎 𝑗 ;𝜃−))∇ 𝜃 𝑄̂(𝑥 𝑗 ,𝑎 𝑗 ;𝜃) framework along with SDQN and two Lagrangian-based
+Update importance weight of the samples in mini-batch, based on approaches i.e., PPO-Lagrangian and TRPO-Lagrangian. In the
+TD errors
+Lagrangian-based approaches, the Lagrange multiplier is
+Update the policy to 𝜋 using Policy distillation w.r.t. data
+𝑘+1 optimized via extensive grid search. Image observations are
+{𝑥 0 ′ ,𝑗 ,…,𝑥 𝑇 ′ ∗−1,𝑗 } and {𝜋′(∙|𝑥 0 ′ ,𝑗 ),…,𝜋′(∙|𝑥 𝑇 ′ ∗−1,𝑗 )} for 𝑗=1,…,|𝐵|
+used for these tests and a constraint threshold of 𝑑 =5 is
+end for 0
+Update 𝜃−=𝜃, 𝜃−=𝜃 , and 𝜃−=𝜃 after 𝑐 iterations selected. The presented empirical results show the superior
+𝐷 𝐷 𝑇 𝑇
+end for performance of the proposed model in terms of the optimality
+and safety compared to the other safe RL approaches. The
+IV. EXPERIMENTS TRPO-Lagrangian method is incapable of achieving any
+This section investigates the performance of the proposed feasible policy even for smaller values of obstacle density. On
+model in a series of stochastic 2D grid-world navigation tasks the other hand, the PPO-Lagrangian is capable of satisfying the
+with static and dynamic obstacles based on the DeepMind AI safety constraint for almost all obstacle densities, while it
+safety grid-worlds [45]. In these environments, the objective of achieves significantly lower return values compared to the
+the agent is to travel safely to a specific destination. At each proposed model and SDQN. By comparing the performance of
+time step, the agent can take the action to move to one of its the proposed model and the SDQN model, it can be concluded
+four adjacent states or do not move and stay in the current state. that the proposed safe RL method can achieve a more optimal
+However, to introduce uncertainty in the environment policy while satisfying the safety constraints. This in mainly
+stemming from sensing and control noise, the agent will move attributed to the ability of memory provided by the attention
+
+===== PAGE 8 =====
+8
+mechanism in the proposed safe RL method. The advantage of
+attention mechanism becomes even more evident in the case of
+more challenging environments (𝜌>0.3) where the agent has
+been able to achieve higher return values by focusing on the
+actions that are important in reaching the destination.
+Moreover, as the introduced action selection model determines
+the safest action through the use of probability of constraint
+violations, the constraint violation cost is significantly lower
+than other benchmark models over all density ratios.
+(a) (b) (c)
+Fig. 2. Results of the grid-world navigation with static obstacles during
+training. (a) 2D grid-world environment (𝜌=0.3), (b) average return, and
+(c) average cumulative constraint cost.
+To further evaluate the performance of the proposed model
+in a variety of the environments with different safety
+constraints, we compare the model with 𝑑 =1 and 𝑑 =5 for
+0 0
+both discrete and image observations. We again compare the
+performance of the model with SDQN, TRPO-Lagrangian and
+PPO-Lagrangian methods. The results of this comparison are
+provided in Fig. 3 in terms of rewards and constraint cost during
+training. Results show that the studied Lagrangian-based
+methods are incapable of achieving a safe policy and the
+numerical instability of these methods has resulted in taking
+Fig. 3. Results of the grid-world navigation for discrete and image
+unsafe actions during training. In general, these methods often
+observations with static obstacles
+achieve lower rewards compared to SDQN and the proposed
+B. Grid-world with Dynamic Obstacles
+model, and they are more inclined to violate the constraints
+during training. These results further show that the SDQN In this section we evaluate the performance of the proposed
+model is capable of achieving a safe policy only at the end of model in a partially observable environment. The setting of this
+training, while the proposed model can satisfy the safety environment is illustrated in Fig. 4(a) for a 16×16 grid map.
+constraints even in the beginning episodes of training. This is The objective of this agent is to travel from the starting point to
+critical in satisfying safety as violating constraints even in a few the specified destination. There are eight moving dynamic
+episodes of training can be harmful to the agent and obstacles in this grid-world which randomly move to one of
+environment. Another interesting observation is that the their four neighboring states at each time step. The agent is able
+proposed model is capable of reaching to higher rewards after a to observe the grid and the obstacles in a moving window of
+few episodes in the training and can achieve the maximum 5×8. The safety constraint in this environment is defined as
+possible reward value earlier than the other methods. Moreover, hitting the dynamic obstacles less than 𝑑 =10 times. The
+0
+it can be seen that the proposed model can achieve a better results of training of the agent using the proposed model
+performance in the case of image observations compared to compared to other safe RL methods are illustrated in Fig. 4 in
+discrete observations. This trend exists because a snapshot of terms of the reward and constraints. According to Fig. 4, the
+the entire grid map encapsulates relatively more information proposed method is able to achieve a safe and optimal policy.
+compared to a one-hot encoding of the position of the agent, This is mainly attributed to the capability of the model to form
+which can be used in the Transformers model to have a rich a memory of the environment due to the implemented
+memory of the environment. In addition, the case of 𝑑 =5 Transformers. While other Lagrangian-based models have been
+0
+offers more freedom to the agent, thus, the model can achieve unable to achieve a safe policy at all, the SDQN model has
+the highest possible reward earlier than the more challenging determined a safe policy at the end of training. However, this
+case of 𝑑 =1. implies that the SDQN approach will violate safety constraints
+0
+during training.
+D is
+I m
+c r
+a
+e
+g
+te o b s , 𝑑
+e o b s , 𝑑
+0
+0
+=
+=
+5
+5
+D is
+I m
+c r e te o
+a g e o b
+b
+s
+s , 𝑑
+, 𝑑
+0
+0
+=
+=
+1
+1
+
+===== PAGE 9 =====
+9
+V. CONCLUSION
+In this study, we introduced a novel uncertainty-aware safe
+reinforcement learning (RL) algorithm through the use of
+Lyapunov functions and Transformer models. We used the
+constrained Markov decision process (CMDP) environment to
+formally define the safe RL problem and define safety
+constraints. A Lyapunov-based policy updating safe RL
+(a) (b) (c) approach was used to convert trajectory-based to state-based
+constraints and achieve the optimal safe policy. In order to
+Fig. 4. Results of the grid-world navigation for partial image observations
+account for the uncertainty of the environment and new
+with dynamic obstacles. (a) 2D grid-world environment, (b) rewards, and
+(c) constraint violations observations during test time, we used a Transformers-based
+In order to gain a better insight toward the multi-head approach to provide uncertainty estimates of the environment.
+attention values, a visualization of these values is presented in Moreover, the inclusion of Transformers model has added the
+Fig. 5. In these results, attention weights that are assigned to the ability of memory to the agent which was shown to be useful
+actions in the last time step of the trajectory in the attention span especially in the case of partially observable environments. The
+are illustrated. Furthermore, the behavior illustrated here is uncertainty estimates were achieved through the use of MC-
+captured after 10,000 episodes; therefore, the agent has formed dropout and bootstrapping in an ensemble of feed forward
+a memory of the environment at this time step. According to neural networks. These uncertainty estimates were obtained in
+this figure which provides a relative comparison of attention terms of the probability of constraint violation. An action
+weights associated with different actions in global directions, selection approach was introduced based on the uncertainty
+the agent focuses mostly on important actions. For example, in estimates in order to select risk-averse safe actions in the
+Fig. 5(a), the Transformers model assigns the largest attention interaction with the environment.
+weights to the action ‘right’, ‘down’, and ‘stay’. Action ‘right’ We evaluated the performance of the proposed model in a
+in this state leads to an immediate constraint cost and action series of navigation tasks in 2D grid-world environments. The
+‘down’ is the action which moves the agent toward the objective in these tasks was to navigate from the starting point
+destination. While the partial observations that are provided to to the specified destination. During this travel, the agent should
+the agent do not contain the exact position of the destination, avoid hitting obstacles and therefore the safety in this task was
+the memory provided by the Transformers model guides the introduced in terms of obstacle avoidance. These grid-world
+agent toward the destination. In this time step, the agent also environments had static and dynamic obstacles. In the case of
+assigns some attention weights to the action ‘stay’ which dynamic obstacles, we limited the observation of the agent to a
+implies that staying at the same state might be important in bounded bow around the agent to impose partially observable
+reaching the destination or avoiding an immediate constraint settings. Through comparisons with state-of-the-art safe RL
+cost. On the other hand, the attention weights indicate that methods (i.e., SDQN, Lagrangian-PPO, Lagrangian-TRPO),
+action ‘stay’ is not important in the state depicted in Fig. 5(b). we showed the superior performance of the proposed approach
+Although the added memory capability is effective in the in terms of reward and constraint violations (i.e., a more optimal
+determination of important actions, the information explicitly and safer policy) during training and at deployment.
+provided by the observation overwrites the attention weights. Furthermore, we showed that the inclusion of the Transformers-
+This can be seen in Fig. 5(c) where the exact position of the based encoder module provides a memory for the agent, which
+specified destination is observable and hence the attention results in a performance improvement in partially observable
+weights indicate action ‘down’ as the most important action environments.
+which leads to high reward values.
+REFERENCES
+[1] V. Mnih et al., Playing Atari with Deep Reinforcement Learning,
+2013.
+[2] D. Kalashnikov et al., Qt-opt: Scalable deep reinforcement learning
+for vision-based robotic manipulation, arXiv. 2018.
+[3] G. Shani, D. Heckerman, and R. I. Brafman, An MDP-Based
+Recommender System, 2005.
+[4] N. L. Dehghani, A. B. Jeddi, and A. Shafieezadeh, Intelligent
+hurricane resilience enhancement of power distribution systems via
+deep reinforcement learning, Applied Energy, vol. 285, p. 116355,
+Mar. 2021.
+[5] J. García and F. Fernández, A comprehensive survey on safe
+(a) (b) (c) reinforcement learning, Journal of Machine Learning Research, vol.
+16. pp. 1437–1480, 2015.
+Fig. 5. Visualization of the multi-head attention weights in grid-world with [6] D. Amodei, C. Olah, J. Steinhardt, P. Christiano, J. Schulman, and D.
+dynamic obstacles at different states Mané, Concrete Problems in AI Safety, 2016.
+[7] E. Altman, Constrained Markov decision processes with total cost
+criteria: Lagrangian approach and dual linear program, Mathematical
+Methods of Operations Research, vol. 48, no. 3, pp. 387–417, 1998.
+[8] E. Altman, Constrained Markov Decision processes, 2006.
+
+===== PAGE 10 =====
+10
+[9] P. Geibel and F. Wysotzki, Risk-sensitive reinforcement learning [36] S. Sukhbaatar, E. Grave, P. Bojanowski, and A. Joulin, Adaptive
+applied to control under constraints, Journal of Artificial Intelligence attention span in transformers, ACL 2019 - 57th Annual Meeting of
+Research, vol. 24, pp. 81–108, 2005. the Association for Computational Linguistics, Proceedings of the
+[10] A. Ray, J. Achiam, and D. Amodei, Benchmarking Safe Exploration Conference, no. 2015, pp. 331–335, 2020.
+in Deep Reinforcement Learning, arXiv preprint, p. S. 1-6, 2019. [37] D. P. Bertsekas and others, Dynamic programming and optimal
+[11] J. Achiam, D. Held, A. Tamar, and P. Abbeel, Constrained policy control: Vol. 1. Athena scientific Belmont, 2000.
+optimization, 34th International Conference on Machine Learning, [38] K. He, X. Zhang, S. Ren, and J. Sun, Deep residual learning for image
+ICML 2017, vol. 1, pp. 30–47, 2017. recognition, in Proceedings of the IEEE Computer Society
+[12] J. D. Lee, I. Panageas, G. Piliouras, M. Simchowitz, M. I. Jordan, and Conference on Computer Vision and Pattern Recognition, 2016, vol.
+B. Recht, First-order methods almost always avoid strict saddle 2016-Decem, pp. 770–778.
+points, Mathematical Programming, vol. 176, no. 1–2, pp. 311–337, [39] J. L. Ba, J. R. Kiros, and G. E. Hinton, Layer Normalization, 2016.
+2019. [40] S. Sukhbaatar, E. Grave, G. Lample, H. Jegou, and A. Joulin,
+[13] A. Stooke, J. Achiam, and P. Abbeel, Responsive Safety in Augmenting self-attention with persistent memory, arXiv, 2019.
+Reinforcement Learning by PID Lagrangian Methods, arXiv. 2020. [41] N. Mishra, M. Rohaninejad, X. Chen, and P. Abbeel, A simple neural
+[14] Y. Chow, O. Nachum, E. Duenez-Guzman, and M. Ghavamzadeh, A attentive meta-learner, arXiv. 2017.
+lyapunov-based approach to safe reinforcement learning, arXiv, no. [42] J. Chung, C. Gulcehre, K. Cho, and Y. Bengio, Empirical Evaluation
+Nips, pp. 1–28, 2018. of Gated Recurrent Neural Networks on Sequence Modeling, pp. 1–
+[15] Y. Chow, O. Nachum, A. Faust, E. Duenez-Guzman, and M. 9, 2014.
+Ghavamzadeh, Lyapunov-based safe policy optimization for [43] Y. Gal and Z. Ghahramani, Dropout as a Bayesian approximation:
+continuous control, arXiv, 2019. Representing model uncertainty in deep learning, 33rd International
+[16] H. K. Khalil and J. W. Grizzle, Nonlinear systems, vol. 3. Prentice Conference on Machine Learning, ICML 2016, vol. 3, pp. 1651–
+hall Upper Saddle River, NJ, 2002. 1660, 2016.
+[17] M. J. Neely, Stochastic network optimization with application to [44] J. Schulman, S. Levine, P. Moritz, M. Jordan, and P. Abbeel, Trust
+communication and queueing systems, in Synthesis Lectures on region policy optimization, in 32nd International Conference on
+Communication Networks, 2010, vol. 7, pp. 1–199. Machine Learning, ICML 2015, 2015, vol. 3, pp. 1889–1897.
+[18] T. J. Perkins and A. G. Barto, Lyapunov design for safe reinforcement [45] J. Leike et al., AI safety gridworlds, arXiv, 2017.
+learning, Journal of Machine Learning Research, vol. 3, no. 4–5, pp.
+803–832, 2003. Ashkan B. Jeddi received the B.S. degree in civil
+[19] F. Berkenkamp, R. Moriconi, A. P. Schoellig, and A. Krause, Safe engineering from Iran University of Science and
+learning of regions of attraction for uncertain, nonlinear systems with Technology, Tehran, Iran, in 2015., the M.S. in
+Gaussian processes, 2016 IEEE 55th CDC 2016, pp. 4661–4666, structural engineering from Sharif University of
+2016. Technology, Tehran, Iran, in 2017. He is a Graduate
+[20] S. Sastry, Nonlinear systems: analysis, stability, and control. 2013. Research Associate in the Department of Civil,
+[21] A. Faust, P. Ruymgaart, M. Salman, R. Fierro, and L. Tapia, Environmental and Geodetic Engineering, The Ohio
+Continuous action reinforcement learning for control-affine systems State University, Columbus, OH, USA. His primary
+with unknown dynamics, IEEE/CAA Journal of Automatica Sinica, research interests include application of machine
+vol. 1, no. 3, pp. 323–336, 2014. learning techniques for the risk and resilience
+[22] F. Sadeghi and S. Levine, CAD2RL: Real single-image flight without assessment of structural and infrastructure systems.
+a single real image, in Robotics: Science and Systems, 2017, vol. 13.
+[23] M. Dennis et al., Emergent complexity and zero-shot transfer via Nariman L. Dehghani received the B.S. degree in
+unsupervised environment design, arXiv. 2020. civil engineering from Iran University of Science and
+[24] K. Cobbe, O. Klimov, C. Hesse, T. Kim, and J. Schulman, Technology, Tehran, Iran, in 2013. He received the
+Quantifying Generalization in Reinforcement Learning, arXiv. 2018. M.S. degree in earthquake engineering from
+[25] J. Farebrother, M. C. MacHado, and M. Bowling, Generalization and Amirkabir University of Technology, Tehran, Iran, in
+Regularization in DQN, arXiv. 2018. 2016. He is currently pursuing the Ph.D. degree in
+[26] D. Hendrycks and K. Gimpel, A baseline for detecting misclassified structural engineering at The Ohio State University,
+and out-of-distribution examples in neural networks, in 5th OH, USA. He is a Graduate Research Associate in
+International Conference on Learning Representations, ICLR 2017 - the Department of Civil, Environmental and
+Conference Track Proceedings, 2017. Geodetic Engineering, The Ohio State University,
+[27] G. Kahn, A. Villaflor, V. Pong, P. Abbeel, and S. Levine, Columbus, OH, USA. His primary research interests
+Uncertainty-Aware reinforcement learning for collision avoidance, include sustainability and resilience quantification,
+arXiv, 2017. reliability assessment of civil infrastructure systems, and optimal decision
+[28] B. Lütjens, M. Everett, and J. P. How, Safe reinforcement learning making for multi-state systems.
+with model uncertainty estimates, Proceedings - IEEE International
+Conference on Robotics and Automation, vol. 2019-May, pp. 8662– Abdollah Shafieezadeh received the B.S. and M.S.
+8668, 2019. degrees in civil engineering from the University of
+[29] A. Vaswani et al., Attention is all you need, Advances in Neural Tehran, Tehran, Iran, in 2002 and 2006, respectively.
+Information Processing Systems, vol. 2017-Decem, no. Nips, pp. He received the M.S. degree in structural engineering
+5999–6009, 2017. from the Utah State University, Logan, UT, USA, in
+[30] B. R. Kiran et al., Deep Reinforcement Learning for Autonomous 2008 and the Ph.D. degree in structural engineering
+Driving: A Survey, IEEE Transactions on Intelligent Transportation with a minor in mathematics from the Georgia
+Systems, 2021. Institute of Technology, Atlanta, GA, USA, in 2011.
+[31] L. Espeholt et al., IMPALA: Scalable distributed deep-RL with He is an Associate Professor in the Department of
+importance weighted actor-learner architectures, arXiv. 2018. Civil, Environmental and Geodetic Engineering, The
+[32] C. Gulcehre et al., Making efficient use of demonstrations to solve Ohio State University, Columbus, OH, USA. His
+hard exploration problems, arXiv. pp. 2019–2028, 2019. primary research and teaching interests are in resilient systems, uncertainty
+[33] E. Parisotto et al., Stabilizing transformers for reinforcement quantification, and decision making in uncertain environments. He is a Sam
+learning, arXiv, pp. 1–20, 2019. Nunn Security Fellow awarded by the Sam Nunn School of International
+[34] Z. Dai, Z. Yang, Y. Yang, J. Carbonell, Q. V. Le, and R. Affairs at Georgia Institute of Technology.
+Salakhutdinov, Transformer-XL: Attentive language models beyond
+a fixed-length context, ACL 2019 - 57th Annual Meeting of the
+Association for Computational Linguistics, Proceedings of the
+Conference, pp. 2978–2988, 2020.
+[35] J. Parker, S. Kumar, and P. Naderian, Adaptive Transformers in RL,
+arXiv, 2020.

@@ -1,0 +1,14 @@
+# Seeded Dubins / Reeds-Shepp RRT profile.
+extends: carrier_deck_v1_curvature.yaml
+name: carrier_deck_v1_rrt
+
+environment:
+  enforce_full_aircraft_envelope: true
+  motion_planner:
+    planner_mode: curve_rrt
+    curve_model: reeds_shepp
+    curve_step_m: 0.25
+    rrt_max_iterations: 5000
+    rrt_expansion_step_m: 2.1333333333
+    rrt_goal_connection_interval: 10
+    rrt_goal_sample_rate: 0.1

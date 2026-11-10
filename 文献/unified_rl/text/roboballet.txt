@@ -1,0 +1,1239 @@
+===== PAGE 1 =====
+RoboBallet: Planning for Multi-Robot Reaching
+with Graph Neural Networks and Reinforcement
+Learning
+Matthew Lai1,2, Keegan Go3, Zhibin Li2, Torsten Kro¨ger3,
+Stefan Schaal3, Kelsey Allen1∗, Jonathan Scholz1∗
+1GoogleDeepMind,2UniversityCollegeLondon,3Intrinsic
+∗ Theseauthorscontributedequallytothiswork.
+This is the author’s version of the work. It is posted here by permission of the AAAS
+for personal use, not for redistribution. The definitive version was published in Science
+Roboticson2025-09-03,DOI:10.1126/scirobotics.ads1204. [FinalPublishedVersion]
+Modern robotic manufacturing requires collision-free coordination of
+multiplerobotstocompletenumeroustasksinshared,obstacle-richworkspaces.
+Although individual tasks may be simple in isolation, automated joint
+task allocation, scheduling, and motion planning under spatio-temporal
+constraints remain computationally intractable for classical methods at
+real-world scales. Existing multi-arm systems deployed in the indus-
+try rely on human intuition and experience to design feasible trajecto-
+ries manually in a labor-intensive process. To address this challenge, we
+proposeareinforcementlearning(RL)frameworktoachieveautomated
+task and motion planning, tested in an obstacle-rich environment with
+eight robots performing 40 reaching tasks in a shared workspace, where
+any robot can perform any task in any order. Our approach builds on
+1
+5202
+peS
+5
+]OR.sc[
+1v79350.9052:viXra
+
+===== PAGE 2 =====
+a graph neural network (GNN) policy trained via RL on procedurally-
+generated environments with diverse obstacle layouts, robot configura-
+tions,andtaskdistributions. Itemploysagraphrepresentationofscenes
+andagraphpolicyneuralnetworktrainedthroughreinforcementlearn-
+ing to generate trajectories of multiple robots, jointly solving the sub-
+problems of task allocation, scheduling, and motion planning. Trained
+on large randomly generated task sets in simulation, our policy general-
+izeszero-shottounseensettingswithvaryingrobotplacements,obstacle
+geometries, and task poses. We further demonstrate that the high-speed
+capabilityofoursolutionenablesitsuseinworkcelllayoutoptimization,
+improving solution times. The speed and scalability of our planner also
+openthedoortonewcapabilitiessuchasfault-tolerantplanningandon-
+line perception-based re-planning, where rapid adaptation to dynamic
+tasksetsisrequired.
+Summary: Training a graph neural network policy using reinforcement
+learningenablesscalabletaskandmotionplanninginmulti-robotreach-
+ing.
+INTRODUCTION
+In robotics applications such as welding (1), assembly (2), painting (3), construction (4),
+and object manipulation (5), robotic arms are programmed to perform many tasks in a
+shared workspace. To reduce the overall execution time and increase throughput, more
+robots can be placed in the same cell to perform tasks concurrently. Such high density
+setups have the potential for reduced execution time with minimal increase in cost and
+space,comparedtoduplicatingentireworkcells.
+However, coordinating multiple robots efficiently in confined spaces is both theo-
+2
+
+===== PAGE 3 =====
+retically and technically difficult because the planner must solve the task assignment,
+scheduling, and collision-free motion planning problems jointly, all of which have high
+combinatorialcomplexity,ofteninenvironmentswithcomplexobstaclegeometries. This
+work addresses this challenge in the setting where multiple robots can perform all tasks
+in any order, which represents the most challenging scenario in terms of the size of the
+searchspace.
+Finding a collision-free path in joint space that moves a robot end effector to a pose
+target is the motion planning aspect of the problem, and has been conventionally ad-
+dressed using sampling-based approaches such as rapidly exploring random trees (RRT)
+anditsvariants(6)(7). However,althoughthesesampling-basedalgorithmsaredesigned
+totacklehighdimensionalconfigurationspacesandofferprobabilisticcompleteness,their
+runtime scales exponentially in the dimensionality of the configuration space and the
+complexity of the obstacles (8). In practice, these techniques are only suitable for rel-
+atively small configuration spaces (2 or fewer robots (4)), when attempting to plan with
+allroboticsatthesametime. Onepotentialsolutionistoplanforeachrobotsequentially,
+however, this formulation introduces its own challenges as other robots would have to be
+treated as moving obstacles, which sampling-based motion planners also struggle with,
+andwouldrequiretechniquessuchasconvertingpathsofotherrobotsintosweptvolumes,
+which then unduly limits the search space of the planner and might lead to sub-optimal
+solutionsorplanningfailures.
+Similarlytothepathplanningproblem,thetaskschedulingproblem(todecidetheor-
+der in which the tasks should be done) is also polynomial space (PSPACE)-Complete (9)
+(10), formalized as the travelling salesmen problem (TSP). Even though exact solutions
+to the TSP are not computationally feasible for real world problem sizes, many approxi-
+matesolutionsexistwithvaryingoptimality/efficiencytrade-offs. Themainchallengein
+adaptingthesesolutionstotaskschedulinginourcontextisthatinsteadofhavingafixed
+3
+
+===== PAGE 4 =====
+cost to move between each pair of tasks, as is the case in the classically formulated TSP,
+thejoint-spacetrajectoriesrequiredtomovefromtasktotaskcanbemodifieddepending
+on the trajectories of other robots, and each potential trajectory has a different cost. Fur-
+thermore, there is often more than one inverse-kinematics (IK) solution per task, either
+due to the task not being fully constrained, or the robot having more degrees of freedom
+(DoF) than the task. In the case of 7-DoF robot arms, each 6-DoF task pose has up to
+an infinite number of IK solutions. A good path planning algorithm must take the entire
+sequence of tasks into account when selecting the best IK solutions to use to solve each
+task.
+The task allocation problem adds yet another layer of complexity. Finding an alloca-
+tion of tasks to robots that minimizes the total execution time is conceptually similar to
+a multi-container variant of the classical knapsack problem (11), except we do not know
+the marginal cost of allocating an additional task to a robot without solving the entire
+planningproblem,norarethecostsindependentofothertasksbeingsolvedbytherobots.
+Therefore, algorithmic solutions to the knapsack problem are not practically helpful in
+thissetting.
+As a result of the high asymptotic complexity of each of the sub-problems, it has not
+beencomputationallyfeasibletocombineexistingalgorithmswithcompletenessguaran-
+tees to jointly solve high-density multi-robot planning on real world problem sizes, due
+to their exponential scaling in the number of robots, number of tasks, and complexity of
+obstacles (12). Instead, existing approaches focus on breaking the problem down into
+manageable sub-problems, solving them one at a time, often iteratively, to generate solu-
+tionswithrealisticcomputerequirements(4). However,thisapproachsacrificespotential
+solution optimality for computational feasibility, and still does not scale to environment
+complexities of real world applications, as the current state of the art reported scalability
+to only five robots and 10 tasks, by iterating between a high level task planner and a low
+4
+
+===== PAGE 5 =====
+levelmotionplanner,withsomeheuristicsbasedonreachabilityandavailability(13). By
+necessity, industry currently relies instead on manual trajectory planning with complex
+schedules of interlocks to ensure collision-free operation. These trajectories often take
+hundreds or thousands of hours to design by hand (1), and any change to the tasks or the
+environmentrequiresatime-consumingmanualreplanning.
+To tackle this challenge, we present RoboBallet, a learned heuristics-based approach
+for a task and motion planning on randomly-generated environments, capable of plan-
+ning multi-arm reaching trajectories in environments different from those seen during
+training, with arbitrary obstacle geometries, task poses, and robot placements. Task and
+motionplanningisalargeclassofproblemsthatrequirebothhigh-leveldiscreteschedul-
+ing and low-level continuous planning to solve. In this work, we focus on the reaching
+subclass for simplicity. Specifically, we address problems where scalability and efficient
+taskschedulingisthemainchallenge,withnoimplicitorexplicittaskinter-dependencies
+and where each individual task is simple to accomplish. For extensions to manipulation
+tasksorproblemswithordering/compatibilityconstraints,seetheLimitationsandFuture
+Worksection.
+Our approach tackles the task allocation, scheduling, and motion planning problems
+jointly with no hand-designed simplifications common in existing approaches, such as
+pre-sampling a fixed number of IK solutions, pre-allocating tasks to robots based on
+heuristics, or planning sub-trajectories for one robot at a time. Our key insight is to
+adoptadeepreinforcementlearning(deepRL)approachwhichtrainsanagenttocontrol
+thearmsateachtime-step. Thisshiftsexpensiveonlinecomputationstoanofflinephase,
+amortizing and shifting the compute requirement from the planning phase to the train-
+ing phase, benefiting applications that require planning solutions on many similar setups
+or a setup with many variations. By training on configuration variations that we wish
+to support, for example robot positioning and morphology, task types, or obstacle types,
+5
+
+===== PAGE 6 =====
+RoboBallet is able to quickly generate plans for a wide range of environments and novel
+configurationsattesttimewithoutfurthertraining(Movie1). Aftertrainingwecaneither
+simply execute these controllers in the real world, or for safety we can generate the solu-
+tiontrajectorybyunrollingthepolicystep-by-stepwithaforwardkinematicsimulator,so
+itcanbeinspectedandpotentiallyprocessedfurther.
+However,naiveapplicationsofdeepRLtomulti-armtaskandmotionplanningwould
+alsofailtoscalebeyondtrivialscenes,asthescenecomplexitystillscalescombinatorially
+and this leads to exponential scaling in the required size of the underlying deep neural
+network representing the agent’s policy. The main contribution of this work is in the
+use of graphs to represent the state, and the use of graph neural networks (GNN) for RL
+policyandstate-actionvalueestimation. GNNsuseweightsharingtoallowforscalingthe
+graph size without scaling the model complexity, similarly to how convolutional neural
+networks (CNN) (14) have fixed kernel sizes independent of image sizes, and inference
+time complexity is quadratic in the number of robots - refer to the Discussion section for
+more details. The state graphs are constructed such that graph nodes represent robots,
+obstacles and tasks, and graph edges connect each task and each obstacle to each robot,
+and each robot to each other, supporting coordination amongst the robots and allowing
+each node to receive sufficient informationabout the environment to plan a collision-free
+pathtotasks(Figure1).
+Withthisformulation,RoboBalletdirectlyandsimultaneouslycontrolsmultiple(here
+up to eight) 7-Degree of Freedom (DoF) robots, coordinating an up to 56-dimensional
+configuration space, and handling up to 40 shared tasks, with completely unconstrained
+robot allocation and task scheduling. The model decides at each 100ms time-step the
+target joint velocities of all joints in all the robots, and our environment setup simply
+appliesvelocityandaccelerationclamping,stopsrobotsfromcolliding,andintegratesthe
+resultingvelocitiestogeneratejointconfigurationwaypoints.
+6
+
+===== PAGE 7 =====
+RoboBallet adopts an approach that prioritizes scalability and trades off theoretical
+guarantees, so as to enable real-world deployment on a much larger scale of problems
+(testwithuptoeightrobotsindenseenvironments)whiledemonstratingempiricallyhigh
+qualitysolutions. RoboBalletopensup newand exciting possibilitiesfor manyindustrial
+applications,suchasworkcelllayoutoptimization,fastre-planningincaseonerobotfails,
+andhandlingrun-to-runvariationsinworkpieceposeusingimage-basedposeestimation
+to capture the work piece pose for the planner, as well as environment changes using 3D
+environmentreconstructionwithcamerasorLiDARs. RoboBalletisanenablingtechnol-
+ogythatopensthedoortotheseimportantcapabilitiesthathavethusfarnotbeenpossible
+due to the high cost and latency of manual task and motion planning in the multi-robot
+manufacturingsetting.
+RESULTS
+To demonstrate the capability of RoboBallet, we trained the model over several days on
+randomly-generated workcells of different sizes in simulation, and validated the perfor-
+mance of trained models in a simulated workcell with eight robot arms, a work piece
+constructed out of aluminum struts, and 40 tasks (Movie 1). To demonstrate the feasibil-
+ityofreal-worldexecutionofourgeneratedtrajectories,amodelwithfourrobotarmswas
+trained using exactly the same framework, and we validated the generated trajectories on
+arealworkcellwithminimalpost-processing.
+We observed that our models generated high-quality trajectories in seconds and can
+effectively use many robots to shorten execution time even on the largest settings tested
+(eight robots, 40 tasks, 30 obstacle primitives), on a single GPU, in both a real and a
+simulatedmulti-armworkcell.
+Toshowcaseoneofthemostimportantcapabilitiesenabledbyafastautomatedplan-
+ner, we used RoboBallet, combined with a black box optimizer, to perform workcell
+7
+
+===== PAGE 8 =====
+layout optimization (optimizing placement of robots given fixed sets of tasks and obsta-
+cles). We saw that this optimization setup improving task execution times by up to 33%
+comparedtonon-optimizedrobotplacementsinourtestcell,onourfixedtestsetoftasks.
+The training environments had either four or eight Franka Panda 7-DoF robots: four
+mounted on a table, and an additional four mounted on the ceiling mirroring the four on
+the table in the case of eight robots (Movie 1). At the beginning of each episode, we first
+randomized the location of the robots along virtual 1.6m-long rails parallel to the side of
+the table, only rejecting configurations that are in collision at the start. Then we sampled
+and placed 30 cuboid obstacles with randomly generated positions and orientations, only
+rejecting obstacles that would be in collision with the robots in their start configurations.
+Next, we uniformly sampled tasks on the surfaces of the obstacles with a small offset
+away from the surfaces, where each task is a position and an orientation which a robot
+end-effector must reach. We then tried to generate IK solutions from each robot to the
+task pose, and rejected the task if it does not have at least one collision-free IK solution
+from at least one robot. Information about the IK solutions and reachability were not
+giventothemodel.
+In the motion planning literature, the execution time (the durations of trajectories)
+is the primary metric to be optimized for. However, as no published approach exists
+that can scale to our problem sizes in the multi-arm task and motion planning setting
+with realistic execution time, we provide a comparison against a baseline method for
+trajectory optimality in a simplified setup. This is given in the Optimality of generated
+trajectoriessub-section. TherestoftheRESULTSsectionreportsonthescalabilityand
+generalizability of the algorithm on the full problem. For a qualitative evaluation, please
+refertoMovie2aswellasSupplementaryVideosS1-S4showinggeneratedtrajectories.
+8
+
+===== PAGE 9 =====
+Optimality of generated trajectories
+In both real-world applications and academic benchmarks, trajectories are most com-
+monly evaluated by their time cost (duration). In this section, we tested our approach on
+asetofsmallerandsimplifiedproblemswherewewereabletogeneratenear-optimaltra-
+jectory solutions through exhaustive search and pre-assignments of tasks to robots. The
+pre-assignment is necessary as exhaustively testing all possible allocations in addition to
+schedulesisnotcomputationallyfeasibleforallbutthesmallestproblems.
+Specifically, we generated 10 sets of 20 tasks, where each set contains five tasks for
+each of four robots. We filtered the sampled tasks to ensure that they can each only be
+reached by one robot. To generate solutions that are as close as possible to optimal to
+compare against, we needed to tackle the same four challenges that our model needs to
+tackle simultaneously - task allocation, task scheduling, IK solution selection, and mo-
+tion planning. Optimal task allocation is ensured by problem design (only one allocation
+is possible). Optimal task scheduling is done by exhaustively testing all possible task
+schedules. In the case of 7-DoF robot arms, each 6-DoF task pose has up to an infi-
+nite number of IK solutions when poses are within the feasible reachability workspace,
+and choosing good IK solutions in the context of each trajectory is also important in
+minimizing total trajectory cost. We present multiple minimum costs based on different
+numbersofIKsolutionssampled(andexhaustivelytested)tocompareagainst. Finally,as
+a computationally-feasible optimal motion planning algorithm for 7-DoF does not exist,
+we used RRT-Connect (15) with shortcutting, which is a widely-used motion planning
+algorithm known for generating low cost trajectories in practice. We first planned for
+each robot separately, then, for each task set, we took the cost of the longest single-robot
+sub-trajectoryasthecostofthemulti-robottrajectory.
+In Figure 2, we first showed that with a random task schedule for each robot, the
+trajectory costs are much higher than with optimal task scheduling, demonstrating the
+9
+
+===== PAGE 10 =====
+importance of good task scheduling even in this simplified setting. Then we showed that
+by increasing the number of IK solutions sampled (and selecting the best IK solution for
+eachtaskineachtrajectory),thetrajectorycostsalsodecreasedsubstantially,demonstrat-
+ing the importance of choosing good IK solutions. Finally, we showed that RoboBallet
+generated trajectories with costs that are competitive with the baseline approach at 8 IK
+samples per task. These results showed that although an RL-based approach is not able
+to offer the probabilistic-completeness that sampling-based methods do, the costs of tra-
+jectories generated in our problem settings are comparable with our baseline results in
+practice. The baseline also uses orders of magnitude more compute and relies on several
+simplifyingassumptions,unlikeRoboBallet.
+There are two notable differences between the baseline and RoboBallet setups that
+need to be taken into account while interpreting these results. Firstly, the RRT-Connect
+algorithmbuildsatreefromboththestartandthefinishposes,generatingavalidpaththat
+puts the end effector at exactly the goal pose, whereas our approach uses a tolerance of
+2.5 cm and 15◦. In a real-world application, our approach would integrate a linear driver
+to achieve final docking. This would be implemented as part of the environment, where
+the RL agent only receives a reward if the final docking is successful, ensuring that the
+agent chooses solution poses where the final docking is feasible. This is excluded from
+the current study for simplicity, and its inclusion would result in a marginal increase in
+trajectory costs for RoboBallet. Secondly, the RRT-Connect results are generated with
+each robot in isolation (other robots removed), whereas RoboBallet moves all robots at
+the same time. This means that the RRT-Connect results here ignore potential collisions
+between robots during task execution. If collisions did occur in practice when all robot
+trajectories are executed simultaneously, this would require adjusting task sequences to
+createacollision-freemulti-robottrajectory.
+10
+
+===== PAGE 11 =====
+Trainingtimescalinginthenumberofrobotsandtasks
+As discussed in the Introduction, classical approaches scale exponentially in the number
+of robots and number of tasks, and this prevents them from being applicable to large
+settings. In Figure 3, we demonstrated that our approach scales much more favorably at
+training time. Quadrupling the number of tasks only required marginally more training
+steps to converge, despite the 4× difference in the number of tasks, and therefore in the
+difficultyoftheschedulingproblem. Notethatthisdoesnotcorrespondtoequalamounts
+of computation. The number of edges in our scene graph is linear in the number of
+tasks, and therefore, each training step takes up to 4× more compute in the 40 tasks case
+comparedtothe10taskscase.
+The second important aspect of computational scalability pertains to the number of
+robots. Similarlytothescalingwithnumberoftasks,wesawthatthetrainingcurvescon-
+verged at a similar number of training steps. The theoretical asymptotic time complexity
+is O(N 2), as the robot nodes are fully connected with each other for coordination.
+robots
+In practice, quadratic scaling here is not a problem as there is an inherent limit in the
+densityofplacementofrobots,beyondwhichtherewouldbenobenefitinexecutiontime
+as it becomes more and more difficult for the robots to avoid one another. For very large
+workcells with more than a dozen robots, the robots would be positioned such that they
+wouldnotallhaveoverlappingworkvolumes. Iftworobotsdonothaveoverlappingwork
+volumestheydonotneedtocoordinatewitheachother,astheycannotcompletethesame
+tasks nor collide with each other. Therefore, in the asymptotic case, assuming we have a
+limiting density in placement of robots, and add more robots by expanding the workcell
+without connecting robots that do not have overlapping work volumes, the algorithm’s
+asymptotictimecomplexityfallsbacktoO(N ).
+robots
+In practice, due to the performance characteristics of GPUs, the run-time differences
+are even smaller than suggested by the asymptotic complexity. In our case, each training
+11
+
+===== PAGE 12 =====
+steptook33millisecondsforthefourrobotand10taskscase,52millisecondsforthefour
+robots and 40 tasks case, and 80 milliseconds for the eight robots and 40 tasks case, with
+a batch size of 128 state transitions per training step. Figure 3 shows the training curves
+withthreedifferentconfigurations-fourrobotswith10versus40tasks,and40taskswith
+fourversuseightrobots.
+Inferencetimescaling
+At inference time, even the largest setup with eight robots and 40 tasks only took about
+0.3 milliseconds per planning step on an NVIDIA A100 GPU, allowing for greater than
+300x real-time planning at 10 Hz time-steps. On a single Intel Cascade Lake CPU core,
+each step takes about 30 milliseconds, which is still 3x faster than real-time with 10 Hz
+time-steps. Theplanningprocessconsistsofoneinferenceandonecollisioncheckforthe
+entiresceneateachtime-step.
+Efficientuseofmultiplerobots
+Another important aspect of scalability is the reduction in task completion time as the
+number of robots increase. The ability to control more robots is only meaningful if the
+controllerisabletosolvetasksfasterwhengivenmorerobotstouse. Forthisexperiment,
+we first randomly sampled 10 sets of robot placements, each with four robots - two on
+either side of the table, and 2 on either rail on the ceiling. For each set of placements,
+wesampledasetof20tasksthatcanbesolvedusingthosefourrobotsinthoserandomly
+sampled placements. These sets of tasks made up the evaluation configurations, each of
+whichisatasksetthatisguaranteedtobesolvableusingfourrobots. Then,weperformed
+experiments to find the shortest trajectory lengths we can generate for each evaluation
+configuration using four, five, six, seven, and eight robots. For each number of robots
+and evaluation task set, we performed placement optimization (see Workcell layout op-
+timization) to find the best placements for the given number of robots and set of tasks,
+12
+
+===== PAGE 13 =====
+and recorded the minimum trajectory length achieved. Figure 4 shows the best execution
+time achieved using four to eight robots with optimized placements for each evaluation
+configuration. The plot shows strong execution time scaling from four to eight robots,
+with the average execution time reducing from approximately 7.5s using four robots, to
+4.5susingeightrobots(areductionof60%). Thisisapproximatelyoptimalscaling,given
+that in the four robots case, with uniform task distribution, each robot needed to perform
+fivetasks,whereasintheeightrobotscase,fouroftherobotsneededtoperformtwotasks,
+andtheotherfourneededtoperformthreetasks.
+Generalizability to hand-designed environments
+Our models were trained with randomized robot placements, randomized obstacles, and
+randomized tasks to enable maximum flexibility at evaluation time. Movie 1 shows the
+evaluation setup, where the obstacle is a hand-designed shape made out of aluminium
+struts, robot placements are fixed to the locations in our real test workcell, and the tasks
+are randomly sampled on the faces of the obstacle. We generated 10 sets of 40 tasks for
+evaluation, which are not used in training. Panels C and D in Figure 3 show performance
+ontheseevaluationconfigurationscomparedtothetrainingenvironment,overthetraining
+process. Our results show that the model, trained on randomly generated environments,
+cangeneralizeverywelltoanunseenhand-designedevaluationcell.
+Workcell layout optimization
+Afasttaskandmotionplannerenablesusecasesthatarenotcurrentlypossiblewithman-
+ual planning. One such use case is workcell layout optimization. In this experiment, we
+trained the model on fully randomized environments as described above, and used the
+Google Vizier (16) black-box optimizer with a modified Gaussian process bandit algo-
+rithm (17) to find the best placement of robots to achieve the shortest execution time on
+each of the 10 sets of fixed evaluation tasks. Figure 5 shows the execution time improve-
+13
+
+===== PAGE 14 =====
+ments from the optimized placements compared to the common default placements with
+onerobotateachcornerofthetable,aswellasthebreakdownoftimespentoneachtask
+by each robot, both with motion plans generated using RoboBallet. We see that there
+is universal improvement in trajectory execution time over all evaluation configurations,
+and that the improvement comes primarily from the more even redistribution of tasks to
+robots,andsecondarilyfromreducedmotiontimetoreachthetaskposes. Insetupswhere
+thetaskcompletiontimeislongrelativetothemotiontime,andthereforetheevendistri-
+butionoftasksismorecrucial,thebenefitofplacementoptimizationwouldbeevenmore
+pronounced. We chose to use a dwell time of 0.5s (simulating task completion time) at
+each task here to show the result on a more balanced setup where both motion time and
+taskcompletiontimecontributesubstantiallytothetotalsolutionlength.
+DISCUSSION
+Our results demonstrate that graph neural networks combined with reinforcement learn-
+ing enable efficient solutions to the joint problem of task allocation, scheduling, and mo-
+tion planning. Although the conventional sampling-based approaches offer probabilistic
+completeness – a valuable property in certain contexts – our approach is able to scale
+to much larger real-world problem sizes, delivering high quality solutions with minimal
+computation requirements, especially at evaluation time. This trade-off between theo-
+retical completeness and scalability is critical for practical applications in large-scale,
+dynamicenvironments.
+The high scalability of our method comes from the fact that in terms of model com-
+plexity of our learned functions, the network only has to learn the interactions between
+different types of nodes (tasks to robots, obstacles to robots, and robots to robots) once.
+ThisresultsinO(1)scalinginmodelcomplexity(modelsize)withrespecttothenumber
+of robots, number of tasks, and complexity of obstacles. This means that theoretically,
+14
+
+===== PAGE 15 =====
+the amount of training data needed does not scale with the size of the environment, and
+weobservedthattobebroadlytrueinourexperiments. Intermsofasymptotictimecom-
+plexity, computation is dominated by the edge processing, which is proportional to the
+number of edges. We have N ×N robot-to-robot edges, N ×N task-to-
+robot robot robot task
+robot edges, and N ×N robot-to-obstacle edges, for a total time complexity
+robot obstacle
+of O(N 2 + N N + N N ). This complexity is linear in both number
+robot robot task robot obstacle
+of tasks and number of obstacles, and quadratic in the number of robots, which is man-
+ageable due to the inherent limit in how many robots can be usefully placed in the same
+space.
+A fast and automated task and motion planner enables many new use cases. As an
+example that we explored in this work, we used the planner to design the layout of new
+robot workcells by running a black-box optimizer on top of the planner, to find the best
+robot placement for each set of tasks. The cost of robots and floor space is one of the
+primary limiting factors in many manufacturing setups, and our results show that we are
+able to substantially reduce the execution time of each of our evaluation configurations
+by performing layout optimization. With our reinforcement learning setup, the reward
+function can easily be modified to incorporate different optimization objectives with dif-
+ferent importance. As an example, for our demonstrations on real robots, we trained the
+model with an additional reward term for returning to the start position at the end of the
+episode using Euclidean (L2) norm in configuration space from the start configuration,
+only activated once all tasks are solved. We also used a weak penalty term based on
+squaredjointspaceacceleration,todiscouragesuperfluousmovementsandunnecessarily
+extreme accelerations. Robotic applications often have unique requirements, and with an
+RL formulation, we only need to design a cost function to reflect them, which is often
+much easier thandesigning behaviours, making RL-based systemsmore easily adaptable
+todifferentrequirementscomparedtobothhand-codedsystems,andsupervised-learning
+15
+
+===== PAGE 16 =====
+basedsystemslearningfromeitheranalgorithmicplannerorhumandemonstrations.
+As another example use case, in situations where assembly line halts due to robot
+failuresarenotacceptable,theonlystrategycurrentlyavailableintheindustryistocreate
+fail safe motion plans with each robot removed, which is extremely costly in the manual
+labour required to design these plans, and not scalable to more than one robot failure per
+cell. With our approach, the trained model can either generate the backup trajectories
+ahead of time, or as the failures happen, with minimal downtime. In case the remaining
+robotscannotcontinuetocoverallthetasks,butatleastsomeoftherobotscanbemoved
+(e.g. along linear rails), the model can also be used, with layout optimization, to quickly
+determinetheoptimalnewplacementsfortheremainingrobots.
+In terms of real world execution of the generated trajectories, although the models
+alreadyrespectjointvelocityandaccelerationconstraints,itwouldbeprudenttoperform
+post-processing on the generated trajectory for smoothing and for compliance with more
+complex constraints such as jerk and torque. Movie 2 shows trajectories generated by
+the model post-processed by 5-th order spline interpolation to 1 kHz running on Franka
+Panda robots. In this case the network has also been trained to respect a 1.0 cm collision
+marginforadditionalsafety.
+High density robotic task and motion planning for reaching is a problem that expert
+humans can manually solve at great time investment and man-power costs, using hu-
+man experience and intuition to navigate the huge combinatorial search space. But this
+problemhasproventobeverychallengingforautomatedalgorithmicsolutions. Machine
+learningprovidesmethodstoimitatehumanintuitionthatishardtoexpressashand-coded
+heuristics. However, a naive machine learning-based solution would suffer the same fate
+of combinatorially increasing cost, if the model architecture does not take into account
+the relational inductive biases that can be exploited to reduce the required learning ef-
+forts, and improve generalization. Our combination of a structured state representation
+16
+
+===== PAGE 17 =====
+and a model learning approach that exploits the structure mirrors how expert humans
+solvethisproblemusingtheirintuitiveunderstandingoftheconstructionoftheproblem.
+The physical world is inherently structured, and one of the most intuitive computa-
+tional representations of those structures is as graphs. In our case, we chose to represent
+thesceneasagraphmadeoutofrobots,tasks,andobstaclesnodes,exploitingthefactthat
+eachtypeofinteraction(e.g. drivingarobottoatask,oravoidinganobstacle)onlyneeds
+to be learned once, regardless of the complexity of the scene. This gives us better data
+efficiency, as well as fewer parameters to learn, compared to naive network architectures
+thatdonotexploittheseinductivebiases. Thefactthatwecanlearnfromeveryinteraction
+of the same type (e.g. robot to task) to train one fixed size function turns the challenge
+ofcombinatorialcomplexityintoanadvantage,andgivesustheabilitytoefficientlytrain
+smallandhighqualitymodelsthatdonotover-fittothetrainingdata.
+Limitations and future work
+In practical applications, the key challenge we identified in task and motion planning for
+dense robotics is to achieve scalability, and it is the main factor preventing existing so-
+lutions from being applicable to real-world applications. Our approach is demonstrated
+onageneralreachingsettingandaformulationwhereanyrobotcancompleteanytaskin
+any order within a shared workspace. To specifically focus on the scalability challenge,
+the configuration in this paper represents the largest search space, allowing us to tackle
+the fundamental scalability issues before introducing additional constraints. In practi-
+cal/industrialapplications,thereareoftenconstraintssuchasinter-taskdependenciesand
+heterogeneous robot capabilities which are not considered in this work. Our approach
+could be extended to handle these constraints, for example, by disabling edges between
+incompatiblerobotsandtasks,oraddingedgesbetweentaskstosignaldependencies. The
+resulting problem is theoretically simpler to solve than the fully unconstrained problem,
+17
+
+===== PAGE 18 =====
+but this is to be demonstrated in future work. Similarly, on the motion planning level,
+we chose the abstract setting where the tasks are fully constrained end-effector poses,
+which makes motion planning the most constrained and difficult. In many settings such
+as spot-welding or painting, the task poses are only semi-constrained, e.g., some rota-
+tional constraints of the end-effector in spot welding are soft-constraints. We believe this
+can be accomplished by augmentation of the reward function, and that is also left to be
+demonstratedinfuturework.
+The favorable scaling properties demonstrated in this paper are sufficient to enable
+many applications and industrial use cases, but if scalability to even larger settings is
+required, it would be computationally more efficient to apply some heuristics to prune
+graph connectivity. For example, a pre-processing step can determine reachability be-
+tween all robot and task pairs, and edges are only added where a robot can reach a task.
+ThistakesO(N N )time,andwouldnotincreasethetimecomplexityoftheoverall
+robot task
+algorithm. Similarly,wherearobot’sworkvolumedoesnotoverlapwithanobstacle,the
+robot can never collide with the obstacle, and the pair would not need a connecting edge.
+We did not implement these simple optimizations as we wanted to explore the limit of
+machine learning and keeping the algorithm as simple and generally applicable as possi-
+ble,butinareal-worldapplicationitwouldbeprudenttoincludethem. Agraphattention
+mechanism(18)mayalsoimprovetraininginverylargecellstoautomaticallyreducethe
+relevantpairsofentitiesthenetworkhastoconsider.
+For simplicity we chose a minimal representation of obstacles – cuboids. Although
+this works well for our evaluation environments, it may not be suitable for environments
+where most obstacles cannot be decomposed into a reasonable number of cuboid shapes.
+Inthatcase,andespeciallyiftherobotsmustgetveryclosetotheobstacles(e.g.,forspot-
+welding), it may be beneficial to add more primitive types, and pick the best primitive
+type for each decomposed obstacle component. This approach would require an adjust-
+18
+
+===== PAGE 19 =====
+ment in training to randomly place obstacles of all primitive types. Another possibility
+istosupport arbitrary polyhedronsbyrepresentingthemasgraphs themselves,andusing
+anothergraphneuralnetworktosummarisetheirpropertiesintofixedlengthembeddings
+tobeusedinthemainneuralnetworks. Theembeddingandpolicy/valuenetworkscanbe
+trained end-to-end to ensure that the embeddings capture useful information for motion
+planning.
+Toclearlyillustratethecorecapabilitiesofourapproach,wefocusonreachingtasks.
+However,thealgorithmcanbereadilyextendedtomorecomplexoperations,suchaspick-
+and-place tasks. One possible formulation is to factor pick-and-place tasks into separate
+picking and placing task poses, adding and removing task dependencies and compatibil-
+ity as required using edge features in the state graph, and have the simulator attach and
+detach objects from end effectors where necessary. In this formulation, a separate con-
+troller or a grasp pose predictor is required to generate feasible pose targets for picking
+up arbitrary objects, both at training time and at inference time. Extension to manip-
+ulation tasks presents further challenges, including object collisions, robot-environment
+constraints,andocclusionhandlinginmulti-robotcoordination,requiringfutureworkon
+bothalgorithmicdevelopmentandexperimentalvalidation.
+Going beyond existing capabilities into potential future applications, although our
+method is more than fast enough at inference time for online planning, online planning
+comes with other challenges such as perception and robot trajectory tracking accuracy
+without post-processing. Solving these issues, together with our fast planner, would en-
+ableindustrialcapabilitiesthatarenotcurrentlyavailable,andwouldbeavaluableexten-
+siontothiswork.
+Asanextensiontoourworkcelllayoutoptimizationexample,usingRoboBalletcom-
+binedwithablack-boxoptimizerastheouterloop,adesignercanbeuseittoquicklyfind
+optimal number, types, and positioning of robots in a workcell. For example, they may
+19
+
+===== PAGE 20 =====
+need to make a decision between using a 6-DoF robot mounted on a linear rail, versus a
+7-DoF robot, or maybe a heterogeneous team of robots. In this paper, we have presented
+a simplified version where only the placements are optimized. If the choice of robots is
+also to be optimized, the model would be trained with robot morphology randomization
+attrainingtime,inadditiontotheotheraxesofrandomization,sothattheresultingmodel
+wouldbecompatiblewithmultiplerobotmorphologies.
+Finally, bi-manual manipulation is the most natural way for humans to interact with
+the environment, and enables capabilities that are out of reach of single manipulators.
+One of the main challenges in multi-arm manipulation is the combinatorial complexity
+in performing motion planning in such a high dimensional action space. Our approach
+showsthatthisscalabilitycanbeachievedusingastructurednetworkarchitecture,which
+canprovidemoreinsightsandpaveawaytodevelopfuturetechnologiesinbi-manualand
+multi-manualtasksettings,extendingthenatureofmulti-armcoordinationfromcollision
+avoidance, which is the focus of our work, to cooperative task completion in many other
+domainsofrobotmanipulation.
+Inthisworkwepresentedamethodformulti-robottaskandmotionplanning(demon-
+strated on but not fundamentally restricted to reaching) that is able to perform automated
+planningonindustrial-scaleworkcells,ataskthatiscurrentlyperformedmanuallyatgreat
+cost and great latency. We showed that a fast planner like ours not only allows for accel-
+erating this process, but also makes new capabilities such as workcell optimization and
+onlineplanningfeasible.
+MATERIALS AND METHODS
+Our goal is to train a neural network-based controller that, given the states of all robots,
+tasks, and obstacle primitives, will generate a set of joint velocities for each robot such
+that,whenfollowedovertime,producesthemostefficienttrajectorytosolveallthetasks.
+20
+
+===== PAGE 21 =====
+To that end, we designed a reinforcement learning formulation, where the observations
+are represented as graphs in which nodes represent robots, tasks, and obstacle primitives,
+and edges represent the relationships between them (e.g. relative-pose). The trained
+policy network is a graph neural network (19) that takes the observation graphs as input,
+and produces commanded joint velocities for all robots at each time-step. This in effect
+allowstheagenttoreasonrelationallyandcombinatorially,whileonlytakinginrawstate
+as inputs. The joint velocities are integrated to produce next robot configurations, except
+wherethecommandedvelocitieswouldcauseacollision,inwhichcasethejointvelocities
+for the robot is zeroed. The agent is rewarded for solving tasks, and avoiding collisions.
+We use a slightly modified asynchronous version of the TD3 (20) RL algorithm to train
+the policy network as well as two auxiliary discounted state-action return prediction Q
+networks, also known as critics. The overall training and evaluation setup is shown in
+Figure1.
+Reinforcement learning setup
+Environment
+The environment is implemented using a kinematic simulator. Each action applied ad-
+vances the simulation by 0.1 seconds, and each action consists of desired joint velocities
+for all joints of all robots. We apply acceleration and velocity limiting based on robot
+kinematic limits. A task is considered solved if the end effector of a robot moves to
+within an Euclidean distance of 2.5 cm and angular distance of 15◦ of the task pose. Al-
+though this may seem coarse, there is a trade-off between tolerance and learning speed,
+andinpractice2.5cmiscloseenoughtogenerategoodplanswhichcanbepost-processed
+to arbitrary precision. When a task is solved, the solving robot is frozen for 0.5 seconds
+dwell timeto simulate performingsome work atthe site, andalso to encourageeven task
+distribution between robot arms. If the joint velocities generated for any of the robots
+21
+
+===== PAGE 22 =====
+would cause it to go into collision with itself, another robot, or the environment, the
+joint velocities for the robot in question is zeroed, and thus the robot stands still for that
+time-step. Therefore, the environment does not allow for collisions. This is a desirable
+property for transfer to real world setups where collisions must be avoided at all costs.
+We use a collision penalty to discourage the policy from generating joint velocities that
+wouldcausecollisions(seethesectiononbelowonrewardsformoredetails).
+Observation
+We represent environment states as graphs, with robots, tasks, and obstacle primitives as
+nodes. Theprimarybenefitofusingthisstructuredrepresentationratherthansimplyflat-
+teningthestateinformationintoavectoristhatitprovidesawaytoincorporaterelational
+information between entities in a reusable way, and allows the network to reason about
+them relationally. For example, the model only has to learn to reason about relative-pose
+between a robot and a task once, and it automatically transfers via the graph to all com-
+binations of robots and tasks. By contrast, conventional architectures would be forced
+to discover these relationships for every combination of entities, leading to exponential
+computeandmemoryscaling,aswellaspoordata-efficiency.
+In GNNs edges can be directional – we use bi-directional edges between robot nodes
+to allow for collision avoidance and coordination, whereas uni-directional edges from
+the task nodes and obstacle nodes to robot nodes give the necessary information to robot
+nodes for motion planning. The directionality of edges determine how information flows
+duringthegraphinferencestep,andourchoicewasdesignedtopropagateinformationto
+therobotnodestoallowreadingouttheactionsforeachrobot.
+Obstaclerepresentation
+Our goal is to train a generalised planner that can plan in environments it has not seen
+during training, and supports obstacles with arbitrary geometries. That requires breaking
+22
+
+===== PAGE 23 =====
+obstacles down to primitives, where each primitive can be added to the graph as a node.
+Duringtraining,wegeneratecuboidobstaclesofrandomsizes,positions,andorientations
+to add to the graphs as obstacle nodes, filtered only to exclude collisions between them
+andtherobotsintheirinitialposes.
+At evaluation time with externally-defined meshes as obstacles, the obstacle meshes
+aredecomposedintoapproximateconvexhulls,andtheorientedboundingboxesofthose
+convex hulls are used as obstacle nodes (see Figure 6). The approximate convex decom-
+positionisperformedusingtheV-HACDlibrary(21),whereastheorientedboundingbox
+search uses our implementation of the algorithm described in (22), which consists of a
+combination of genetic and Nelder-Mead (23) algorithms to efficiently find the best rota-
+tionforminimumvolumeboundingboxesthroughunconstrainedoptimizationonthe3D
+rotation group SO(3). Since each cuboid has four equivalent representations that can be
+created by exchanging axes and making the corresponding change in pose, we randomly
+selectbetweentherepresentationsateachtime-stepasasimpleaugmentation.
+Tasksampling
+At training time, the tasks (desired end-effector poses), are sampled uniformly in posi-
+tion from the surfaces of the obstacle cuboids, and in orientation randomly such that the
+desired orientation corresponding to the end effector direction is maximally 22.5◦ from
+the normal direction of the face (that is, to complete the task, the end effector will be
+pointing approximately into the obstacle). At evaluation time, the tasks are generated
+in the same way on the externally-defined obstacle geometry. We check that each task
+pose has at least one collision-free IK solution from one robot. For efficiency we are not
+verifying that there is a collision-free path from the start position to the task pose, only
+that a collision-free IK solution exists. Therefore, some of the tasks may not have a valid
+path solution. The IK solutions are not stored and no information from this task filtering
+23
+
+===== PAGE 24 =====
+processisusedinthetrainingprocess.
+Nodefeatures
+Theenvironmentobservationsareintheformofgraphs,whererobotandtasknodeshave
+different features, whereas obstacle nodes have no node features. The node features for
+different types of nodes are then concatenated in a block-diagonal fashion to create the
+combinednodefeaturesforthescenegraph.
+For each robot, the robot node consists of the joint configuration for each of the 7
+DoF of the robot, joint velocity for each DoF, and dwell time remaining which is non-
+zeroiftherobothasreachedataskpose,andisexecutingthetask(wefreezetherobotin
+thetaskposefor0.5secondsdwelltimetosimulateexecutingsometaskatthesite).
+Each task node consists of a single feature: task status that is recording whether a
+taskhasbeensolved.
+Edgefeatures
+Edge features encode relative information between each pair of nodes where an edge
+exists. Similarly to the node features, we have different edge features for each edge type.
+In a graph net, edges are directional and represent direction of information flow, and we
+use “sender” and “receiver” to denote the vertices of an edge relative to the direction of
+information flow. All poses are encoded using a 3D translation and a 6D representation
+oftherotation(24).
+Therobot→ robotedgesencodethesendingrobotbase poserelativetothereceiving
+robottippose. Thetask→robotedgessimilarlyencodethetaskendeffectorposerelative
+to the receiving robot tip pose. Finally the obstacle → robot edges have the following
+features: centroid translation of the obstacle primitive relative to the receiving robot
+tip pose, and rotation matrix of the obstacle primitive relative to the receiving robot tip
+pose, with each basis vector scaled by the corresponding span of the primitive in that
+24
+
+===== PAGE 25 =====
+direction.
+Globalfeatures
+The global features of the graph consist of the following: episode time normalized to
+timeout, the episode time at which we terminate the episode if the tasks have not been
+completed,andthecurrentscoreasdefinedintheRewardsection.
+Reward
+To calculate the reward for a step we first calculate a score for the state, which is simply
+thefractionoftasksthathavealreadybeensolved(Eq. 1),
+N (s)
+done
+S(s) = . (1)
+N (s)
+total
+Therewardconsistsoftwocomponents. Thefirstcomponentisthedifferenceinscore
+betweenthenewstateandthepreviousstate(Eq. 2),
+R (s,a) = S(s+a)−S(s). (2)
+score
+Thesecondcomponentisapenaltyforactionsthatwouldhaveputtherobotsincolli-
+sion(ifitwasnotstoppedbytheenvironment). Thisisthenumberofrobotsthatwouldbe
+putincollision,scaledbyacoefficientC (Eq. 3). Althoughintheory,wedonotneedto
+col
+add an additional penalty for collisions, as the increase in execution time, combined with
+the discounting, would encourage the agent not to command joint velocities that would
+cause collisions, which are not optimal. However, in practice, adding an explicit penalty
+forcollisionsiseffectivetobothreducecollisionsandimprovesolutionexecutiontime:
+R (s,a) = C N (s,a). (3)
+collision col robotscolliding
+Thetotalrewardisthesumofthetwocomponents(Eq. 4),
+25
+
+===== PAGE 26 =====
+R(s,a) = R (s,a)+R (s,a). (4)
+score collision
+HindsightExperienceReplay
+As the reward as specified above is sparse, it is unlikely that an RL agent early on dur-
+ing the training process would be able to find good rewards through random exploration.
+The conventional solution to this problem is to engineer a shaped reward - by giving
+partial credit when the agent moves robots closer to completing tasks. However, design-
+ing a good shaped reward that encourages fast and reliable learning is not trivial, and is
+also specific to the type of task being performed. Hindsight experience replay (HER), as
+proposed in (25), provides another solution to the sparse reward problem. With HER, in-
+stead of providing partial credits to aid learning when the agent is not yet reaching tasks,
+with each failed episode, we also generate a corresponding imaginary episode where we
+move a randomly selected subset of tasks to randomly selected points of the robot tra-
+jectorieswithintheepisode,thereforeprovidingpositivetrainingepisodesthatinessence
+shows the learner that it would have been a successful episode, if the tasks were actually
+alongtherobottrajectoriestheagentgenerated. Thisprovidesrichtrainingsignalswitha
+healthy mix of successes and failures, for efficient learning. Please refer to (25) for more
+detailsonthegeneralconceptofHER.
+In our experiments we found that HER performs approximately as well as even a
+well-tuned shaped reward, so we relied entirely on HER for the experiments above for
+simplicity.
+ModifiedTwin-DelayedDeepDeterministicPolicyGradient(TD3)
+TD3 (20) is an RL algorithm based on the deterministic policy gradient algorithm (26)
+in an actor-critic framework, where two networks are trained simultaneously - a policy
+networkπ(s)thatpredictsthebestactiontotakefromastate,andacriticnetworkQ(s,a)
+26
+
+===== PAGE 27 =====
+thatpredictsthediscountedtotalfuturereturn(Q-value)givenastateandanactiontaken
+inthatstate. ThepolicynetworkistrainedtoproduceactionsthatresultinahighQvalue,
+π(s) ⇒ argmax Q(s,a), (5)
+a
+andthecriticnetworkistrainedtopredictthesumoftheimmediaterewardfromapplying
+action a in state s and the discounted Q-value from the resulting state s′, with the best
+action in that state. Since we do not know the best action in state s′, we use the output of
+thepolicynetworkπ(s)asanapproximation,
+Q(s,a) ⇒ r(s,a)+λQ(s′,π(s′)), (6)
+where (s,a,r,s′) is a transition from applying action a to state s, arriving at state s′ with
+rewardr,andλisthediscountfactor.
+DeterministicpolicygradientalgorithmsareanewerclassofRLalgorithmswherethe
+policy network predicts an action directly, as opposed to a distribution over actions that
+would be predicted by policy networks in earlier stochastic policy algorithms. They are
+moreefficienttotrain,butarepronetogetstuckinlocalminima. TD3isthecurrentstate
+of the art of a lineage of deterministic policy gradient algorithms that each added some
+tweaks to stabilise training. We refer the reader to (20) for a thorough description of the
+algorithm.
+In our implementation of TD3, we removed the delayed target network updates for
+simplicity, as similarly to what the authors reported, we found the stability contribution
+of the delayed updates to be minimal, and the benefit is mainly a computational one.
+However, as our network architecture is much more complex, the target network updates
+donotconstituteanotablepartofthecomputerequirement.
+We also decoupled critic and policy Polyak averaging (27) constants so they can be
+tuned independently. On the actor side, we introduced exponential decay in exploration
+27
+
+===== PAGE 28 =====
+variance, to encourage strong exploration in the beginning, and more accurate task solu-
+tions later on in the training process. Similarly we introduced two exponential decays -
+λ andλ forthepolicyandQ-functionlearningrates,respectively.
+ηπ ηQ
+Network architecture
+The system consists of three learned functions - two Q-value estimators, and a policy
+function. AllthreefunctionsuseagraphneuralnetworkGNNattheircore,withthesame
+architecture,butinitialisedandtrainedindependentlywithoutweightsharing.
+Graphneuralnetworkcore
+ThecoreGNNtakesasinputgraphGwithnodesN withfeaturesmatrixG ,edgesEwith
+n
+features matrix G , and graph-global feature vector G , and produces an output graph G′
+e g
+similarly with node, edge, and global features G′ , G′, and G′. The GNN contains three
+n e g
+learned update functions - a node update function U , an edge update function U , and a
+n e
+globalupdatefunctionU . Inallofthefollowingequations,⊕denotesconcatenation.
+g
+The GNN first gathers, for each edge e ∈ E, the sending and receiving node features
+G [n ] and G [n ] (where n is the sending node, and n the receiving node), edge fea-
+n s n r s r
+turesG [n → n ],andglobalfeaturesG ,andconcatenatesthemforinputintotheedge
+e s r g
+updatefunctionU ,whichgeneratesnewedgefeaturesG′ fortheoutputgraph(Eq7):
+e e
+G′ = U (G [n ]⊕G [n ]⊕G [n → n ]⊕G ) ∀e(n → n ) ∈ E. (7)
+e e n s n r e s r g s r
+Then,foreachnoden ∈ N,alltheedgeoutputfeaturesforedgescomingintothenode
+areelement-wiseaggregatedbysummationtogenerateanaggregatedviewofinformation
+arriving into the node. This is concatenated with the node input features and the global
+input features, and passed as input into the node update function U , which generates
+n
+nodeoutputfeaturesG′ (Eq8):
+n
+28
+
+===== PAGE 29 =====
+(cid:88)
+G′ = U (( G′[e])⊕G [n]⊕G ) ∀n ∈ N. (8)
+n n e n g
+e∈E(∗→n)
+Finally,theglobalupdatefunctionU takesasinputtheaggregatednodeembeddings
+g
+and edge embeddings, as well as the input global features G , and generates new global
+g
+embeddingsG′ (Eq9):
+g
+(cid:88) (cid:88)
+G′ = U ( G′ [n]⊕ G′[e]⊕G ). (9)
+g g n e g
+n∈N e∈E
+In the discussion below we use Core(G ,G ,G ) to denote the operations in Eq 7, 8,
+n e g
+and9aboveforbrevity(Eq10):
+G′ ,G′,G′ = Core(G ,G ,G ). (10)
+n e g n e g
+Formorethoroughintroductiontographneuralnetworks,pleasereferto(19).
+Criticnetworks(Q-Valueestimators)
+ThetwoQ-valueestimationnetworkshaveidenticalarchitecture. Givenastateswithfea-
+tures encoded in graph tuple (G ,G ,G ) and an action a, the Q-networks first concate-
+n e g
+natestheaction(commandedjointvelocities)withthecorrespondingrobotnodefeatures,
+andthenewnodefeaturesareembeddedintoahigherdimensionalembeddingspaceusing
+nodeembeddingfunctionE toproducethenodeembeddinginputstothecoreGNN.The
+n
+edgefeaturesandglobalfeaturesarealsoembeddedintoahigherdimensionalembedding
+space using learned node embedding E and edge embedding E functions respectively
+n e
+(Eq11):
+L ,L ,L = E (G ⊕a),E (G ),E (G ). (11)
+n e g n n e e g g
+Then, the resulting graph embedding made up of the feature embeddings are passed
+29
+
+===== PAGE 30 =====
+through the core GNN for processing, and the output Q-value predicted from the global
+featuresoftheoutputgraphwithascalarpredictionfunctionP (Eq12):
+Q
+Q(s,a) = P (Core(L ,L ,L ) ). (12)
+Q n e g g
+Policynetwork
+The policy network uses a similar embedding process as the Q-networks, but without the
+actionconcatenation(Eq13):
+L ,L ,L = E (G ),E (G ),E (G ). (13)
+n e g n n e e g g
+After passing through the core GNN, the output actions are predicted from the node
+features corresponding to the robot nodes N , using another prediction function P (Eq
+r π
+14):
+π(s) = P (Core(L ,L ,L ) [n ]) ∀n ∈ N . (14)
+π n e g n r r r
+Allthelearnedfunctions(threeembeddingfunctionsandthreeupdatefunctions)have
+the same architecture. Each is a fully connected network where each layer consist of a
+matrixmultiplicationfollowedbyalayernormalizationoperation(28)andGaussianError
+LinearUnit(GELU)activation(29).
+Boththevalue(P )andpolicy(P )predictionnetworksaresimilarinarchitectureto
+Q π
+themainlearnedupdatefunctions,butmuchsmallerinsize.
+The experiments are conducted with JAX (30), with models built in the Jraph library
+(31) and the Flax library (32). Please refer to Supplementary Table S5 for the model
+shapes.
+30
+
+===== PAGE 31 =====
+Training
+During training, 64 actors are used to continuously and asynchronously generate training
+episodes for insertion into a first-in-first-out replay buffer implemented using the Reverb
+library (33), updating their local copies of the policy network from the learner after each
+episode. Thelearnersamplesuniformlyfromthereplaybuffer. Thereplaybufferenforces
+a fixedsample-to-insert ratio byblocking insertionor sampling asnecessary. The learner
+usesasingleNVIDIAA100GPU,andeachactorusesanIntelIceLakeXeonCPUcore.
+The training process takes 6 to 24 hours depending on problem size to achieve 95% task
+solution rate, and the quality of trajectories continues to improve (solving more tasks,
+reducingexecutiontime,andreducingnumberofcollisions)foranadditional2to6days.
+Please refer to Supplementary Material Table S5 for the main hyper-parameters used in
+the experiments. These hyper-parameters were tuned with the Google Vizier (16) black-
+boxoptimizer.
+31
+
+===== PAGE 32 =====
+References
+1. S. Pellegrinelli, N. Pedrocchi, L. M. Tosatti, A. Fischer, T. Tolio, Multi-robot spot-
+welding cells for car-body assembly: Design and motion planning, Robotics and
+Computer-IntegratedManufacturing44,97(2017).
+2. Y. Yamada, S. Nagamatsu, Y. Sato, Development of multi-arm robots for automo-
+bile assembly, Proceedings of 1995 IEEE International Conference on Robotics and
+Automation(IEEE,1995),vol.3,pp.2224–2229.
+3. H. Chen, T. Fuhlbrigge, X. Li, Automated industrial robot path planning for spray
+painting process: a review, 2008 IEEE International Conference on Automation Sci-
+enceandEngineering(IEEE,2008),pp.522–527.
+4. V. N. Hartmann, A. Orthey, D. Driess, O. S. Oguz, M. Toussaint, Long-horizon
+multi-robot rearrangement planning for construction assembly, IEEE Transactions
+onRobotics39,239(2022).
+5. Z.Xian,P.Lertkultanon,Q.-C.Pham,Closed-chainmanipulationoflargeobjectsby
+multi-armroboticsystems,IEEERoboticsandAutomationLetters2,1832(2017).
+6. S. LaValle, Rapidly-exploring random trees: A new tool for path planning, Research
+Report9811(1998).
+7. S.M.LaValle,J.J.Kuffner,Rapidly-exploringrandomtrees: Progressandprospects:
+Steven m. lavalle, iowa state university, a james j. kuffner, jr., university of tokyo,
+tokyo,japan,Algorithmicandcomputationalroboticspp.303–307(2001).
+8. S. Karaman, E. Frazzoli, Sampling-based algorithms for optimal motion planning,
+Theinternationaljournalofroboticsresearch30,846(2011).
+9. J.Canny,Thecomplexityofrobotmotionplanning(MITpress,1988).
+32
+
+===== PAGE 33 =====
+10. W.Vega-Brown,N.Roy,Taskandmotionplanningispspace-complete,Proceedings
+oftheAAAIConferenceonArtificialIntelligence(2020),vol.34,pp.10385–10392.
+11. G.B. Mathews, On the partition of numbers, Proceedingsof the London Mathemati-
+calSociety1,486(1896).
+12. H. Ha, J. Xu, S. Song, Learning a decentralized multi-arm motion planner, arXiv
+preprintarXiv:2011.02608(2020).
+13. T. Pan, A. M. Wells, R. Shome, L. E. Kavraki, A general task and motion planning
+framework for multiple manipulators, 2021 IEEE/RSJ International Conference on
+IntelligentRobotsandSystems(IROS)(IEEE,2021),pp.3168–3174.
+14. Y. LeCun, et al., Handwritten digit recognition with a back-propagation network,
+Advancesinneuralinformationprocessingsystems2(1989).
+15. J. J. Kuffner, S. M. LaValle, Rrt-connect: An efficient approach to single-query path
+planning,Proceedings2000ICRA.MillenniumConference.IEEEInternationalCon-
+ference on Robotics and Automation. Symposia Proceedings (Cat. No. 00CH37065)
+(IEEE,2000),vol.2,pp.995–1001.
+16. D.Golovin,etal.,eds.,GoogleVizier: AServiceforBlack-BoxOptimization(2017).
+17. X. Song, et al., The vizier gaussian process bandit algorithm, arXiv preprint
+arXiv:2408.11527 (2024).
+18. P.Velickovic,etal.,Graphattentionnetworks,stat 1050,10(2017).
+19. P.W.Battaglia,etal.,Relationalinductivebiases,deeplearning,andgraphnetworks,
+arXivpreprintarXiv:1806.01261(2018).
+33
+
+===== PAGE 34 =====
+20. S. Fujimoto, H. Hoof, D. Meger, Addressing function approximation error in actor-
+critic methods, International conference on machine learning (PMLR, 2018), pp.
+1587–1596.
+21. e. a. John W. Ratcliff, Khaled Mamou, Voxelized hierarchical convex decomposition
+-v-hacdversion4(2023).
+22. C.-T. Chang, B. Gorissen, S. Melchior, Fast oriented bounding box optimization on
+therotationgroupso(3, ),ACMTransactionsonGraphics(TOG)30,1(2011).
+23. D. M. Olsson, L. S. Nelson, The nelder-mead simplex procedure for function mini-
+mization,Technometrics17,45(1975).
+24. Y.Zhou,C.Barnes,J.Lu,J.Yang,H.Li,Onthecontinuityofrotationrepresentations
+in neural networks, Proceedings of the IEEE/CVF Conference on Computer Vision
+andPatternRecognition(2019),pp.5745–5753.
+25. M. Andrychowicz, et al., Hindsight experience replay, Advances in neural informa-
+tionprocessingsystems30(2017).
+26. D. Silver, et al., Deterministic policy gradient algorithms, International conference
+onmachinelearning(Pmlr,2014),pp.387–395.
+27. B. T. Polyak, A new method of stochastic approximation type, Avtomatika i tele-
+mekhanikapp.98–107(1990).
+28. J. L. Ba, J. R. Kiros, G. E. Hinton, Layer normalization, arXiv preprint
+arXiv:1607.06450(2016).
+29. D. Hendrycks, K. Gimpel, Gaussian error linear units (gelus), arXiv preprint
+arXiv:1606.08415(2016).
+34
+
+===== PAGE 35 =====
+30. J. Bradbury, et al., JAX: composable transformations of Python+NumPy programs
+(2018).
+31. J.Godwin*,etal.,Jraph: Alibraryforgraphneuralnetworksinjax.(2020).
+32. J.Heek,etal.,Flax: AneuralnetworklibraryandecosystemforJAX(2023).
+33. A.Cassirer,etal.,Reverb: Aframeworkforexperiencereplay(2021).
+34. E. Todorov, T. Erez, Y. Tassa, Mujoco: A physics engine for model-based control,
+2012 IEEE/RSJ International Conference on Intelligent Robots and Systems (IEEE,
+2012),pp.5026–5033.
+ACKNOWLEDGEMENTS
+Funding: ThisworkwasfundedbyGoogleDeepMindandIntrinsic.
+Author contributions: ML, KA conceptualized, designed, and conducted the experi-
+ments. ML, KA, and JS developed the core algorithmic framework. ML and KG devel-
+oped and implemented the experimental infrastructure. ML, KA, KG, JS, and SS pro-
+posedimprovementstothesystem. ML,KA,SS,andJSpreparedandauthoredthepaper.
+JS,KA,andZLprovidedresearchguidanceandplanning. KA,JS,SS,andZLeditedand
+revisedthepaper. TKmanagedprojectandprovidedorganizationalsupportandfunding.
+Competing interests: Google DeepMind has submitted US and WO patent applications
+forthetechniquesdescribedinthispaper.
+Data and materials availability: The open sourced version of the system described in
+this paper, which is implemented with MuJoCo physics simulator (34), is available at
+https://doi.org/10.5281/zenodo.16546403.
+35
+
+===== PAGE 36 =====
+SUPPLEMENTARY MATERIALS
+VideoS1: Renderedtrajectoryforthetrainingsetup(fourrobots).
+VideoS2: Renderedtrajectoryfortheevaluationsetup(fourrobots).
+VideoS3: Renderedtrajectoryforthetrainingsetup(eightrobots).
+VideoS4: Renderedtrajectoryfortheevaluationsetup(eightrobots).
+TableS5: Experimenthyper-parameters.
+36
+
+===== PAGE 37 =====
+Movie 1: RoboBallet: Planning for Multi-Robot Reaching with Graph Neural Networks and Reinforce-
+mentLearning.
+We train the model on environments with randomized robot placement, randomly generated obstacles, and
+randomly generated tasks. These randomized environments are generated per episode in training. Throughout
+the training process the model interacts with about 1 million of these randomized environments. Each RGB
+coordinate frame on the obstacles represents an end-effector pose the robots need to reach. For testing, the
+evaluation setup with a fixed robot placement, real world obstacles, and pre-sampled tasks. Despite having
+never seen the evaluation robot placements, obstacles, or tasks during training, the model, trained on the ran-
+domized training environment, is able to transfer without any additional training to the evaluation cell, and
+generatestime-efficientandcollision-freetrajectories. [VideoLink(YouTube)]
+
+===== PAGE 38 =====
+Movie2: FourFrankaPandarobotsexecutingaplangeneratedbyRoboBallet. [VideoLink(YouTube)]
+
+===== PAGE 39 =====
+A: Training B: Evaluation
+Empty Workcell Environment
+Randomly Sample Add Random
+Tasks Obstacles
+Initialize
+Joint Velocities
+Train GNN Critics
+Simulator GNN Actor
++ Policy (TD3)
+States as Scene Graphs (see C)
+Sample
+Replay Buffer
+C D
+…
+Task Task Task
+1 2 T
+…
+Arm Arm Arm
+1 2 A
+…
+Obstacle Obstacle Obstacle
+1 2 O
+setadpU
+thgieW
+Workcell Environment
+Add Evaluation Obstacle CAD
+Randomize Robot Tasks Models
+Placements
+Decompose into
+Primitives
+Joint Velocities
+Simulator GNN Actor
+States as Scene Graphs (see C)
+ezilaitinI
+Trajectories
+Resample to Control Motion
+Frequency Plans
+Figure1: Trainingandevaluationpipeline.
+(A) The training pipeline. Each episode starts with an empty table, upon which we add random cuboid ob-
+stacles, randomize robot placements, and randomly sample end effector tasks. The GNN actor interacts with
+the kinematic simulator to try to complete the tasks. The trajectories are stored in a replay buffer and used
+to train a critic and policy function using TD3. (B) The evaluation pipeline, where externally-defined tasks,
+togetherwithobstaclesdecomposedintocollisionprimitives,areusedtoconstructthesimulatedenvironment,
+with which the GNN interacts in the same way as in training. (C) A topographical view of the scene graph,
+containingrobot,task,andobstaclenodes,withbi-directionaledgesbetweenrobots,anduni-directionaledges
+from each task and obstacle primitive to each robot. (D) A simplified training cell with a reduced number of
+obstacles and tasks. Each task is specified and visualized as a coordinate frame that the end-effector of the
+robotsmustmatch,wheretheblue/Zaxisisinlinewiththeradialaxisoftheend-effector.
+
+===== PAGE 40 =====
+15
+14
+13
+12
+11
+10
+9
+8
+Random Opt 1 IK Opt 2 IK Opt 4 IK Opt 8 IK RoboBallet
+)s(
+emit
+noitelpmoc
+ksaT
+Figure 2: Comparison against RRT-Connect + Exhaustive Task Scheduling Baseline in a simplified set-
+ting.
+Each colour represents one task set with 20 tasks (5 per robot). All columns except ’RoboBallet’ uses RRT-
+Connectandshortcuttingformotionplanning. The’Random’columnaveragesoverallpossibletaskschedules.
+The’Opt[N]IK’columnsusesNIKsolutionspertask,andtheoptimaltaskscheduleandIKsolutionselection
+byexhaustivesearch.
+
+===== PAGE 41 =====
+1.0
+0.8
+0.6
+0.4
+0.2
+2x105 4x105 6x105 8x105 10x105
+devloS
+sksaT
+fo
+noitcarF
+1.0
+A B
+0.8
+0.6
+0.4
+10 tasks 0.2 4 robots
+40 tasks 8 robots
+2x105 4x105 6x105 8x105 10x105
+40
+35
+30
+25
+20
+15
+10
+5
+1x105 2x105 3x105 4x105
+Training Steps
+devloS
+sksaT
+40
+C D
+35
+30
+25
+20
+15
+10
+tasks solved (train, 4 robots) tasks solved (train, 8 robots)
+5
+tasks solved (eval, 4 robots) tasks solved (eval, 8 robots)
+1x105 2x105 3x105 4x105
+Training Steps
+Figure3: TrainingCurvesforScalabilityandGeneralizability.
+(A) Training curves for 10 versus 40 tasks, four robots. (B) Training curves for four versus eight robots,
+40 tasks. Note that the number of training steps required to reach convergence does not scale exponentially.
+However, in terms of asymptotic time complexity, the amount of computation required is linear in the number
+of tasks, and quadratic in the number of robots. (C) Results on randomly generated training cells versus
+hand-designedevaluationcellovertraining,fourrobots. (D)Resultswitheightrobots.
+
+===== PAGE 42 =====
+8
+7
+6
+5
+4
+4 5 6 7 8
+Number of robots
+)s(
+emit
+noitelpmoc
+ksaT
+Figure4: Taskcompletiontimescalingwiththenumberofrobots(optimizedplacements).
+Shortesttrajectoryexecutiontimesachievedwiththe10evaluationconfigurationsusingoptimizedplacements
+offourtoeightrobots. Eachcolorrepresentsoneevaluationconfiguration.
+
+===== PAGE 43 =====
+A
+Optimized Default
+Evaluation Configuration
+B
+R3 R3
+R4 R4
+R2
+R1
+R2
+R1
+C
+R3
+R4 R4
+R1
+R3
+R2 R2
+R1
+)s(
+emit
+noitelpmoc
+ksaT
+Default Workcell Optimized Workcell
+Time (s) Time (s)
+Default Workcell Optimized Workcell
+Time (s) Time (s)
+
+===== PAGE 44 =====
+Figure5: Layoutoptimizationoftheworkcell.
+(A) Execution time comparison between optimized and default layouts on the 10 evaluation configurations
+(each with 10 tasks). (B) Execution time breakdown of configuration #5, the configuration with the biggest
+improvements. Each bar represents the tasks done by a robot in the trajectory, and each block represents the
+motion time and dwell time (simulating time needed to perform work at the site, e.g., a spot welding task).
+Each task has a unique color so that the re-distribution can be observed directly. (C) Same for configuration
+#8.
+A B C
+Figure6: Obstaclemeshdecompositionpipeline.
+(A)StartingfromtheCADmodeloftheobstacle. (B)Resultofdecompositionintoconvexpolyhedronsusing
+V-HACD.(C)Orientedboundingboxescomputedfromtheconvexpolyhedronsusing(22).
+
+===== PAGE 45 =====
+Param Value Description
+T 10×106 Maximumnumberoftrainingsteps
+max
+B 128 Trainingbatchsize(numberof(s,a,r,s′)transitions)
+η 5×10−5 Policylearningrate
+π
+η 5×10−5 Twincriticlearningrate
+Q
+λ 0.98 Policylearningratedecayrate(per100,000steps)
+ηπ
+λ 0.95 Twincriticlearningratedecayrate(per100,000steps)
+ηQ
+σ 5×10−4 Q-networktargetnoisestandarddeviation
+t
+τ 4×10−5 Policytargetnetworkupdatedelay
+π
+τ 8×10−5 Twincritictargetnetworkupdatedelay
+Q
+γ 0.94 Futurerewarddiscountfactor
+E ,E MLP(512,7) Nodeandglobalembeddingfunctionsnetworkarchitecture
+n g
+E MLP(256,6) Edgeembeddingfunctionnetworkarchitecture
+e
+U ,U MLP(512,7) Nodeandglobalupdatefunctionsnetworkarchitecture
+n g
+U MLP(256,6) Edgeupdatefunctionnetworkarchitecture
+e
+P ,P MLP(64,2) Actionpredictionnetworkarchitecture
+π Q
+N 2×107 Maximumreplaybuffersize
+replay N
+tasks
+S 5.0 Replaysample-to-insertratio
+replay
+t 0.1 Environmenttime-stepsize(seconds)
+s
+C 15.0 Collisionpenaltycoefficient
+col
+TableS5: Tableoftraininghyper-parameters,whereMLP(n,m)denotesafullyconnectedmulti-layerpercep-
+tron(MLP)networkofmlayerseachnnodeswide.

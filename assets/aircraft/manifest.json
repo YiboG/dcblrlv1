@@ -1,0 +1,29 @@
+{
+  "J15": {
+    "image": "J15.png",
+    "width_px": 202,
+    "height_px": 290,
+    "aspect_width_over_height": 0.696552,
+    "source": "D:\\project\\dcbl\\项目文档与代码\\文档\\2404之前\\图片素材\\j-15.jpg",
+    "note": "Unfolded / illustrative top-down view. View heading 0 points to the right; the image is rotated at the parked heading. The _folded variant clips the picture to the folded silhouette and is the runtime asset for deck figures and playback.",
+    "image_folded": "J15_folded.png"
+  },
+  "E2C": {
+    "image": "E2C.png",
+    "width_px": 330,
+    "height_px": 236,
+    "aspect_width_over_height": 1.398305,
+    "source": "D:\\project\\dcbl\\项目文档与代码\\文档\\2404之前\\图片素材\\E-2C.png",
+    "note": "Unfolded / illustrative top-down view. View heading 0 points to the right; the image is rotated at the parked heading. The _folded variant clips the picture to the folded silhouette and is the runtime asset for deck figures and playback.",
+    "image_folded": "E2C_folded.png"
+  },
+  "F35C": {
+    "image": "F35C.png",
+    "width_px": 176,
+    "height_px": 210,
+    "aspect_width_over_height": 0.838095,
+    "source": "D:\\project\\dcbl\\项目文档与代码\\文档\\2404之前\\图片素材\\F-35C.png",
+    "note": "Unfolded / illustrative top-down view. View heading 0 points to the right; the image is rotated at the parked heading. The _folded variant clips the picture to the folded silhouette and is the runtime asset for deck figures and playback.",
+    "image_folded": "F35C_folded.png"
+  }
+}

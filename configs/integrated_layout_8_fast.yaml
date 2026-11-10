@@ -1,0 +1,16 @@
+# Fast integrated training profile for reinforcement learning.
+#
+# The layout, roles, capacities, corridor mask and eight-aircraft fleet are
+# identical to integrated_layout_8.yaml.  Only the motion layer is switched to
+# the legacy deterministic visibility/grid planner so that an episode is cheap
+# enough to collect PPO rollouts.  Curvature planning remains the authoritative
+# validation layer in integrated_layout_8.yaml and in the case-generation
+# profiles; results from this fast profile are never presented as
+# curvature-feasibility evidence.
+extends: integrated_layout_8.yaml
+name: integrated_layout_8_fast
+
+environment:
+  motion_planner:
+    planner_mode: null
+    curve_model: null

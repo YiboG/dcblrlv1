@@ -1,0 +1,16 @@
+# Reinforcement-learning training profile for the integrated layout.
+#
+# Inherits the eight-aircraft layout, roles, capacities, corridor mask and
+# full-envelope validation from integrated_layout_8_fast.yaml.  The slow
+# one-step parking trial is replaced by the static layout mask, and the
+# candidate catalog is bounded so that PPO rollouts stay tractable.  Training
+# uses fleet subsets (4/5/6 aircraft) of the same profile; see
+# deck_rl.integrated_training.FLEET_VARIANTS.
+extends: integrated_layout_8_fast.yaml
+name: integrated_rl_training
+
+operations:
+  max_parking_targets: 6
+
+environment:
+  parking_reachability_check: false

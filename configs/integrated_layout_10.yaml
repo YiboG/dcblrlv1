@@ -1,0 +1,20 @@
+# Ten-aircraft integrated layout profile.
+#
+# Same deck, roles and corridors as integrated_layout_8, with two additional
+# recovered aircraft.  The recovery capacity (bow 6 + starboard 3) and support
+# capacity (12) still cover the fleet; the extra aircraft exercise the queue
+# and corridor limits rather than being absorbed by a larger parking area.
+extends: integrated_layout_8.yaml
+name: integrated_layout_10
+
+aircraft:
+  - {id: P01, type: J15, recovery_order: 1, launch_required: false, movable: true, fixed: false, fuel_tons: 3.0, weapon_type: A, relocation_required: true, tasks: [fuel, disarm, arm, ins]}
+  - {id: P02, type: J15, recovery_order: 2, launch_required: true, movable: true, fixed: false, fuel_tons: 4.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P03, type: F35C, recovery_order: 3, launch_required: true, movable: true, fixed: false, fuel_tons: 5.0, weapon_type: C, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P04, type: E2C, recovery_order: 4, launch_required: true, movable: true, fixed: false, fuel_tons: 2.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P05, type: F35C, recovery_order: 5, launch_required: false, movable: true, fixed: false, fuel_tons: 3.5, weapon_type: A, relocation_required: true, tasks: [fuel, disarm, arm, ins]}
+  - {id: P06, type: J15, recovery_order: 6, launch_required: true, movable: true, fixed: false, fuel_tons: 4.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P07, type: E2C, recovery_order: 7, launch_required: true, movable: true, fixed: false, fuel_tons: 3.0, weapon_type: A, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P08, type: J15, initial_site: T08, launch_required: true, movable: true, fixed: false, fuel_tons: 4.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: BLOCK1, type: F35C, initial_site: T05, launch_required: false, movable: true, fixed: false, fuel_tons: 0.0, weapon_type: A, relocation_required: false, tasks: []}
+  - {id: FIXED1, type: F35C, initial_pose_m: [88.0, 43.0, 0.0], launch_required: false, movable: false, fixed: true, fuel_tons: 0.0, weapon_type: A, relocation_required: false, tasks: []}

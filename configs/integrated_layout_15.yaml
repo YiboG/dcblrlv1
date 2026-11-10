@@ -1,0 +1,36 @@
+# Fifteen-aircraft integrated layout profile.
+#
+# Larger capacities and one more initial aircraft.  The bow lane gains one
+# simultaneous-occupancy slot because this fleet can have more recovered
+# aircraft waiting for launch staging at the same time.
+extends: integrated_layout_10.yaml
+name: integrated_layout_15
+
+layout:
+  zones:
+    bow_recovery:
+      capacity: 10
+    starboard_transition:
+      capacity: 4
+    stern_transition:
+      capacity: 4
+  corridors:
+    bow_lane:
+      capacity: 3
+
+aircraft:
+  - {id: P01, type: J15, recovery_order: 1, launch_required: false, movable: true, fixed: false, fuel_tons: 3.0, weapon_type: A, relocation_required: true, tasks: [fuel, disarm, arm, ins]}
+  - {id: P02, type: J15, recovery_order: 2, launch_required: true, movable: true, fixed: false, fuel_tons: 4.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P03, type: F35C, recovery_order: 3, launch_required: true, movable: true, fixed: false, fuel_tons: 5.0, weapon_type: C, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P04, type: E2C, recovery_order: 4, launch_required: true, movable: true, fixed: false, fuel_tons: 2.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P05, type: F35C, recovery_order: 5, launch_required: false, movable: true, fixed: false, fuel_tons: 3.5, weapon_type: A, relocation_required: true, tasks: [fuel, disarm, arm, ins]}
+  - {id: P06, type: J15, recovery_order: 6, launch_required: true, movable: true, fixed: false, fuel_tons: 4.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P07, type: E2C, recovery_order: 7, launch_required: true, movable: true, fixed: false, fuel_tons: 3.0, weapon_type: A, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P08, type: F35C, recovery_order: 8, launch_required: true, movable: true, fixed: false, fuel_tons: 4.5, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P09, type: J15, recovery_order: 9, launch_required: true, movable: true, fixed: false, fuel_tons: 3.5, weapon_type: C, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P10, type: E2C, recovery_order: 10, launch_required: false, movable: true, fixed: false, fuel_tons: 2.5, weapon_type: A, relocation_required: true, tasks: [fuel, disarm, arm, ins]}
+  - {id: P11, type: F35C, recovery_order: 11, launch_required: true, movable: true, fixed: false, fuel_tons: 4.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P12, type: J15, initial_pose_m: [160.0, 30.0, 0.0], launch_required: true, movable: true, fixed: false, fuel_tons: 4.0, weapon_type: B, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: P13, type: F35C, initial_pose_m: [110.0, 24.0, 0.0], launch_required: true, movable: true, fixed: false, fuel_tons: 4.0, weapon_type: C, relocation_required: false, tasks: [fuel, disarm, arm, ins]}
+  - {id: BLOCK1, type: F35C, initial_site: T05, launch_required: false, movable: true, fixed: false, fuel_tons: 0.0, weapon_type: A, relocation_required: false, tasks: []}
+  - {id: FIXED1, type: F35C, initial_pose_m: [88.0, 43.0, 0.0], launch_required: false, movable: false, fixed: true, fuel_tons: 0.0, weapon_type: A, relocation_required: false, tasks: []}

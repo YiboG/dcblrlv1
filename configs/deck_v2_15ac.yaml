@@ -1,0 +1,18 @@
+extends: deck_v2_291x70.yaml
+name: deck_v2_15ac
+fleet:
+  - {id: P01, type: J15, recovery_order: 1, launch_required: true, fuel_tons: 3.0, weapon_type: A, tasks: [fuel, disarm, arm, ins]}
+  - {id: P02, type: F35C, recovery_order: 2, launch_required: true, fuel_tons: 4.0, weapon_type: B, tasks: [fuel, disarm, arm, ins]}
+  - {id: P03, type: E2C, recovery_order: 3, launch_required: true, fuel_tons: 2.0, weapon_type: A, tasks: [fuel, disarm, arm, ins]}
+  - {id: P04, type: J15, recovery_order: 4, launch_required: true, fuel_tons: 3.5, weapon_type: C, tasks: [fuel, disarm, arm, ins]}
+  - {id: P05, type: F35C, recovery_order: 5, launch_required: true, fuel_tons: 3.5, weapon_type: A, tasks: [fuel, disarm, arm, ins]}
+  - {id: P06, type: E2C, recovery_order: 6, launch_required: true, fuel_tons: 3.0, weapon_type: B, tasks: [fuel, disarm, arm, ins]}
+  - {id: P07, type: J15, recovery_order: 7, launch_required: true, fuel_tons: 4.0, weapon_type: B, tasks: [fuel, disarm, arm, ins]}
+  - {id: P08, type: F35C, recovery_order: 8, launch_required: true, fuel_tons: 4.5, weapon_type: C, tasks: [fuel, disarm, arm, ins]}
+  - {id: P09, type: J15, recovery_order: 9, launch_required: true, fuel_tons: 3.0, weapon_type: A, tasks: [fuel, disarm, arm, ins]}
+  - {id: P10, type: E2C, recovery_order: 10, launch_required: true, fuel_tons: 2.5, weapon_type: C, tasks: [fuel, disarm, arm, ins]}
+  - {id: P11, type: F35C, recovery_order: 11, launch_required: true, fuel_tons: 4.0, weapon_type: B, tasks: [fuel, disarm, arm, ins]}
+  - {id: P12, type: J15, recovery_order: 12, launch_required: true, fuel_tons: 2.5, weapon_type: A, tasks: [fuel, disarm, arm, ins]}
+  - {id: P13, type: F35C, recovery_order: 13, launch_required: true, fuel_tons: 3.0, weapon_type: B, tasks: [fuel, disarm, arm, ins]}
+  - {id: P14, type: E2C, recovery_order: 14, launch_required: true, fuel_tons: 2.0, weapon_type: A, tasks: [fuel, disarm, arm, ins]}
+  - {id: P15, type: J15, recovery_order: 15, launch_required: true, fuel_tons: 3.5, weapon_type: C, tasks: [fuel, disarm, arm, ins]}

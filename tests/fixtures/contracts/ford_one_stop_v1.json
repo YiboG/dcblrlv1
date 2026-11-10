@@ -1,0 +1,23 @@
+{
+  "config_fingerprint": "84adadf6b9a75f659bab6a08289e75f70510cfda7607930064039ba50629cce9",
+  "generated_seed_11_fingerprint": "f61a85419f175fad66503da7508aeec5a0f991d36277c7393a88540616031a76",
+  "initial_frame": {
+    "payload_sha256": "7e27aa82a82b7a37aaed446ef62434a0cc1679558527b28854438077eda09a99",
+    "candidate_action_labels": [
+      "start_task:P06:disarm:weapon",
+      "start_task:P06:fuel:fuel",
+      "advance"
+    ],
+    "aircraft_count": 8,
+    "task_count": 24,
+    "resource_count": 4,
+    "site_count": 404,
+    "runway_count": 4
+  },
+  "initial_state_payload_sha256": "f948b57aa0b8ab6b4a56e86eb0c20deb3937df9eeac1fe4407cc64f5ee143fad",
+  "first_action_payload_sha256": "2890b13f8eafd2930c8dd0fe8f45793cf03370ceed870899ea811e5787e650a9",
+  "first_step_payload_sha256": "1f074a1cac11be62f609b4bce08c6269e0f092f87012e6c0c9fd32e4d346140c",
+  "fixed_manifest_sha256": "b6918fb6c2f4a62820315e0770303666427d74be6d7aa4f2eb64546ba7edc930",
+  "running_schedule_sha256": "ca5b53816fb06948872c783861addad7285aa94f49bd866d7cd3d607c9c58e49",
+  "running_visualization_sha256": "dc1ed4ae040f9468ae1474cb21e463f66ac982515cd5a6df1105c6d58d2cc6cc"
+}

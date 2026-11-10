@@ -1,0 +1,62 @@
+# Eight-aircraft integrated layout profile.
+#
+# Inherits the validated curvature path layer and the fixed eight-aircraft
+# fleet from ford_one_stop_curvature.yaml.  The layout section is the new
+# decision surface: zones declare roles and hard capacities, corridors declare
+# their own capacity and which zones they block, and only sites that fit a
+# complete aircraft envelope inside their zone are offered.
+extends: ford_one_stop_curvature.yaml
+name: integrated_layout_8
+
+environment:
+  # The declared layout roles, not the raw polygon inventory, decide where a
+  # recovered aircraft may park.  stern_transition is a relocation/tow area.
+  recovery_parking_zones: [bow_recovery, starboard_transition]
+  integrated_action_mask: true
+
+layout:
+  enabled: true
+  zones:
+    # Primary recovery and launch area: wide bow region with two lanes.
+    bow_recovery:
+      roles: [recovery_slot, support_slot, launch_staging]
+      capacity: 6
+      access_corridors: [bow_lane]
+    # Starboard strip: second recovery row, tow destination and tow staging.
+    starboard_transition:
+      roles: [recovery_slot, support_slot, launch_staging, relocation_target, tow_staging]
+      capacity: 3
+      access_corridors: [starboard_lane]
+    # Stern transition: relocation and tow staging only.  A single lane serves
+    # the whole area, so occupying that lane closes the area.
+    stern_transition:
+      roles: [relocation_target, support_slot, tow_staging]
+      capacity: 3
+      access_corridors: [stern_lane]
+  corridors:
+    bow_lane:
+      zone: bow_recovery
+      capacity: 2
+      points_m:
+        - [135.700, 61.898]
+        - [186.000, 45.000]
+        - [240.000, 45.000]
+        - [300.000, 45.000]
+    starboard_lane:
+      zone: starboard_transition
+      capacity: 2
+      points_m:
+        - [150.000, 55.000]
+        - [150.000, 38.000]
+        - [120.000, 26.000]
+        - [95.000, 22.000]
+    stern_lane:
+      zone: stern_transition
+      capacity: 1
+      points_m:
+        - [135.700, 61.898]
+        - [110.000, 70.000]
+        - [85.000, 78.000]
+        - [60.000, 78.000]
+        - [40.000, 70.000]
+      blocks_zones: [stern_transition]
