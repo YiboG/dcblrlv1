@@ -104,6 +104,8 @@ def _plan_route(payload: dict[str, Any] | RouteRequest, options: RouteOptions | 
         request = payload if isinstance(payload, RouteRequest) else RouteRequest.from_dict(payload)
     except (RouteInputError, ValueError, OverflowError) as exc:
         return RouteResponse(status="INVALID_INPUT", reason=str(exc))
+    if options.time_limit_seconds < time.get_clock_info("monotonic").resolution:
+        return RouteResponse(status="SEARCH_LIMIT", reason="route budget is below the monotonic clock resolution")
     scene = RouteScene.from_request(request)
     soft = tuple(item for item in scene.obstacles if item.soft)
     diagnostics = {
