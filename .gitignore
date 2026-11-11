@@ -6,3 +6,6 @@ tmp/
 .venv/
 .runtime/
 output/
+.*/
+/AGENT.md
+/docs

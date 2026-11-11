@@ -91,11 +91,15 @@ class Projection:
 
 
 def projection_for(scenario, width: int, height: int, margin: int = 18) -> Projection:
-    deck = deck_polygon(scenario)
-    minx, miny, maxx, maxy = deck.bounds
+    return projection_for_bounds(deck_polygon(scenario).bounds, width, height, margin)
+
+
+def projection_for_bounds(bounds, width: int, height: int, margin: int = 18) -> Projection:
+    """Shared aspect-preserving projection for YAML and input-only JSON scenes."""
+    minx, miny, maxx, maxy = bounds
     span_x = max(maxx - minx, 1e-9)
     span_y = max(maxy - miny, 1e-9)
-    scale = min((width - 2 * margin) / span_x, (height - 2 * margin) / span_y)
+    scale = min(max(1, width - 2 * margin) / span_x, max(1, height - 2 * margin) / span_y)
     used_w = span_x * scale
     used_h = span_y * scale
     return Projection(
@@ -618,6 +622,8 @@ class DeckDemoGUI:
         self.runway_failures: set[str] = set()
         self.urgent_tasks: list[dict[str, object]] = []
         self.contingency_dialog = None
+        self.route_window = None
+        self.route_demo = None
         self.metrics_vars = {
             "分配状态": tk.StringVar(value="-"),
             "分配总时间": tk.StringVar(value="-"),
@@ -650,10 +656,16 @@ class DeckDemoGUI:
 
         self._build_ui()
         self._poll_queue()
-        self.root.after(60, self._preview)
+        self.preview_after = self.root.after(60, self._preview)
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
+        menu = tk.Menu(self.root)
+        self.demo_menu = tk.Menu(menu, tearoff=False)
+        self.demo_menu.add_command(label="V2 布局—路径—调度", command=self.root.lift)
+        self.demo_menu.add_command(label="route-json-interface", command=self._open_route_demo)
+        menu.add_cascade(label="演示", menu=self.demo_menu)
+        self.root.configure(menu=menu)
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(2, weight=1)
 
@@ -1803,6 +1815,20 @@ class DeckDemoGUI:
             tags=("cursor",),
         )
 
+    def _open_route_demo(self) -> None:
+        if self.route_window is not None:
+            try:
+                if self.route_window.winfo_exists():
+                    self.route_window.deiconify()
+                    self.route_window.lift()
+                    return
+            except tk.TclError:
+                pass
+        from .route_gui import RouteDemoGUI
+
+        self.route_window = tk.Toplevel(self.root)
+        self.route_demo = RouteDemoGUI(self.route_window)
+
     def _open_artifacts(self) -> None:
         target = None
         if self.paths:
@@ -1818,8 +1844,10 @@ class DeckDemoGUI:
             messagebox.showinfo("产物", str(target))
 
     def _on_close(self) -> None:
+        if self.route_demo is not None and self.route_window is not None and self.route_window.winfo_exists():
+            self.route_demo._on_close()
         self._stop_play()
-        for after_id in (self.poll_after, self.resize_after, self.play_after):
+        for after_id in (self.poll_after, self.resize_after, self.play_after, self.preview_after):
             if after_id is not None:
                 try:
                     self.root.after_cancel(after_id)
@@ -1828,9 +1856,19 @@ class DeckDemoGUI:
         self.root.destroy()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="V2 desktop demonstrations")
+    parser.add_argument("--demo", choices=("v2", "route-json-interface"), default="v2")
+    args = parser.parse_args(argv)
     root = tk.Tk()
-    DeckDemoGUI(root)
+    if args.demo == "route-json-interface":
+        from .route_gui import RouteDemoGUI
+
+        RouteDemoGUI(root)
+    else:
+        DeckDemoGUI(root)
     root.mainloop()
 
 

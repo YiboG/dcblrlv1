@@ -16,6 +16,8 @@
 
 新增独立单机路由接口：只使用 JSON 中的甲板、机体、障碍和阵位信息，支持前进/倒车、软障碍清场诊断及 20ms 轨迹输出。协议、状态与限制见 [单机路径 JSON 接口](docs/route_json_interface.md)。
 
+桌面演示可从原 V2 窗口的 **演示 → route-json-interface** 打开，或双击 `启动route-json-interface演示.bat`。支持输入文件下拉、即时预览、算法选择、计算与播放、手动输出 JSON；在 **设置 → 路径设置** 修改并保存输入/输出目录。
+
 ```powershell
 python -m deck_rl_v2 route --input examples/route/route_input.json --output output/route/route_output.json
 ```
