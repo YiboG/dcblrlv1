@@ -8,6 +8,7 @@ actions. All Tk operations remain on the main thread.
 from __future__ import annotations
 
 import math
+import json
 import queue
 import threading
 import time
@@ -17,7 +18,8 @@ from tkinter import filedialog, messagebox, ttk
 
 from shapely.geometry import Polygon
 
-from .gui import _polygon_coords, projection_for_bounds
+from .gui import ImageTk, _polygon_coords, projection_for_bounds, render_aircraft_rgba
+from .scenario import AircraftTypeV2
 from .route import RouteOptions, RouteRequest
 from .route.motion import RoutePose
 from .route.scene import RouteScene, transform_outline
@@ -44,6 +46,9 @@ class RouteDemoGUI:
         self.paths = load_paths(config_path=settings_path)
         self.request = None
         self.scene = None
+        self.display = {}
+        self.aircraft_visual_type = None
+        self._aircraft_images = {}
         self.result = None
         self.playback = None
         self.source_path = None
@@ -228,6 +233,9 @@ class RouteDemoGUI:
         self._clear_result()
         self.request = None
         self.scene = None
+        self.display = {}
+        self.aircraft_visual_type = None
+        self._aircraft_images.clear()
         self.source_path = self._files.get(self.input_var.get())
         self.run_button.configure(state="disabled")
         if self.source_path is None:
@@ -236,6 +244,11 @@ class RouteDemoGUI:
         try:
             self.request = RouteRequest.from_json(self.source_path)
             self.scene = RouteScene.from_request(self.request)
+            metadata = json.loads(self.source_path.read_text(encoding="utf-8-sig"))
+            self.aircraft_visual_type = metadata.get("aircraft", {}).get("type")
+            self.display = metadata.get("display", {})
+            if not isinstance(self.display, dict):
+                self.display = {}
         except Exception as exc:
             self.request = None
             self.scene = None
@@ -461,25 +474,44 @@ class RouteDemoGUI:
             bounds.append(Polygon(transform_outline(self.scene.outline, pose)).bounds)
         minx, miny = min(b[0] for b in bounds), min(b[1] for b in bounds)
         maxx, maxy = max(b[2] for b in bounds), max(b[3] for b in bounds)
-        projection = projection_for_bounds((minx, miny, maxx, maxy), max(200, self.canvas.winfo_width()), max(200, self.canvas.winfo_height()), margin=55)
+        projection = projection_for_bounds((minx, miny, maxx, maxy), max(200, self.canvas.winfo_width()), max(200, self.canvas.winfo_height()), margin=18)
         self.projection = projection
-        self.canvas.create_polygon(_polygon_coords(self.scene.deck, projection), fill="#e2e8f0", outline="#334155", width=2, tags="deck")
+        self.canvas.create_polygon(_polygon_coords(self.scene.deck, projection), fill="#eef2f7", outline="#334155", width=1.4, tags="deck")
         blockers = set(map(str, self.result.soft_obstacles)) if self.result is not None else set()
         for obstacle in self.scene.obstacles:
-            fill = "#fbbf24" if obstacle.soft else "#94a3b8"
+            fill = "#fde68a" if obstacle.soft else "#475569"
             outline = "#b91c1c" if str(obstacle.id) in blockers else "#a16207" if obstacle.soft else "#475569"
             self.canvas.create_polygon(_polygon_coords(obstacle.polygon, projection), fill=fill, outline=outline, width=3 if str(obstacle.id) in blockers else 1.5, dash=(5, 3) if obstacle.soft else (), tags=("obstacle", "soft-obstacle" if obstacle.soft else "hard-obstacle"))
             center = obstacle.polygon.representative_point()
-            self.canvas.create_text(projection.px(center.x), projection.py(center.y), text=str(obstacle.id), fill="#7f1d1d" if str(obstacle.id) in blockers else "#334155", font=("Segoe UI", 9, "bold"), tags="obstacle-label")
+            self.canvas.create_text(projection.px(center.x), projection.py(center.y), text="舰岛" if str(obstacle.id) == "island" else str(obstacle.id), fill="#92400e" if obstacle.soft else "#f8fafc", font=("Segoe UI", 8), tags="obstacle-label")
+        slots = {str(s.get("id")): s for s in self.display.get("slots", []) if isinstance(s, dict)} if isinstance(self.display.get("slots", []), list) else {}
         for anchor in self.request.anchors:
             x, y = projection.px(anchor.pose.x), projection.py(anchor.pose.y)
-            self.canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#64748b", outline="#ffffff", tags="anchor")
-            self.canvas.create_text(x + 6, y + 9, text=str(anchor.id), anchor="w", fill="#64748b", font=("Segoe UI", 8), tags="anchor")
+            slot = slots.get(str(anchor.id), {})
+            length, width = slot.get("length_m"), slot.get("width_m")
+            valid = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 for v in (length, width))
+            if valid:
+                rectangle = ((-length/2,-width/2),(length/2,-width/2),(length/2,width/2),(-length/2,width/2))
+                shape = Polygon(transform_outline(rectangle, anchor.pose))
+                launch = slot.get("launch") is True
+                self.canvas.create_polygon(_polygon_coords(shape, projection), fill="#dcfce7" if launch else "#f1f5f9", outline="#16a34a" if launch else "#94a3b8", width=0.8, dash=(3,2), tags=("anchor", "slot-envelope"))
+            else:
+                self.canvas.create_oval(x-2,y-2,x+2,y+2,fill="#64748b",tags="anchor")
+            self.canvas.create_text(x, y, text=str(anchor.id), fill="#475569", font=("Segoe UI", 7), tags="anchor")
+        for group, color in (("keypoints", "#0f766e"), ("runways", "#111827")):
+            entries = self.display.get(group, [])
+            for item in entries if isinstance(entries, list) else []:
+                p = item.get("pose") if isinstance(item, dict) else None
+                if not isinstance(p, list) or len(p) != 3 or not all(isinstance(v,(float,int)) and not isinstance(v,bool) and math.isfinite(v) for v in p):
+                    continue
+                x,y = projection.px(p[0]), projection.py(p[1])
+                self.canvas.create_oval(x-2,y-2,x+2,y+2,fill=color,tags="layout-marker")
+                self.canvas.create_text(x+4,y-5,text=str(item.get("id","")),fill=color,font=("Segoe UI",6),tags="layout-marker")
         goal_shape = Polygon(transform_outline(self.scene.outline, self.request.goal))
         self.canvas.create_polygon(_polygon_coords(goal_shape, projection), fill="", outline="#16a34a", dash=(6, 3), width=2, tags="goal")
         for pose, text, color in ((self.request.start, "起点", "#0369a1"), (self.request.goal, "终点", "#15803d")):
             self.canvas.create_text(projection.px(pose.x), projection.py(pose.y) + 22, text=text, fill=color, font=("Segoe UI", 10, "bold"), tags="endpoint-label")
-        for i, (color, text) in enumerate((("#38bdf8", "被规划飞机"), ("#94a3b8", "硬障碍"), ("#fbbf24", "软障碍"), ("#16a34a", "目标轮廓"))):
+        for i, (color, text) in enumerate((("#38bdf8", "被规划飞机"), ("#475569", "硬障碍"), ("#fde68a", "软障碍"), ("#16a34a", "目标轮廓"))):
             x = 16 + i * 140
             self.canvas.create_rectangle(x, 16, x + 13, 29, fill=color, outline="", tags="legend")
             self.canvas.create_text(x + 20, 22, text=text, anchor="w", fill="#334155", font=("Segoe UI", 9), tags="legend")
@@ -502,13 +534,41 @@ class RouteDemoGUI:
                 self._draw_polyline(points, len(points) - 1, "#94a3b8", 2, dashed=True)
             self._draw_polyline(points, end_index, "#0284c7", 3)
         body = Polygon(transform_outline(self.scene.outline, pose))
-        self.canvas.create_polygon(_polygon_coords(body, projection), fill="#38bdf8", outline="#075985", width=2.5, tags=("route-dynamic", "planned-aircraft"))
+        photo = self._aircraft_photo(pose, projection.scale)
+        self.canvas.create_polygon(_polygon_coords(body, projection), fill="" if photo is not None else "#38bdf8", outline="#075985", width=1.2 if photo is not None else 2.5, tags=("route-dynamic", "planned-aircraft"))
         x, y = projection.px(pose.x), projection.py(pose.y)
+        if photo is not None:
+            self.canvas.create_image(x, y, image=photo, anchor="center", tags=("route-dynamic", "aircraft-image"))
         radius = max(math.hypot(a, b) for a, b in self.scene.outline)
         arrow_length = max(16, min(60, radius * projection.scale))
         self.canvas.create_line(x, y, x + math.cos(pose.theta) * arrow_length, y - math.sin(pose.theta) * arrow_length, fill="#075985", width=2, arrow="last", tags="route-dynamic")
         self.canvas.create_text(x, y - 24, text="被规划飞机" + (" · 后退" if direction else " · 前进") if self._has_frames() else "被规划飞机", fill="#075985", font=("Segoe UI", 10, "bold"), tags="route-dynamic")
         self.canvas.tag_raise("legend")
+
+    def _aircraft_photo(self, pose, scale):
+        """Reuse V2 image rendering; dimensions always come from this request."""
+        if ImageTk is None or self.aircraft_visual_type not in ("J15", "F35C", "E2C"):
+            return None
+        craft = self.request.aircraft
+        def extent(points, axis):
+            return max(p[axis] for p in points) - min(p[axis] for p in points)
+        model = AircraftTypeV2(
+            name=self.aircraft_visual_type,
+            length_m=extent(craft.folded, 0), width_m=extent(craft.folded, 1),
+            outline_points_m=craft.folded, min_turn_radius_m=craft.min_radius,
+            speed_mps=craft.max_speed, unfolded_outline_points_m=craft.unfolded,
+            unfolded_span_m=extent(craft.unfolded, 1),
+        )
+        heading = math.degrees(pose.theta)
+        key = (self.aircraft_visual_type, craft.wings, round(heading, 2), round(scale, 3))
+        if key not in self._aircraft_images:
+            image = render_aircraft_rgba(self.aircraft_visual_type, heading, scale, model, form=craft.wings)
+            if image is None:
+                return None
+            if len(self._aircraft_images) >= 128:
+                self._aircraft_images.pop(next(iter(self._aircraft_images)))
+            self._aircraft_images[key] = ImageTk.PhotoImage(image, master=self.root)
+        return self._aircraft_images[key]
 
     def _draw_polyline(self, points, end_index, color, width, dashed=False):
         if end_index < 1:
