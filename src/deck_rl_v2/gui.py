@@ -618,6 +618,8 @@ class DeckDemoGUI:
         self.runway_failures: set[str] = set()
         self.urgent_tasks: list[dict[str, object]] = []
         self.contingency_dialog = None
+        self.dynamic_window = None
+        self._solved_two_phase = False
         self.metrics_vars = {
             "分配状态": tk.StringVar(value="-"),
             "分配总时间": tk.StringVar(value="-"),
@@ -678,6 +680,7 @@ class DeckDemoGUI:
             state="readonly",
         )
         mode_box.pack(side="left", padx=(4, 12))
+        mode_box.bind("<<ComboboxSelected>>", lambda _event: self._update_dynamic_entry())
         ttk.Label(top, text="求解预算（秒）").pack(side="left")
         ttk.Spinbox(
             top,
@@ -777,7 +780,13 @@ class DeckDemoGUI:
         side.columnconfigure(0, weight=1)
         side.rowconfigure(1, weight=1)
 
-        metrics = ttk.LabelFrame(side, text="结果指标", padding=8)
+        metrics_heading = ttk.Frame(side)
+        ttk.Label(metrics_heading, text="结果指标").pack(side="left")
+        self.dynamic_button = ttk.Button(
+            metrics_heading, text="动态规划…", state="disabled", command=self._open_dynamic_window
+        )
+        self.dynamic_button.pack(side="right", padx=(12, 0))
+        metrics = ttk.LabelFrame(side, labelwidget=metrics_heading, padding=8)
         metrics.grid(row=0, column=0, sticky="ew")
         for row, (label, variable) in enumerate(self.metrics_vars.items()):
             ttk.Label(metrics, text=label, width=17).grid(
@@ -834,6 +843,39 @@ class DeckDemoGUI:
         self._append_log("GUI 就绪：选择场景和模式，然后点击“运行算法”。", "phase")
 
     # --------------------------------------------------------------- helpers
+    def _update_dynamic_entry(self) -> None:
+        enabled = (
+            not self.running
+            and self._solved_two_phase
+            and self.report is not None
+            and self.report.feasible
+            and self.mode_var.get().startswith("两阶段")
+            and SCENARIOS[self.scenario_var.get()].stem == Path(self.report.scenario_path).stem
+        )
+        self.dynamic_button.configure(state="normal" if enabled else "disabled")
+
+    def _open_dynamic_window(self) -> None:
+        if self.dynamic_window is not None:
+            try:
+                if self.dynamic_window.winfo_exists():
+                    self.dynamic_window.deiconify()
+                    self.dynamic_window.lift()
+                    self.dynamic_window.focus_set()
+                    return
+            except tk.TclError:
+                pass
+            self.dynamic_window = None
+        if (self.report is None or not self.report.feasible or not self._solved_two_phase
+                or not self.mode_var.get().startswith("两阶段")
+                or SCENARIOS[self.scenario_var.get()].stem != Path(self.report.scenario_path).stem):
+            messagebox.showinfo("动态规划", "请先运行并通过校验的两阶段静态方案。", parent=self.root)
+            return
+        from .dynamic_gui import DynamicPlanningWindow
+
+        self.dynamic_window = DynamicPlanningWindow(
+            self.root, self.report.plan, on_close=lambda: setattr(self, "dynamic_window", None)
+        )
+
     def _append_log(self, message: str, tag: str = "") -> None:
         self.log.configure(state="normal")
         stamp = time.strftime("%H:%M:%S")
@@ -944,6 +986,7 @@ class DeckDemoGUI:
         stale = self.report is not None
         if stale:
             self.report = None
+            self._update_dynamic_entry()
             self.simulator = None
             self.paths = {}
             self._static_drawn = False
@@ -996,6 +1039,7 @@ class DeckDemoGUI:
         stale = self.report is not None
         if stale:
             self.report = None
+            self._update_dynamic_entry()
             self.simulator = None
             self.paths = {}
             self._static_drawn = False
@@ -1028,6 +1072,8 @@ class DeckDemoGUI:
         contingency_snapshot = self._contingency_payload()
         self._stop_play()
         self.report = None
+        self._solved_two_phase = two_phase
+        self._update_dynamic_entry()
         self.simulator = None
         self.paths = {}
         self._static_drawn = False
@@ -1171,6 +1217,7 @@ class DeckDemoGUI:
         self.progress.stop()
         self.run_button.configure(state="normal")
         self.report = report
+        self._update_dynamic_entry()
         self.paths = paths
         self.simulator = DeckSimulatorV2(report.plan) if report.plan is not None else None
         self._update_metrics()
@@ -1215,6 +1262,7 @@ class DeckDemoGUI:
         self.running = False
         self.progress.stop()
         self.run_button.configure(state="normal")
+        self._update_dynamic_entry()
         self.status_var.set("运行失败")
         self._append_log(f"错误：{message}", "error")
         self._append_log(trace.strip().splitlines()[-1] if trace else "", "error")
@@ -1337,6 +1385,7 @@ class DeckDemoGUI:
 
         if self.running:
             return
+        self._update_dynamic_entry()
         path = SCENARIOS[self.scenario_var.get()]
         cached = self._scenario_cache.get(path)
         if cached is None:
@@ -1818,6 +1867,11 @@ class DeckDemoGUI:
             messagebox.showinfo("产物", str(target))
 
     def _on_close(self) -> None:
+        if self.dynamic_window is not None:
+            try:
+                self.dynamic_window._close()
+            except tk.TclError:
+                pass
         self._stop_play()
         for after_id in (self.poll_after, self.resize_after, self.play_after):
             if after_id is not None:
