@@ -1,0 +1,2321 @@
+# Photo 18-slot layout + original V2 15-aircraft mission.
+# User-approved pools: J01-J15 recovery/support; J16-J18 launch staging.
+schema_version: 2
+name: photo_18_305x71m_15ac
+deck:
+  nominal_dimensions_m:
+  - 305.0
+  - 71.0
+  polygon_m:
+  - - 39.617437722
+    - 56.501501502
+  - - 40.702846975
+    - 60.765765766
+  - - 47.4
+    - 63.9
+  - - 52.9
+    - 69.5
+  - - 64.8
+    - 73.7
+  - - 191.5
+    - 74.0
+  - - 208.3
+    - 74.1
+  - - 240.4
+    - 74.7
+  - - 244.217081851
+    - 68.015015015
+  - - 252.900355872
+    - 53.09009009
+  - - 277.59341637
+    - 51.171171171
+  - - 305.0
+    - 47.972972973
+  - - 305.0
+    - 27.504504505
+  - - 228.207295374
+    - 17.696696697
+  - - 227.93594306
+    - 11.93993994
+  - - 199.9
+    - 3.9
+  - - 187.7
+    - -9.9
+  - - 108.0
+    - -10.0
+  - - 101.2
+    - -0.9
+  - - 32.4
+    - -2.8
+  - - 11.5
+    - 4.6
+  - - 6.3
+    - 8.6
+  - - 0.0
+    - 51.171171171
+  island_m:
+  - - 108.3
+    - -9.6
+  - - 187.3
+    - -9.7
+  - - 187.3
+    - 11.4
+  - - 181.6
+    - 11.4
+  - - 179.0
+    - 8.4
+  - - 119.6
+    - 8.3
+  - - 117.6
+    - 11.3
+  - - 102.2
+    - 11.0
+clearance_m: 1.0
+min_turn_radius_m: 5.0
+taxi_speed_mps: 2.0
+kinematics:
+  recovery_initial_straight_m: 6.0
+  launch_final_straight_m: 5.0
+  wheelbase_m: 7.0
+  max_steer_deg: 54.462322208
+tow:
+  collision_radius_m: 2.0
+  collision_shape: circle
+simulation:
+  dt_min: 0.05
+  max_time_min: 180.0
+  recovery_start_min: 3.0
+  recovery_interval_min: 2.0
+  max_concurrent_movements: 3
+  collision_wings: folded
+aircraft_types:
+  J15:
+    length_m: 21.9
+    width_m: 7.4
+    unfolded_span_m: 14.7
+    min_turn_radius_m: 5.0
+    outline_points_m:
+    - - 10.95
+      - 0.1667
+    - - 10.95
+      - 0.1667
+    - - 9.7974
+      - 0.5224
+    - - 7.1847
+      - 0.8782
+    - - 5.2637
+      - 1.0917
+    - - 3.9574
+      - 1.3763
+    - - 3.0353
+      - 1.5897
+    - - 0.4995
+      - 3.5109
+    - - 0.1153
+      - 3.5109
+    - - 0.5763
+      - 2.2301
+    - - 0.0384
+      - 2.2301
+    - - -1.3447
+      - 3.8667
+    - - -5.8784
+      - 3.8667
+    - - -6.4932
+      - 2.5859
+    - - -7.4153
+      - 3.4397
+    - - -10.1047
+      - 3.4397
+    - - -9.9511
+      - 2.3013
+    - - -8.8753
+      - 2.0167
+    - - -9.9511
+      - 1.8032
+    - - -9.9511
+      - 0.8071
+    - - -8.8753
+      - 0.8071
+    - - -9.8742
+      - 0.5224
+    - - -10.95
+      - 0.1667
+    - - -10.95
+      - 0.1667
+    - - -9.8742
+      - -0.1891
+    - - -8.8753
+      - -0.4737
+    - - -9.9511
+      - -0.4737
+    - - -9.9511
+      - -1.4699
+    - - -8.8753
+      - -1.6833
+    - - -9.9511
+      - -1.9679
+    - - -10.1047
+      - -3.1064
+    - - -7.4153
+      - -3.1064
+    - - -6.4932
+      - -2.2526
+    - - -5.8784
+      - -3.5333
+    - - -1.3447
+      - -3.5333
+    - - 0.0384
+      - -1.8968
+    - - 0.5763
+      - -1.8968
+    - - 0.1153
+      - -3.1776
+    - - 0.4995
+      - -3.1776
+    - - 3.0353
+      - -1.2564
+    - - 3.9574
+      - -1.0429
+    - - 5.2637
+      - -0.7583
+    - - 7.1847
+      - -0.5449
+    - - 9.7974
+      - -0.1891
+    - - 10.95
+      - 0.1667
+    unfolded_outline_points_m:
+    - - 10.95
+      - 0
+    - - 8.911
+      - -0.5822
+    - - 3.9269
+      - -1.0916
+    - - -2.9452
+      - -7.35
+    - - -7.1741
+      - -7.35
+    - - -6.0414
+      - -2.2559
+    - - -8.6845
+      - -4.7302
+    - - -9.4397
+      - -4.148
+    - - -9.9683
+      - -0.4366
+    - - -10.95
+      - 0
+    - - -9.9683
+      - 0.4366
+    - - -9.4397
+      - 4.148
+    - - -8.6845
+      - 4.7302
+    - - -6.0414
+      - 2.2559
+    - - -7.1741
+      - 7.35
+    - - -2.9452
+      - 7.35
+    - - 3.9269
+      - 1.0916
+    - - 8.911
+      - 0.5822
+    - - 10.95
+      - 0
+  F35C:
+    length_m: 15.7
+    width_m: 9.1
+    unfolded_span_m: 13.1
+    min_turn_radius_m: 5.0
+    outline_points_m:
+    - - 7.85
+      - 0.0333
+    - - 7.85
+      - 0.0333
+    - - 6.7983
+      - 0.4325
+    - - 4.8452
+      - 0.7518
+    - - 3.1926
+      - 0.9912
+    - - 3.4931
+      - 1.6298
+    - - 0.8639
+      - 1.7096
+    - - -1.0892
+      - 4.5833
+    - - -4.3945
+      - 4.5833
+    - - -4.9955
+      - 2.5079
+    - - -6.1222
+      - 4.0246
+    - - -7.0237
+      - 4.1044
+    - - -7.85
+      - 1.1509
+    - - -5.6715
+      - 0.9114
+    - - -5.6715
+      - 0.5123
+    - - -5.972
+      - 0.4325
+    - - -5.972
+      - 0.0333
+    - - -5.972
+      - 0.0333
+    - - -5.972
+      - -0.3658
+    - - -5.6715
+      - -0.4456
+    - - -5.6715
+      - -0.8447
+    - - -7.85
+      - -1.0842
+    - - -7.0237
+      - -4.0377
+    - - -6.1222
+      - -3.9579
+    - - -4.9955
+      - -2.4412
+    - - -4.3945
+      - -4.5167
+    - - -1.0892
+      - -4.5167
+    - - 0.8639
+      - -1.643
+    - - 3.4931
+      - -1.5632
+    - - 3.1926
+      - -0.9246
+    - - 4.8452
+      - -0.6851
+    - - 6.7983
+      - -0.3658
+    - - 7.85
+      - 0.0333
+    unfolded_outline_points_m:
+    - - 7.85
+      - 0
+    - - 7.0276
+      - 0.4466
+    - - 3.8876
+      - 0.8187
+    - - 3.2148
+      - 1.1165
+    - - 3.5886
+      - 1.4886
+    - - 3.14
+      - 1.7119
+    - - 0.7476
+      - 1.7864
+    - - -2.5419
+      - 6.55
+    - - -3.8876
+      - 6.55
+    - - -4.9343
+      - 2.233
+    - - -6.4295
+      - 4.317
+    - - -7.0276
+      - 4.317
+    - - -7.85
+      - 1.042
+    - - -5.6071
+      - 0.6699
+    - - -6.0557
+      - 0.3722
+    - - -6.0557
+      - -0.3722
+    - - -5.6071
+      - -0.6699
+    - - -7.85
+      - -1.042
+    - - -7.0276
+      - -4.317
+    - - -6.4295
+      - -4.317
+    - - -4.9343
+      - -2.233
+    - - -3.8876
+      - -6.55
+    - - -2.5419
+      - -6.55
+    - - 0.7476
+      - -1.7864
+    - - 3.14
+      - -1.7119
+    - - 3.5886
+      - -1.4886
+    - - 3.2148
+      - -1.1165
+    - - 3.8876
+      - -0.8187
+    - - 7.0276
+      - -0.4466
+    - - 7.85
+      - 0
+  E2C:
+    length_m: 17.55
+    width_m: 8.94
+    unfolded_span_m: 24.56
+    min_turn_radius_m: 5.0
+    outline_points_m:
+    - - 8.775
+      - 0
+    - - 7.5108
+      - 0.7231
+    - - 2.454
+      - 0.7888
+    - - 2.2309
+      - 2.1693
+    - - 4.5362
+      - 2.9581
+    - - 2.0822
+      - 3.5497
+    - - 1.9335
+      - 4.47
+    - - -8.775
+      - 4.2728
+    - - -8.775
+      - 4.0756
+    - - -1.1155
+      - 3.8784
+    - - -3.5695
+      - 2.8266
+    - - -5.8004
+      - 0.7888
+    - - -6.4697
+      - 0.6574
+    - - -6.7672
+      - 3.5497
+    - - -7.5108
+      - 3.8784
+    - - -8.775
+      - 3.8784
+    - - -8.775
+      - -3.8784
+    - - -7.5108
+      - -3.8784
+    - - -6.7672
+      - -3.5497
+    - - -6.4697
+      - -0.6574
+    - - -5.8004
+      - -0.7888
+    - - -3.5695
+      - -2.8266
+    - - -1.1155
+      - -3.8784
+    - - -8.775
+      - -4.0756
+    - - -8.775
+      - -4.2728
+    - - 1.9335
+      - -4.47
+    - - 2.0822
+      - -3.5497
+    - - 4.5362
+      - -2.9581
+    - - 2.2309
+      - -2.1693
+    - - 2.454
+      - -0.7888
+    - - 7.5108
+      - -0.7231
+    - - 8.775
+      - 0
+    unfolded_outline_points_m:
+    - - 8.775
+      - 0
+    - - 7.5108
+      - 0.8187
+    - - 2.454
+      - 0.8931
+    - - 2.2309
+      - 2.456
+    - - 4.5362
+      - 3.3491
+    - - 2.0822
+      - 4.0189
+    - - 0.9667
+      - 12.28
+    - - -0.2975
+      - 12.28
+    - - -1.1155
+      - 4.391
+    - - -3.5695
+      - 3.2002
+    - - -5.8004
+      - 0.8931
+    - - -6.4697
+      - 0.7442
+    - - -6.7672
+      - 4.0189
+    - - -7.5108
+      - 4.391
+    - - -8.775
+      - 4.391
+    - - -8.775
+      - -4.391
+    - - -7.5108
+      - -4.391
+    - - -6.7672
+      - -4.0189
+    - - -6.4697
+      - -0.7442
+    - - -5.8004
+      - -0.8931
+    - - -3.5695
+      - -3.2002
+    - - -1.1155
+      - -4.391
+    - - -0.2975
+      - -12.28
+    - - 0.9667
+      - -12.28
+    - - 2.0822
+      - -4.0189
+    - - 4.5362
+      - -3.3491
+    - - 2.2309
+      - -2.456
+    - - 2.454
+      - -0.8931
+    - - 7.5108
+      - -0.8187
+    - - 8.775
+      - 0
+slots:
+- id: J01
+  row: ROW_J01
+  index: 0
+  zone: photo_spot
+  pose:
+  - 244.8759
+  - 47.0271
+  - 351.1929
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J02
+  row: ROW_J02
+  index: 0
+  zone: photo_spot
+  pose:
+  - 246.2011
+  - 27.7529
+  - 2.9592
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J03
+  row: ROW_J03
+  index: 0
+  zone: photo_spot
+  pose:
+  - 198.0
+  - 17.0
+  - 101.7382
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J04
+  row: ROW_J04
+  index: 0
+  zone: photo_spot
+  pose:
+  - 175.6
+  - 21.6
+  - 48.9789
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J05
+  row: ROW_J05
+  index: 0
+  zone: photo_spot
+  pose:
+  - 135.7
+  - 22.2
+  - 40.1482
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J06
+  row: ROW_J06
+  index: 0
+  zone: photo_spot
+  pose:
+  - 116.5
+  - 23.2
+  - 42.0401
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J07
+  row: ROW_J07
+  index: 0
+  zone: photo_spot
+  pose:
+  - 74.7
+  - 11.5
+  - 65.6399
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J08
+  row: ROW_J08
+  index: 0
+  zone: photo_spot
+  pose:
+  - 57.8
+  - 10.4
+  - 66.3907
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J09
+  row: ROW_J09
+  index: 0
+  zone: photo_spot
+  pose:
+  - 41.3706
+  - 10.9532
+  - 54.2014
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J10
+  row: ROW_J10
+  index: 0
+  zone: photo_spot
+  pose:
+  - 21.8
+  - 13.4
+  - 27.1738
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J11
+  row: ROW_J11
+  index: 0
+  zone: photo_spot
+  pose:
+  - 16.0926
+  - 27.6247
+  - 4.0336
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J12
+  row: ROW_J12
+  index: 0
+  zone: photo_spot
+  pose:
+  - 15.1564
+  - 44.5861
+  - 4.0336
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J13
+  row: ROW_J13
+  index: 0
+  zone: photo_spot
+  pose:
+  - 57.0277
+  - 53.9441
+  - 323.6234
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J14
+  row: ROW_J14
+  index: 0
+  zone: photo_spot
+  pose:
+  - 75.2287
+  - 61.0497
+  - 330.7711
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J15
+  row: ROW_J15
+  index: 0
+  zone: photo_spot
+  pose:
+  - 140.4248
+  - 57.0345
+  - 351.0691
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - recovery_slot
+  - support_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J16
+  row: ROW_J16
+  index: 0
+  zone: photo_spot
+  pose:
+  - 44.8232
+  - 39.4383
+  - 4.0858
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - launch_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J17
+  row: ROW_J17
+  index: 0
+  zone: photo_spot
+  pose:
+  - 88.0697
+  - 36.072
+  - 3.2123
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - launch_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+- id: J18
+  row: ROW_J18
+  index: 0
+  zone: photo_spot
+  pose:
+  - 133.0
+  - 41.8
+  - 4.3088
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+  roles:
+  - launch_slot
+  envelope_length_m: 22.0
+  envelope_width_m: 12.0
+rows:
+- id: ROW_J01
+  zone: photo_spot
+  slot_ids:
+  - J01
+  entrance_pose:
+  - 258.7109
+  - 44.8835
+  - 351.1929
+- id: ROW_J02
+  zone: photo_spot
+  slot_ids:
+  - J02
+  entrance_pose:
+  - 260.1824
+  - 28.4757
+  - 2.9592
+- id: ROW_J03
+  zone: photo_spot
+  slot_ids:
+  - J03
+  entrance_pose:
+  - 201.5715
+  - 38.2514
+  - 45.5267
+- id: ROW_J04
+  zone: photo_spot
+  slot_ids:
+  - J04
+  entrance_pose:
+  - 184.3369
+  - 41.4041
+  - 48.9789
+- id: ROW_J05
+  zone: photo_spot
+  slot_ids:
+  - J05
+  entrance_pose:
+  - 145.2254
+  - 34.5107
+  - 40.1482
+- id: ROW_J06
+  zone: photo_spot
+  slot_ids:
+  - J06
+  entrance_pose:
+  - 122.8639
+  - 33.1577
+  - 42.0401
+- id: ROW_J07
+  zone: photo_spot
+  slot_ids:
+  - J07
+  entrance_pose:
+  - 83.4969
+  - 27.2106
+  - 65.6399
+- id: ROW_J08
+  zone: photo_spot
+  slot_ids:
+  - J08
+  entrance_pose:
+  - 65.7742
+  - 24.8772
+  - 66.3907
+- id: ROW_J09
+  zone: photo_spot
+  slot_ids:
+  - J09
+  entrance_pose:
+  - 49.5597
+  - 22.3083
+  - 54.2014
+- id: ROW_J10
+  zone: photo_spot
+  slot_ids:
+  - J10
+  entrance_pose:
+  - 34.757
+  - 22.3556
+  - 27.1738
+- id: ROW_J11
+  zone: photo_spot
+  slot_ids:
+  - J11
+  entrance_pose:
+  - 29.9987
+  - 29.2435
+  - 6.6397
+- id: ROW_J12
+  zone: photo_spot
+  slot_ids:
+  - J12
+  entrance_pose:
+  - 29.1217
+  - 45.5709
+  - 4.0336
+- id: ROW_J13
+  zone: photo_spot
+  slot_ids:
+  - J13
+  entrance_pose:
+  - 68.2996
+  - 45.6408
+  - 323.6234
+- id: ROW_J14
+  zone: photo_spot
+  slot_ids:
+  - J14
+  entrance_pose:
+  - 87.4462
+  - 54.2135
+  - 330.7711
+- id: ROW_J15
+  zone: photo_spot
+  slot_ids:
+  - J15
+  entrance_pose:
+  - 154.2551
+  - 54.8611
+  - 351.0691
+- id: ROW_J16
+  zone: photo_spot
+  slot_ids:
+  - J16
+  entrance_pose:
+  - 58.7876
+  - 40.4358
+  - 4.0858
+- id: ROW_J17
+  zone: photo_spot
+  slot_ids:
+  - J17
+  entrance_pose:
+  - 102.0477
+  - 36.8565
+  - 3.2123
+- id: ROW_J18
+  zone: photo_spot
+  slot_ids:
+  - J18
+  entrance_pose:
+  - 157.4853
+  - 38.8518
+  - 4.3088
+keypoints:
+- id: recovery_entry
+  kind: recovery_entry
+  pose:
+  - 105.696036685
+  - 38.27677497
+  - 0.0
+- id: K_STERN
+  kind: corridor_vertex
+  corridor: stern_lane
+  pose:
+  - 91.709793646
+  - 38.27677497
+  - 0.0
+- id: K_STERN_LOW
+  kind: corridor_vertex
+  corridor: stern_lane
+  pose:
+  - 91.709793646
+  - 17.771359807
+  - 0.0
+- id: K_STERN_HIGH
+  kind: corridor_vertex
+  corridor: stern_lane
+  pose:
+  - 91.709793646
+  - 51.092659446
+  - 0.0
+- id: K_WAIST
+  kind: corridor_vertex
+  corridor: waist_lane
+  pose:
+  - 103.698001965
+  - 17.771359807
+  - 0.0
+- id: K_ROW_A_END
+  kind: corridor_vertex
+  corridor: waist_lane
+  pose:
+  - 217.585981002
+  - 9.227436823
+  - 0.0
+- id: K_BOW_CENTER
+  kind: corridor_vertex
+  corridor: bow_lane
+  pose:
+  - 215.587946282
+  - 39.985559567
+  - 0.0
+- id: K_BOW
+  kind: corridor_vertex
+  corridor: bow_lane
+  pose:
+  - 260.543727481
+  - 38.27677497
+  - 0.0
+- id: K_ROW_B_EAST
+  kind: corridor_vertex
+  corridor: bow_lane
+  pose:
+  - 285.519161481
+  - 26.315282792
+  - 0.0
+- id: K_CAT3
+  kind: corridor_vertex
+  corridor: launch_lane
+  pose:
+  - 155.646904684
+  - 48.529482551
+  - 0.0
+- id: K_CAT4
+  kind: corridor_vertex
+  corridor: launch_lane
+  pose:
+  - 125.676383885
+  - 57.073405535
+  - 0.0
+runways:
+- id: CAT1
+  entry_pose:
+  - 231.8
+  - 25.8
+  - 3.816406
+  heading_deg: 3.816406
+  launch_duration_min: 1.0
+  width_m: 6.0
+  takeoff_roll_m: 100.0
+  climb_out_m: 100.0
+- id: CAT2
+  entry_pose:
+  - 231.5
+  - 50.5
+  - 1.240158
+  heading_deg: 1.240158
+  launch_duration_min: 1.0
+  width_m: 6.0
+  takeoff_roll_m: 100.0
+  climb_out_m: 100.0
+- id: CAT3
+  entry_pose:
+  - 120.9
+  - 62.5
+  - 4.750527
+  heading_deg: 4.750527
+  launch_duration_min: 1.0
+  width_m: 6.0
+  takeoff_roll_m: 100.0
+  climb_out_m: 100.0
+- id: CAT4
+  entry_pose:
+  - 125.076973469
+  - 57.842358604
+  - 0.0
+  heading_deg: 0.0
+  launch_duration_min: 1.0
+  width_m: 6.0
+  takeoff_roll_m: 100.0
+  climb_out_m: 100.0
+task_rules:
+  fuel_base_min: 3.0
+  fuel_per_ton_min: 1.0
+  weapon_by_type_min:
+    A: 3.0
+    B: 4.0
+    C: 5.0
+  ins_min: 8.0
+  capacities:
+    fuel: 5
+    weapon: 5
+    ins: 4
+  task_resources:
+    fuel: fuel
+    arm: weapon
+    disarm: weapon
+    ins: ins
+  precedence:
+    arm:
+    - disarm
+    ins:
+    - fuel
+    - disarm
+    - arm
+metadata:
+  photo_layout_import:
+    source_image:
+      filename: codex-clipboard-cabd7311-ea69-446f-a17f-98c03726e15a.jpg
+      width: 1138
+      height: 640
+      sha256: ef17a3630707eef4b7f95c8237eaa0242a81e5b530582d2bf71cc065c875f438
+    source_annotation: .bawooha-docs/photo-annotation-20261112/annotations.json
+    fixed_wing_slots: 18
+    ignored_helicopter_ids:
+    - H01
+    - H02
+    - H03
+    center_method: Estimated OBB center from visible body color component and manual
+      nose/rear axis, not AABB midpoint; manually approximate, not trained instance
+      segmentation.
+    calibration:
+      method: visible_photo_deck_bbox_normalization_no_perspective_rectification
+      reference_dimensions_m:
+      - 305.0
+      - 71.0
+      pixel_bounds:
+      - 13.0
+      - 196.0
+      - 1137.0
+      - 529.0
+      meters_per_pixel_x: 0.2713523131672598
+      meters_per_pixel_y: 0.2132132132132132
+      formula: x=(u-13)*305/1124; y=(529-v)*71/333
+      image_bow_cropped: true
+    source_photo_deck_polygon_m:
+    - - 0.0
+      - 51.17117117117117
+    - - 39.61743772241993
+      - 56.5015015015015
+    - - 40.70284697508897
+      - 60.765765765765764
+    - - 49.38612099644128
+      - 62.25825825825826
+    - - 54.270462633451956
+      - 66.73573573573573
+    - - 65.3959074733096
+      - 67.58858858858859
+    - - 189.67526690391458
+      - 67.8018018018018
+    - - 207.85587188612098
+      - 71.0
+    - - 241.5035587188612
+      - 70.57357357357357
+    - - 244.2170818505338
+      - 68.01501501501501
+    - - 252.90035587188612
+      - 53.09009009009009
+    - - 277.59341637010675
+      - 51.17117117117117
+    - - 305.0
+      - 47.972972972972975
+    - - 305.0
+      - 27.504504504504503
+    - - 228.20729537366546
+      - 17.696696696696698
+    - - 227.9359430604982
+      - 11.93993993993994
+    - - 216.81049822064057
+      - 10.02102102102102
+    - - 216.81049822064057
+      - 15.99099099099099
+    - - 209.2126334519573
+      - 17.483483483483482
+    - - 208.39857651245552
+      - 10.02102102102102
+    - - 204.87099644128114
+      - 6.396396396396396
+    - - 197.5444839857651
+      - 6.396396396396396
+    - - 195.6450177935943
+      - 16.41741741741742
+    - - 189.94661921708183
+      - 17.057057057057058
+    - - 186.41903914590748
+      - 15.35135135135135
+    - - 122.37989323843416
+      - 14.711711711711711
+    - - 117.22419928825622
+      - 16.63063063063063
+    - - 112.06850533807828
+      - 15.35135135135135
+    - - 109.3549822064057
+      - 10.873873873873874
+    - - 105.2846975088968
+      - 10.66066066066066
+    - - 105.55604982206405
+      - 2.984984984984985
+    - - 98.5008896797153
+      - 1.2792792792792793
+    - - 26.3211743772242
+      - 0.0
+    - - 14.110320284697508
+      - 1.9189189189189189
+    - - 12.48220640569395
+      - 7.2492492492492495
+    - - 6.241103202846975
+      - 7.888888888888888
+    deck_working_polygon: Exterior of photo deck union normalized existing island
+      footprint; intervening holes unsupported by V2 are filled; raw photo polygon
+      retained above.
+    working_deck_filled_pocket_area_m2: 193.61453178714657
+    island_source: Normalized unchanged user template configs/24阵位.yaml; not measured
+      from photograph.
+    runway_keypoint_source: Normalized existing user template; operational paths and
+      runway clearances are not photo-derived or validated.
+    row_policy: One independent row per parking slot; no access blocking inferred
+      from photographic adjacency.
+    solver_status: Explicit two_phase_slots configured for this composed scene; actual
+      path and replay feasibility must be audited.
+    task_and_aircraft_source: 'Original configs/deck_v2_15ac.yaml: 15 mission aircraft,
+      not 18 occupied parking spots.'
+    obb_estimates:
+    - id: J01
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 290.2362528560549
+      - 242.6682406702209
+      obb_corners_pixel:
+      - - 263.4000000000001
+        - 204.80000000000007
+      - - 334.7986290936787
+        - 255.64447829398333
+      - - 317.0725057121098
+        - 280.5364813404418
+      - - 245.67387661843117
+        - 229.69200304645852
+      axis_length_pixel: 87.65229722856111
+      cross_width_pixel: 30.558587431416107
+      support_pixels: 728
+      blue_gray_body_override: false
+      nose_point:
+      - 326
+      - 268
+      axis_rear_point:
+      - 260
+      - 221
+      source_aabb_pixel:
+      - 248
+      - 211
+      - 332
+      - 274
+      center_m:
+      - 75.2287
+      - 61.0497
+      heading_m_deg: 330.7711
+    - id: J02
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 372.03486824594086
+      - 239.5211605003992
+      obb_corners_pixel:
+      - - 341.6602342294383
+        - 195.79571466595687
+      - - 420.8404311951025
+        - 260.7943838168752
+      - - 402.4095022624434
+        - 283.24660633484166
+      - - 323.2293052967793
+        - 218.24793718392334
+      axis_length_pixel: 102.44184000159265
+      cross_width_pixel: 29.04826048693809
+      support_pixels: 777
+      blue_gray_body_override: false
+      nose_point:
+      - 410
+      - 274
+      axis_rear_point:
+      - 343
+      - 219
+      source_aabb_pixel:
+      - 330
+      - 209
+      - 415
+      - 277
+      center_m:
+      - 97.4249
+      - 61.7207
+      heading_m_deg: 327.1775
+    - id: J03
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 223.16112266112262
+      - 275.99480249480246
+      obb_corners_pixel:
+      - - 206.27027027027026
+        - 229.37837837837836
+      - - 270.7692307692307
+        - 289.8461538461538
+      - - 240.05197505197503
+        - 322.6112266112266
+      - - 175.55301455301455
+        - 262.1434511434511
+      axis_length_pixel: 88.41078992672658
+      cross_width_pixel: 44.91213412987398
+      support_pixels: 929
+      blue_gray_body_override: false
+      nose_point:
+      - 250
+      - 312
+      axis_rear_point:
+      - 186
+      - 252
+      source_aabb_pixel:
+      - 174
+      - 245
+      - 256
+      - 316
+      center_m:
+      - 57.0277
+      - 53.9441
+      heading_m_deg: 323.6234
+    - id: J04
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 530.5000000000001
+      - 261.50000000000006
+      obb_corners_pixel:
+      - - 489.5769230769232
+        - 230.11538461538467
+      - - 580.3461538461539
+        - 248.26923076923083
+      - - 571.423076923077
+        - 292.8846153846154
+      - - 480.65384615384625
+        - 274.7307692307693
+      axis_length_pixel: 92.56681578522284
+      cross_width_pixel: 45.49894335205869
+      support_pixels: 892
+      blue_gray_body_override: false
+      nose_point:
+      - 574
+      - 280
+      axis_rear_point:
+      - 494
+      - 264
+      source_aabb_pixel:
+      - 486
+      - 248
+      - 579
+      - 292
+      center_m:
+      - 140.4248
+      - 57.0345
+      heading_m_deg: 351.0691
+    - id: J05
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 667.794117647059
+      - 292.82352941176475
+      obb_corners_pixel:
+      - - 631.2352941176472
+        - 258.0588235294118
+      - - 716.4117647058825
+        - 279.35294117647067
+      - - 704.3529411764708
+        - 327.58823529411774
+      - - 619.1764705882355
+        - 306.2941176470589
+      axis_length_pixel: 87.79789626315255
+      cross_width_pixel: 49.71980313244828
+      support_pixels: 1463
+      blue_gray_body_override: true
+      nose_point:
+      - 709
+      - 298
+      axis_rear_point:
+      - 633
+      - 279
+      source_aabb_pixel:
+      - 625
+      - 264
+      - 712
+      - 309
+      center_m:
+      - 177.6799
+      - 50.3559
+      heading_m_deg: 348.8866
+    - id: J06
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 915.4280122207372
+      - 308.43650945197635
+      obb_corners_pixel:
+      - - 878.972503341608
+        - 272.8537330532748
+      - - 962.6622111896125
+        - 289.3559289669659
+      - - 951.8835210998665
+        - 344.019285850678
+      - - 868.1938132518619
+        - 327.5170899369869
+      axis_length_pixel: 85.30117038856031
+      cross_width_pixel: 55.7159110653937
+      support_pixels: 1180
+      blue_gray_body_override: false
+      nose_point:
+      - 955
+      - 314
+      axis_rear_point:
+      - 884
+      - 300
+      source_aabb_pixel:
+      - 874
+      - 274
+      - 958
+      - 338
+      center_m:
+      - 244.8759
+      - 47.0271
+      heading_m_deg: 351.1929
+    - id: J07
+      method: estimated_axis_constrained_manual_visible_contour
+      manual_contour_support_pixel:
+      - - 110
+        - 314
+      - - 87
+        - 318
+      - - 77
+        - 324
+      - - 65
+        - 339
+      - - 48
+        - 340
+      - - 35
+        - 337
+      - - 28
+        - 329
+      - - 29
+        - 320
+      - - 28
+        - 312
+      - - 44
+        - 311
+      - - 59
+        - 302
+      - - 64
+        - 302
+      - - 72
+        - 315
+      obb_center_pixel:
+      - 68.85504646991686
+      - 319.88480352193056
+      obb_corners_pixel:
+      - - 25.843958910810375
+        - 304.9755421490299
+      - - 108.52421327246047
+        - 297.5555193217023
+      - - 111.86613402902333
+        - 334.79406489483125
+      - - 29.18587966737323
+        - 342.2140877221588
+      axis_length_pixel: 83.01253640303506
+      cross_width_pixel: 37.38820282850122
+      support_pixels: 13
+      blue_gray_body_override: false
+      nose_point:
+      - 110
+      - 314
+      axis_rear_point:
+      - 32
+      - 321
+      source_aabb_pixel:
+      - 25
+      - 300
+      - 113
+      - 344
+      center_m:
+      - 15.1564
+      - 44.5861
+      heading_m_deg: 4.0336
+    - id: J08
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 178.18442622950823
+      - 344.02868852459017
+      obb_corners_pixel:
+      - - 131.51639344262296
+        - 330.6803278688525
+      - - 221.68032786885246
+        - 322.4836065573771
+      - - 224.85245901639342
+        - 357.37704918032784
+      - - 134.68852459016395
+        - 365.57377049180326
+      axis_length_pixel: 90.53574604251853
+      cross_width_pixel: 35.03733371845465
+      support_pixels: 1029
+      blue_gray_body_override: false
+      nose_point:
+      - 220
+      - 342
+      axis_rear_point:
+      - 143
+      - 349
+      source_aabb_pixel:
+      - 132
+      - 325
+      - 223
+      - 372
+      center_m:
+      - 44.8232
+      - 39.4383
+      heading_m_deg: 4.0858
+    - id: J09
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 337.55837563451774
+      - 359.8172588832487
+      obb_corners_pixel:
+      - - 290.2335025380711
+        - 346.2690355329949
+      - - 382.47715736040607
+        - 339.68020304568523
+      - - 384.88324873096445
+        - 373.3654822335025
+      - - 292.6395939086295
+        - 379.9543147208122
+      axis_length_pixel: 92.47867088430667
+      cross_width_pixel: 33.77110169426919
+      support_pixels: 900
+      blue_gray_body_override: false
+      nose_point:
+      - 381
+      - 361
+      axis_rear_point:
+      - 297
+      - 367
+      source_aabb_pixel:
+      - 285
+      - 343
+      - 384
+      - 386
+      center_m:
+      - 88.0697
+      - 36.072
+      heading_m_deg: 3.2123
+    - id: J10
+      method: estimated_axis_constrained_manual_visible_contour
+      manual_contour_support_pixel:
+      - - 582
+        - 347
+      - - 554
+        - 351
+      - - 548
+        - 359
+      - - 532
+        - 372
+      - - 516
+        - 373
+      - - 504
+        - 366
+      - - 502
+        - 358
+      - - 503
+        - 345
+      - - 516
+        - 344
+      - - 525
+        - 334
+      - - 531
+        - 334
+      - - 538
+        - 345
+      - - 556
+        - 347
+      obb_center_pixel:
+      - 541.9245072517665
+      - 351.71271848270726
+      obb_corners_pixel:
+      - - 499.9291558200074
+        - 336.4040535515062
+      - - 580.2454444031238
+        - 328.7024916325772
+      - - 583.9198586835255
+        - 367.02138341390844
+      - - 503.603570100409
+        - 374.7229453328374
+      axis_length_pixel: 80.68469661439855
+      cross_width_pixel: 38.49465920947216
+      support_pixels: 13
+      blue_gray_body_override: false
+      nose_point:
+      - 582
+      - 347
+      axis_rear_point:
+      - 509
+      - 354
+      source_aabb_pixel:
+      - 500
+      - 330
+      - 585
+      - 377
+      center_m:
+      - 143.5249
+      - 37.8
+      heading_m_deg: 4.3088
+    - id: J11
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 788.1743992606285
+      - 349.81876155268037
+      obb_corners_pixel:
+      - - 769.2384473197783
+        - 313.39926062846575
+      - - 825.2950092421443
+        - 367.3404805914972
+      - - 807.1103512014788
+        - 386.23826247689465
+      - - 751.0537892791128
+        - 332.2970425138632
+      axis_length_pixel: 77.79455858642166
+      cross_width_pixel: 26.226092889410552
+      support_pixels: 527
+      blue_gray_body_override: false
+      nose_point:
+      - 816
+      - 377
+      axis_rear_point:
+      - 763
+      - 326
+      source_aabb_pixel:
+      - 753
+      - 317
+      - 822
+      - 385
+      center_m:
+      - 210.3454
+      - 38.2038
+      heading_m_deg: 322.9073
+    - id: J12
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 920.3114980175834
+      - 398.8347698672643
+      obb_corners_pixel:
+      - - 875.0165488708845
+        - 371.0515428374419
+      - - 961.576107567661
+        - 365.3568350284434
+      - - 965.6064471642823
+        - 426.61799689708675
+      - - 879.0468884675058
+        - 432.31270470608524
+      axis_length_pixel: 86.74668235045385
+      cross_width_pixel: 61.393595681961926
+      support_pixels: 1411
+      blue_gray_body_override: false
+      nose_point:
+      - 959
+      - 395
+      axis_rear_point:
+      - 883
+      - 400
+      source_aabb_pixel:
+      - 871
+      - 369
+      - 963
+      - 435
+      center_m:
+      - 246.2011
+      - 27.7529
+      heading_m_deg: 2.9592
+    - id: J13
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 72.30536912751678
+      - 399.43624161073825
+      obb_corners_pixel:
+      - - 20.49798657718121
+        - 382.1114093959731
+      - - 116.86442953020133
+        - 367.834899328859
+      - - 124.11275167785234
+        - 416.76107382550333
+      - - 27.746308724832218
+        - 431.0375838926174
+      axis_length_pixel: 97.41822245922009
+      cross_width_pixel: 49.46017311769356
+      support_pixels: 2639
+      blue_gray_body_override: true
+      nose_point:
+      - 116
+      - 396
+      axis_rear_point:
+      - 35
+      - 408
+      source_aabb_pixel:
+      - 27
+      - 381
+      - 120
+      - 427
+      center_m:
+      - 16.0926
+      - 27.6247
+      heading_m_deg: 6.6397
+    - id: J14
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 95.18913531024171
+      - 454.13643159730873
+      obb_corners_pixel:
+      - - 41.88960877149265
+        - 465.2187889359581
+      - - 126.74819337154248
+        - 409.77784699725885
+      - - 148.48866184899077
+        - 443.0540742586594
+      - - 63.63007724894092
+        - 498.4950161973586
+      axis_length_pixel: 101.36408349792363
+      cross_width_pixel: 39.74865117675432
+      support_pixels: 1434
+      blue_gray_body_override: false
+      nose_point:
+      - 133
+      - 432
+      axis_rear_point:
+      - 58
+      - 481
+      source_aabb_pixel:
+      - 42
+      - 427
+      - 138
+      - 496
+      center_m:
+      - 22.3022
+      - 15.9619
+      heading_m_deg: 27.1738
+    - id: J15
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 165.4608915054668
+      - 477.6278385197646
+      obb_corners_pixel:
+      - - 106.9444911690496
+        - 505.56854499579487
+      - - 159.35996635828425
+        - 413.0706476030278
+      - - 223.97729184188395
+        - 449.6871320437343
+      - - 171.5618166526493
+        - 542.1850294365014
+      axis_length_pixel: 106.31671111070045
+      cross_width_pixel: 74.27089393194325
+      support_pixels: 2470
+      blue_gray_body_override: false
+      nose_point:
+      - 194
+      - 436
+      axis_rear_point:
+      - 143
+      - 526
+      source_aabb_pixel:
+      - 113
+      - 431
+      - 202
+      - 535
+      center_m:
+      - 41.3706
+      - 10.9532
+      heading_m_deg: 54.2014
+    - id: J16
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 234.7312220498311
+      - 472.48850050196216
+      obb_corners_pixel:
+      - - 200.18344437345988
+        - 516.7599707949255
+      - - 234.6737245596422
+        - 416.3323902528064
+      - - 269.2789997262024
+        - 428.21703020899884
+      - - 234.78871954002008
+        - 528.644610751118
+      axis_length_pixel: 106.18511365000836
+      cross_width_pixel: 36.58920245429891
+      support_pixels: 1667
+      blue_gray_body_override: false
+      nose_point:
+      - 257
+      - 424
+      axis_rear_point:
+      - 223
+      - 523
+      source_aabb_pixel:
+      - 203
+      - 419
+      - 263
+      - 532
+      center_m:
+      - 60.1673
+      - 12.049
+      heading_m_deg: 66.3907
+    - id: J17
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 299.4258924907674
+      - 461.1947886746
+      obb_corners_pixel:
+      - - 264.15871973738206
+        - 507.2295445219533
+      - - 301.15871973738206
+        - 403.2295445219533
+      - - 334.69306524415265
+        - 415.1600328272467
+      - - 297.69306524415265
+        - 519.1600328272467
+      axis_length_pixel: 110.3856874780422
+      cross_width_pixel: 35.593382527798724
+      support_pixels: 1458
+      blue_gray_body_override: false
+      nose_point:
+      - 323
+      - 411
+      axis_rear_point:
+      - 286
+      - 515
+      source_aabb_pixel:
+      - 265
+      - 407
+      - 330
+      - 524
+      center_m:
+      - 77.7223
+      - 14.457
+      heading_m_deg: 65.6399
+    - id: J18
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 356.0309016233131
+      - 465.075787209075
+      obb_corners_pixel:
+      - - 335.05632700958347
+        - 515.0621944064151
+      - - 340.09593193819677
+        - 413.2621748484257
+      - - 377.00547623704284
+        - 415.0893800117349
+      - - 371.96587130842954
+        - 516.8893995697243
+      axis_length_pixel: 101.92468591976888
+      cross_width_pixel: 36.95474447289962
+      support_pixels: 1591
+      blue_gray_body_override: false
+      nose_point:
+      - 359
+      - 415
+      axis_rear_point:
+      - 354
+      - 516
+      source_aabb_pixel:
+      - 332
+      - 410
+      - 380
+      - 522
+      center_m:
+      - 93.0822
+      - 13.6295
+      heading_m_deg: 86.3949
+    - id: J19
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 427.46647720682057
+      - 417.45650156594365
+      obb_corners_pixel:
+      - - 383.23802343115653
+        - 442.4645632757221
+      - - 446.19092912655145
+        - 370.22352395313777
+      - - 471.6949309824846
+        - 392.44843985616524
+      - - 408.74202528708963
+        - 464.6894791787496
+      axis_length_pixel: 95.8218977995138
+      cross_width_pixel: 33.82899640196388
+      support_pixels: 1239
+      blue_gray_body_override: false
+      nose_point:
+      - 462
+      - 384
+      axis_rear_point:
+      - 401
+      - 454
+      source_aabb_pixel:
+      - 385
+      - 380
+      - 466
+      - 466
+      center_m:
+      - 112.4664
+      - 23.7825
+      heading_m_deg: 42.0401
+    - id: J20
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 508.75449613181956
+      - 409.47679091731135
+      obb_corners_pixel:
+      - - 462.5389329850297
+        - 434.59791017783584
+      - - 530.5389329850296
+        - 361.59791017783584
+      - - 554.9700592786095
+        - 384.35567165678685
+      - - 486.9700592786095
+        - 457.35567165678685
+      axis_length_pixel: 99.7647232241938
+      cross_width_pixel: 33.388555516908355
+      support_pixels: 1136
+      blue_gray_body_override: false
+      nose_point:
+      - 546
+      - 376
+      axis_rear_point:
+      - 478
+      - 449
+      source_aabb_pixel:
+      - 462
+      - 372
+      - 550
+      - 459
+      center_m:
+      - 134.5241
+      - 25.4839
+      heading_m_deg: 40.1482
+    - id: J21
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 573.0441244774734
+      - 397.76312122619606
+      obb_corners_pixel:
+      - - 531.5020901068276
+        - 424.5150952159777
+      - - 587.5020901068275
+        - 350.5150952159777
+      - - 614.5861588481189
+        - 371.01114723641433
+      - - 558.5861588481189
+        - 445.01114723641433
+      axis_length_pixel: 92.80086206496144
+      cross_width_pixel: 33.96520172187172
+      support_pixels: 1149
+      blue_gray_body_override: false
+      nose_point:
+      - 604
+      - 363
+      axis_rear_point:
+      - 548
+      - 437
+      source_aabb_pixel:
+      - 533
+      - 359
+      - 608
+      - 448
+      center_m:
+      - 151.9693
+      - 27.9814
+      heading_m_deg: 46.0766
+    - id: J22
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 658.4640712023589
+      - 384.34885879654905
+      obb_corners_pixel:
+      - - 613.9463798187179
+        - 411.87474063557937
+      - - 667.9463798187179
+        - 332.8747406355793
+      - - 702.9817625859998
+        - 356.8229769575188
+      - - 648.9817625859998
+        - 435.82297695751885
+      axis_length_pixel: 95.69221493935652
+      cross_width_pixel: 42.43814402847295
+      support_pixels: 1218
+      blue_gray_body_override: false
+      nose_point:
+      - 693
+      - 350
+      axis_rear_point:
+      - 639
+      - 429
+      source_aabb_pixel:
+      - 623
+      - 347
+      - 697
+      - 440
+      center_m:
+      - 175.1482
+      - 30.8415
+      heading_m_deg: 48.9789
+    - id: J23
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 719.6952405322417
+      - 396.4506141248721
+      obb_corners_pixel:
+      - - 679.5209825997954
+        - 421.2876151484136
+      - - 733.5209825997954
+        - 351.2876151484136
+      - - 759.8694984646879
+        - 371.61361310133066
+      - - 705.8694984646879
+        - 441.61361310133066
+      axis_length_pixel: 88.40814442120136
+      cross_width_pixel: 33.277477083824806
+      support_pixels: 1062
+      blue_gray_body_override: false
+      nose_point:
+      - 750
+      - 364
+      axis_rear_point:
+      - 696
+      - 434
+      source_aabb_pixel:
+      - 682
+      - 359
+      - 754
+      - 446
+      center_m:
+      - 191.7634
+      - 28.2613
+      heading_m_deg: 45.5267
+    - id: J24
+      method: estimated_axis_constrained_visible_color_component_with_manual_axis_endpoints
+      manual_contour_support_pixel: null
+      obb_center_pixel:
+      - 750.4255578093305
+      - 447.48154158215004
+      obb_corners_pixel:
+      - - 738.6949290060852
+        - 501.13144016227176
+      - - 722.2405679513184
+        - 400.3484787018255
+      - - 762.156186612576
+        - 393.8316430020284
+      - - 778.6105476673426
+        - 494.61460446247463
+      axis_length_pixel: 102.11734092923888
+      cross_width_pixel: 40.44410662444011
+      support_pixels: 1158
+      blue_gray_body_override: false
+      nose_point:
+      - 755
+      - 395
+      axis_rear_point:
+      - 771
+      - 493
+      source_aabb_pixel:
+      - 731
+      - 392
+      - 791
+      - 500
+      center_m:
+      - 200.1021
+      - 17.3808
+      heading_m_deg: 101.7382
+  slot_renumbering:
+    rule: outer clockwise from original J06, then original interior J08/J09/J10
+    outer_clockwise_original_ids:
+    - J06
+    - J12
+    - J23
+    - J22
+    - J20
+    - J19
+    - J17
+    - J16
+    - J15
+    - J14
+    - J13
+    - J07
+    - J03
+    - J01
+    - J04
+    interior_original_ids:
+    - J08
+    - J09
+    - J10
+    old_to_new:
+      J06: J01
+      J12: J02
+      J23: J03
+      J22: J04
+      J20: J05
+      J19: J06
+      J17: J07
+      J16: J08
+      J15: J09
+      J14: J10
+      J13: J11
+      J07: J12
+      J03: J13
+      J01: J14
+      J04: J15
+      J08: J16
+      J09: J17
+      J10: J18
+    source_photo_obb_ids: Historical photo labels in photo_layout_import.obb_estimates
+      retain their original IDs; use old_to_new to resolve current slot IDs.
+  scenario_composition:
+    layout_source: configs/photo_18_305x71m.yaml
+    mission_source: configs/deck_v2_15ac.yaml
+    layout_fields:
+    - deck
+    - slots
+    - rows
+    - keypoints
+    - runways
+    mission_fields: fleet, task_rules, simulation, aircraft_types, kinematics, tow
+      and other operational parameters from original 15-aircraft scenario
+    slots: 18
+    fleet_size: 15
+    planning_status: Explicit two-phase pools supported; tested allocation feasible,
+      full replay blocked at P14 recovery into J08 at 29.00 min.
+    two_phase_partition: 'User confirmed: outer J01-J15 recovery/support, inner J16-J18
+      launch staging.'
+    slot_role_overrides_user_approved: J01-J15 recovery/support; J16-J18 launch_slot.
+      Positions and all other slot attributes unchanged.
+    last_validation:
+      static_layout_issues: 0
+      task_allocation_status: feasible
+      full_replay_feasible: false
+      reason: 'P14: no recovery route at 29.00 min'
+  two_phase_slots:
+    recovery:
+    - J01
+    - J02
+    - J03
+    - J04
+    - J05
+    - J06
+    - J07
+    - J08
+    - J09
+    - J10
+    - J11
+    - J12
+    - J13
+    - J14
+    - J15
+    launch:
+    - J16
+    - J17
+    - J18
+fleet:
+- id: P01
+  type: J15
+  recovery_order: 1
+  launch_required: true
+  fuel_tons: 3.0
+  weapon_type: A
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P02
+  type: F35C
+  recovery_order: 2
+  launch_required: true
+  fuel_tons: 4.0
+  weapon_type: B
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P03
+  type: E2C
+  recovery_order: 3
+  launch_required: true
+  fuel_tons: 2.0
+  weapon_type: A
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P04
+  type: J15
+  recovery_order: 4
+  launch_required: true
+  fuel_tons: 3.5
+  weapon_type: C
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P05
+  type: F35C
+  recovery_order: 5
+  launch_required: true
+  fuel_tons: 3.5
+  weapon_type: A
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P06
+  type: E2C
+  recovery_order: 6
+  launch_required: true
+  fuel_tons: 3.0
+  weapon_type: B
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P07
+  type: J15
+  recovery_order: 7
+  launch_required: true
+  fuel_tons: 4.0
+  weapon_type: B
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P08
+  type: F35C
+  recovery_order: 8
+  launch_required: true
+  fuel_tons: 4.5
+  weapon_type: C
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P09
+  type: J15
+  recovery_order: 9
+  launch_required: true
+  fuel_tons: 3.0
+  weapon_type: A
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P10
+  type: E2C
+  recovery_order: 10
+  launch_required: true
+  fuel_tons: 2.5
+  weapon_type: C
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P11
+  type: F35C
+  recovery_order: 11
+  launch_required: true
+  fuel_tons: 4.0
+  weapon_type: B
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P12
+  type: J15
+  recovery_order: 12
+  launch_required: true
+  fuel_tons: 2.5
+  weapon_type: A
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P13
+  type: F35C
+  recovery_order: 13
+  launch_required: true
+  fuel_tons: 3.0
+  weapon_type: B
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P14
+  type: E2C
+  recovery_order: 14
+  launch_required: true
+  fuel_tons: 2.0
+  weapon_type: A
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P15
+  type: J15
+  recovery_order: 15
+  launch_required: true
+  fuel_tons: 3.5
+  weapon_type: C
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins

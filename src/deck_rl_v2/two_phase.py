@@ -73,7 +73,34 @@ class TwoPhaseTravel:
         return {primary[1]: primary[0]}
 
 
+def _configured_two_phase_slots(scenario: ScenarioV2) -> dict[str, tuple[str, ...]] | None:
+    """Optional explicit pools for layouts whose IDs differ from the legacy demo."""
+    raw = scenario.metadata.get("two_phase_slots")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("metadata.two_phase_slots must be a mapping")
+    result = {}
+    for key in ("recovery", "launch"):
+        values = raw.get(key)
+        if not isinstance(values, (list, tuple)) or not values:
+            raise ValueError(f"metadata.two_phase_slots.{key} must be a nonempty list")
+        values = tuple(str(value) for value in values)
+        if len(values) != len(set(values)):
+            raise ValueError(f"metadata.two_phase_slots.{key} contains duplicate slot IDs")
+        missing = set(values) - set(scenario.slot_by_id)
+        if missing:
+            raise ValueError(f"metadata.two_phase_slots.{key}: unknown slots {sorted(missing)}")
+        result[key] = values
+    if set(result["recovery"]) & set(result["launch"]):
+        raise ValueError("Two-phase recovery and launch slot pools must be disjoint")
+    return result
+
+
 def recovery_slot_ids(scenario: ScenarioV2) -> tuple[str, ...]:
+    configured = _configured_two_phase_slots(scenario)
+    if configured is not None:
+        return configured["recovery"]
     slots = tuple(
         slot_id
         for row in scenario.rows
@@ -86,6 +113,9 @@ def recovery_slot_ids(scenario: ScenarioV2) -> tuple[str, ...]:
 
 
 def launch_slot_ids(scenario: ScenarioV2) -> tuple[str, ...]:
+    configured = _configured_two_phase_slots(scenario)
+    if configured is not None:
+        return configured["launch"]
     return tuple(
         slot_id for slot_id in LAUNCH_SLOTS if slot_id in scenario.slot_by_id
     )
@@ -917,7 +947,9 @@ def allocate_two_phase(
 def assign_two_phase_slots(scenario: ScenarioV2) -> dict[str, str] | None:
     """Fixed recovery-park assignment for the two-phase flow.
 
-    Launch aircraft use SP03/SP04, R1 (far -> near) and BW (far -> near).  When
+    Explicit metadata.two_phase_slots uses the configured recovery pool in
+    order, excluding occupied positions and respecting supported aircraft types.
+    Otherwise, launch aircraft use SP03/SP04, R1 (far -> near) and BW (far -> near). When
     the fleet is larger than those eleven recovery positions, unused R2 slots
     (far -> near) are added to the launch pool so every configured aircraft can
     launch.  Non-launch aircraft, when present, reserve R2 from far to near and
@@ -932,6 +964,18 @@ def assign_two_phase_slots(scenario: ScenarioV2) -> dict[str, str] | None:
         (aircraft for aircraft in scenario.fleet if not aircraft.launch_required),
         key=lambda aircraft: (aircraft.arrival_time_min, aircraft.id),
     )
+    configured = _configured_two_phase_slots(scenario)
+    if configured is not None:
+        pool = [slot_id for slot_id in configured["recovery"] if slot_id not in scenario.deck_slot_ids]
+        assignment = {}
+        for aircraft in sorted(scenario.fleet, key=lambda item: (item.arrival_time_min, item.id)):
+            compatible = next((slot_id for slot_id in pool
+                               if aircraft.type_name in scenario.slot_by_id[slot_id].supported_types), None)
+            if compatible is None:
+                return None
+            assignment[aircraft.id] = compatible
+            pool.remove(compatible)
+        return assignment
     r1 = list(scenario.row_by_id["R1"].slot_ids)
     bw = list(scenario.row_by_id["BW"].slot_ids)
     r2 = list(scenario.row_by_id["R2"].slot_ids)

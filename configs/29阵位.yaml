@@ -1,0 +1,1104 @@
+schema_version: 2
+name: deck_v2_4ac
+deck:
+  nominal_dimensions_m:
+  - 291.6
+  - 70.1333
+  polygon_m:
+  - - 20.8
+    - 10.3333
+  - - 210.467
+    - 10.3333
+  - - 227.4
+    - 22.0
+  - - 299.5
+    - 28.0
+  - - 299.467
+    - 53.4667
+  - - 222.2
+    - 58.6
+  - - 203.6
+    - 81.5
+  - - 65.2
+    - 81.3
+  - - 65.3
+    - 77.9
+  - - 28.7
+    - 77.7
+  - - 28.5
+    - 70.0
+  - - -3.1
+    - 63.4
+  - - 2.8
+    - 21.6
+  - - 18.5
+    - 18.7
+  island_m:
+  - - 104.0
+    - 10.5
+  - - 150.8
+    - 10.4
+  - - 150.9
+    - 24.6
+  - - 104.0
+    - 24.6
+clearance_m: 1.0
+min_turn_radius_m: 5.0
+taxi_speed_mps: 2.0
+kinematics:
+  recovery_initial_straight_m: 6.0
+  launch_final_straight_m: 5.0
+  wheelbase_m: 7.0
+  max_steer_deg: 54.462322208
+tow:
+  collision_radius_m: 2.0
+  collision_shape: circle
+simulation:
+  dt_min: 0.05
+  max_time_min: 180.0
+  recovery_start_min: 3.0
+  recovery_interval_min: 2.0
+  max_concurrent_movements: 3
+  collision_wings: folded
+aircraft_types:
+  J15:
+    length_m: 21.9
+    width_m: 7.4
+    unfolded_span_m: 14.7
+    min_turn_radius_m: 5.0
+    outline_points_m:
+    - - 10.95
+      - 0.1667
+    - - 10.95
+      - 0.1667
+    - - 9.7974
+      - 0.5224
+    - - 7.1847
+      - 0.8782
+    - - 5.2637
+      - 1.0917
+    - - 3.9574
+      - 1.3763
+    - - 3.0353
+      - 1.5897
+    - - 0.4995
+      - 3.5109
+    - - 0.1153
+      - 3.5109
+    - - 0.5763
+      - 2.2301
+    - - 0.0384
+      - 2.2301
+    - - -1.3447
+      - 3.8667
+    - - -5.8784
+      - 3.8667
+    - - -6.4932
+      - 2.5859
+    - - -7.4153
+      - 3.4397
+    - - -10.1047
+      - 3.4397
+    - - -9.9511
+      - 2.3013
+    - - -8.8753
+      - 2.0167
+    - - -9.9511
+      - 1.8032
+    - - -9.9511
+      - 0.8071
+    - - -8.8753
+      - 0.8071
+    - - -9.8742
+      - 0.5224
+    - - -10.95
+      - 0.1667
+    - - -10.95
+      - 0.1667
+    - - -9.8742
+      - -0.1891
+    - - -8.8753
+      - -0.4737
+    - - -9.9511
+      - -0.4737
+    - - -9.9511
+      - -1.4699
+    - - -8.8753
+      - -1.6833
+    - - -9.9511
+      - -1.9679
+    - - -10.1047
+      - -3.1064
+    - - -7.4153
+      - -3.1064
+    - - -6.4932
+      - -2.2526
+    - - -5.8784
+      - -3.5333
+    - - -1.3447
+      - -3.5333
+    - - 0.0384
+      - -1.8968
+    - - 0.5763
+      - -1.8968
+    - - 0.1153
+      - -3.1776
+    - - 0.4995
+      - -3.1776
+    - - 3.0353
+      - -1.2564
+    - - 3.9574
+      - -1.0429
+    - - 5.2637
+      - -0.7583
+    - - 7.1847
+      - -0.5449
+    - - 9.7974
+      - -0.1891
+    - - 10.95
+      - 0.1667
+    unfolded_outline_points_m:
+    - - 10.95
+      - 0
+    - - 8.911
+      - -0.5822
+    - - 3.9269
+      - -1.0916
+    - - -2.9452
+      - -7.35
+    - - -7.1741
+      - -7.35
+    - - -6.0414
+      - -2.2559
+    - - -8.6845
+      - -4.7302
+    - - -9.4397
+      - -4.148
+    - - -9.9683
+      - -0.4366
+    - - -10.95
+      - 0
+    - - -9.9683
+      - 0.4366
+    - - -9.4397
+      - 4.148
+    - - -8.6845
+      - 4.7302
+    - - -6.0414
+      - 2.2559
+    - - -7.1741
+      - 7.35
+    - - -2.9452
+      - 7.35
+    - - 3.9269
+      - 1.0916
+    - - 8.911
+      - 0.5822
+    - - 10.95
+      - 0
+  F35C:
+    length_m: 15.7
+    width_m: 9.1
+    unfolded_span_m: 13.1
+    min_turn_radius_m: 5.0
+    outline_points_m:
+    - - 7.85
+      - 0.0333
+    - - 7.85
+      - 0.0333
+    - - 6.7983
+      - 0.4325
+    - - 4.8452
+      - 0.7518
+    - - 3.1926
+      - 0.9912
+    - - 3.4931
+      - 1.6298
+    - - 0.8639
+      - 1.7096
+    - - -1.0892
+      - 4.5833
+    - - -4.3945
+      - 4.5833
+    - - -4.9955
+      - 2.5079
+    - - -6.1222
+      - 4.0246
+    - - -7.0237
+      - 4.1044
+    - - -7.85
+      - 1.1509
+    - - -5.6715
+      - 0.9114
+    - - -5.6715
+      - 0.5123
+    - - -5.972
+      - 0.4325
+    - - -5.972
+      - 0.0333
+    - - -5.972
+      - 0.0333
+    - - -5.972
+      - -0.3658
+    - - -5.6715
+      - -0.4456
+    - - -5.6715
+      - -0.8447
+    - - -7.85
+      - -1.0842
+    - - -7.0237
+      - -4.0377
+    - - -6.1222
+      - -3.9579
+    - - -4.9955
+      - -2.4412
+    - - -4.3945
+      - -4.5167
+    - - -1.0892
+      - -4.5167
+    - - 0.8639
+      - -1.643
+    - - 3.4931
+      - -1.5632
+    - - 3.1926
+      - -0.9246
+    - - 4.8452
+      - -0.6851
+    - - 6.7983
+      - -0.3658
+    - - 7.85
+      - 0.0333
+    unfolded_outline_points_m:
+    - - 7.85
+      - 0
+    - - 7.0276
+      - 0.4466
+    - - 3.8876
+      - 0.8187
+    - - 3.2148
+      - 1.1165
+    - - 3.5886
+      - 1.4886
+    - - 3.14
+      - 1.7119
+    - - 0.7476
+      - 1.7864
+    - - -2.5419
+      - 6.55
+    - - -3.8876
+      - 6.55
+    - - -4.9343
+      - 2.233
+    - - -6.4295
+      - 4.317
+    - - -7.0276
+      - 4.317
+    - - -7.85
+      - 1.042
+    - - -5.6071
+      - 0.6699
+    - - -6.0557
+      - 0.3722
+    - - -6.0557
+      - -0.3722
+    - - -5.6071
+      - -0.6699
+    - - -7.85
+      - -1.042
+    - - -7.0276
+      - -4.317
+    - - -6.4295
+      - -4.317
+    - - -4.9343
+      - -2.233
+    - - -3.8876
+      - -6.55
+    - - -2.5419
+      - -6.55
+    - - 0.7476
+      - -1.7864
+    - - 3.14
+      - -1.7119
+    - - 3.5886
+      - -1.4886
+    - - 3.2148
+      - -1.1165
+    - - 3.8876
+      - -0.8187
+    - - 7.0276
+      - -0.4466
+    - - 7.85
+      - 0
+  E2C:
+    length_m: 17.55
+    width_m: 8.94
+    unfolded_span_m: 24.56
+    min_turn_radius_m: 5.0
+    outline_points_m:
+    - - 8.775
+      - 0
+    - - 7.5108
+      - 0.7231
+    - - 2.454
+      - 0.7888
+    - - 2.2309
+      - 2.1693
+    - - 4.5362
+      - 2.9581
+    - - 2.0822
+      - 3.5497
+    - - 1.9335
+      - 4.47
+    - - -8.775
+      - 4.2728
+    - - -8.775
+      - 4.0756
+    - - -1.1155
+      - 3.8784
+    - - -3.5695
+      - 2.8266
+    - - -5.8004
+      - 0.7888
+    - - -6.4697
+      - 0.6574
+    - - -6.7672
+      - 3.5497
+    - - -7.5108
+      - 3.8784
+    - - -8.775
+      - 3.8784
+    - - -8.775
+      - -3.8784
+    - - -7.5108
+      - -3.8784
+    - - -6.7672
+      - -3.5497
+    - - -6.4697
+      - -0.6574
+    - - -5.8004
+      - -0.7888
+    - - -3.5695
+      - -2.8266
+    - - -1.1155
+      - -3.8784
+    - - -8.775
+      - -4.0756
+    - - -8.775
+      - -4.2728
+    - - 1.9335
+      - -4.47
+    - - 2.0822
+      - -3.5497
+    - - 4.5362
+      - -2.9581
+    - - 2.2309
+      - -2.1693
+    - - 2.454
+      - -0.7888
+    - - 7.5108
+      - -0.7231
+    - - 8.775
+      - 0
+    unfolded_outline_points_m:
+    - - 8.775
+      - 0
+    - - 7.5108
+      - 0.8187
+    - - 2.454
+      - 0.8931
+    - - 2.2309
+      - 2.456
+    - - 4.5362
+      - 3.3491
+    - - 2.0822
+      - 4.0189
+    - - 0.9667
+      - 12.28
+    - - -0.2975
+      - 12.28
+    - - -1.1155
+      - 4.391
+    - - -3.5695
+      - 3.2002
+    - - -5.8004
+      - 0.8931
+    - - -6.4697
+      - 0.7442
+    - - -6.7672
+      - 4.0189
+    - - -7.5108
+      - 4.391
+    - - -8.775
+      - 4.391
+    - - -8.775
+      - -4.391
+    - - -7.5108
+      - -4.391
+    - - -6.7672
+      - -4.0189
+    - - -6.4697
+      - -0.7442
+    - - -5.8004
+      - -0.8931
+    - - -3.5695
+      - -3.2002
+    - - -1.1155
+      - -4.391
+    - - -0.2975
+      - -12.28
+    - - 0.9667
+      - -12.28
+    - - 2.0822
+      - -4.0189
+    - - 4.5362
+      - -3.3491
+    - - 2.2309
+      - -2.456
+    - - 2.454
+      - -0.8931
+    - - 7.5108
+      - -0.8187
+    - - 8.775
+      - 0
+slots:
+- id: A01
+  row: R1
+  index: 5
+  zone: starboard
+  pose:
+  - 200.4
+  - 32.95
+  - 155.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A02
+  row: R1
+  index: 2
+  zone: starboard
+  pose:
+  - 192.5
+  - 21.9
+  - 270.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A03
+  row: R2
+  index: 1
+  zone: starboard
+  pose:
+  - 178.0
+  - 25.5
+  - 270.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A04
+  row: R2
+  index: 2
+  zone: starboard
+  pose:
+  - 166.3
+  - 39.6
+  - 225.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A05
+  row: R2
+  index: 0
+  zone: starboard
+  pose:
+  - 147.7
+  - 38.7
+  - 225.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A06
+  row: R1
+  index: 1
+  zone: starboard
+  pose:
+  - 129.7
+  - 38.5
+  - 225.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A07
+  row: R1
+  index: 0
+  zone: starboard
+  pose:
+  - 112.5
+  - 39.1
+  - 240.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A08
+  row: SP
+  index: 0
+  zone: stern
+  pose:
+  - 97.2
+  - 37.6
+  - 240.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A09
+  row: SQ
+  index: 0
+  zone: stern
+  pose:
+  - 94.2
+  - 69.6
+  - 135.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A10
+  row: SP
+  index: 1
+  zone: stern
+  pose:
+  - 79.4
+  - 21.5
+  - 270.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A11
+  row: SQ
+  index: 1
+  zone: stern
+  pose:
+  - 76.3
+  - 68.9
+  - 138.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A12
+  row: SP
+  index: 2
+  zone: stern
+  pose:
+  - 66.4
+  - 31.4
+  - 250.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A13
+  row: SP
+  index: 4
+  zone: stern
+  pose:
+  - 52.4
+  - 29.8
+  - 248.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A14
+  row: SP
+  index: 5
+  zone: stern
+  pose:
+  - 39.3
+  - 29.8
+  - 248.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: A15
+  row: SP
+  index: 3
+  zone: stern
+  pose:
+  - 21.4
+  - 30.3
+  - 219.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B01
+  row: BW
+  index: 0
+  zone: bow
+  pose:
+  - 232.8
+  - 31.1
+  - 0.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B02
+  row: BW
+  index: 1
+  zone: bow
+  pose:
+  - 232.8
+  - 50.5
+  - 0.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B03
+  row: BW
+  index: 2
+  zone: bow
+  pose:
+  - 262.2
+  - 33.3
+  - 0.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B04
+  row: BW
+  index: 3
+  zone: bow
+  pose:
+  - 262.3
+  - 48.6
+  - 0.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B05
+  row: BW
+  index: 4
+  zone: bow
+  pose:
+  - 245.6
+  - 40.95
+  - 0.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B06
+  row: BW
+  index: 5
+  zone: bow
+  pose:
+  - 220.6
+  - 40.95
+  - 0.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B07
+  row: R1
+  index: 3
+  zone: starboard
+  pose:
+  - 188.4
+  - 40.95
+  - 180.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B08
+  row: R1
+  index: 4
+  zone: starboard
+  pose:
+  - 188.4
+  - 32.95
+  - 180.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B09
+  row: R1
+  index: 6
+  zone: starboard
+  pose:
+  - 157.6
+  - 40.95
+  - 180.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B10
+  row: R1
+  index: 7
+  zone: starboard
+  pose:
+  - 157.6
+  - 32.95
+  - 180.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B11
+  row: SP
+  index: 9
+  zone: stern
+  pose:
+  - 9.8
+  - 41.4
+  - 197.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B12
+  row: SP
+  index: 6
+  zone: stern
+  pose:
+  - 12.9
+  - 58.8
+  - 167.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B13
+  row: SP
+  index: 7
+  zone: stern
+  pose:
+  - 37.0
+  - 62.7
+  - 144.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+- id: B14
+  row: SP
+  index: 8
+  zone: stern
+  pose:
+  - 53.3
+  - 66.7
+  - 146.0
+  supported_types:
+  - J15
+  - F35C
+  - E2C
+rows:
+- id: R1
+  zone: starboard
+  slot_ids:
+  - A07
+  - A06
+  - A02
+  - B07
+  - B08
+  - A01
+  - B09
+  - B10
+  entrance_pose:
+  - 95.0
+  - 21.0
+  - 0.0
+- id: R2
+  zone: starboard
+  slot_ids:
+  - A05
+  - A03
+  - A04
+  entrance_pose:
+  - 95.0
+  - 43.0
+  - 0.0
+- id: BW
+  zone: bow
+  slot_ids:
+  - B01
+  - B02
+  - B03
+  - B04
+  - B05
+  - B06
+  entrance_pose:
+  - 198.0
+  - 40.0
+  - 0.0
+- id: SP
+  zone: stern
+  slot_ids:
+  - A08
+  - A10
+  - A12
+  - A15
+  - A13
+  - A14
+  - B12
+  - B13
+  - B14
+  - B11
+  entrance_pose:
+  - 95.0
+  - 40.0
+  - 0.0
+- id: SQ
+  zone: stern
+  slot_ids:
+  - A09
+  - A11
+  entrance_pose:
+  - 95.0
+  - 60.0
+  - 0.0
+keypoints:
+- id: recovery_entry
+  kind: recovery_entry
+  pose:
+  - 100.0
+  - 50.0
+  - 0.0
+- id: K_STERN
+  kind: corridor_vertex
+  corridor: stern_lane
+  pose:
+  - 86.0
+  - 50.0
+  - 0.0
+- id: K_STERN_LOW
+  kind: corridor_vertex
+  corridor: stern_lane
+  pose:
+  - 86.0
+  - 26.0
+  - 0.0
+- id: K_STERN_HIGH
+  kind: corridor_vertex
+  corridor: stern_lane
+  pose:
+  - 86.0
+  - 65.0
+  - 0.0
+- id: K_WAIST
+  kind: corridor_vertex
+  corridor: waist_lane
+  pose:
+  - 98.0
+  - 26.0
+  - 0.0
+- id: K_ROW_A_END
+  kind: corridor_vertex
+  corridor: waist_lane
+  pose:
+  - 212.0
+  - 16.0
+  - 0.0
+- id: K_BOW_CENTER
+  kind: corridor_vertex
+  corridor: bow_lane
+  pose:
+  - 210.0
+  - 52.0
+  - 0.0
+- id: K_BOW
+  kind: corridor_vertex
+  corridor: bow_lane
+  pose:
+  - 255.0
+  - 50.0
+  - 0.0
+- id: K_ROW_B_EAST
+  kind: corridor_vertex
+  corridor: bow_lane
+  pose:
+  - 280.0
+  - 36.0
+  - 0.0
+- id: K_CAT3
+  kind: corridor_vertex
+  corridor: launch_lane
+  pose:
+  - 150.0
+  - 62.0
+  - 0.0
+- id: K_CAT4
+  kind: corridor_vertex
+  corridor: launch_lane
+  pose:
+  - 120.0
+  - 72.0
+  - 0.0
+runways:
+- id: CAT1
+  entry_pose:
+  - 141.2
+  - 69.2
+  - 4.46
+  heading_deg: 4.46
+  launch_duration_min: 1.0
+  width_m: 6.0
+  takeoff_roll_m: 100.0
+  climb_out_m: 100.0
+- id: CAT2
+  entry_pose:
+  - 134.2
+  - 75.1
+  - 1.45
+  heading_deg: 1.45
+  launch_duration_min: 1.0
+  width_m: 6.0
+  takeoff_roll_m: 100.0
+  climb_out_m: 100.0
+- id: CAT3
+  entry_pose:
+  - 110.5
+  - 76.4
+  - 5.55
+  heading_deg: 5.55
+  launch_duration_min: 1.0
+  width_m: 6.0
+  takeoff_roll_m: 100.0
+  climb_out_m: 100.0
+- id: CAT4
+  entry_pose:
+  - 119.4
+  - 72.9
+  - 0.0
+  heading_deg: 0.0
+  launch_duration_min: 1.0
+  width_m: 6.0
+  takeoff_roll_m: 100.0
+  climb_out_m: 100.0
+task_rules:
+  fuel_base_min: 3.0
+  fuel_per_ton_min: 1.0
+  weapon_by_type_min:
+    A: 3.0
+    B: 4.0
+    C: 5.0
+  ins_min: 8.0
+  capacities:
+    fuel: 5
+    weapon: 5
+    ins: 4
+  task_resources:
+    fuel: fuel
+    arm: weapon
+    disarm: weapon
+    ins: ins
+  precedence:
+    arm:
+    - disarm
+    ins:
+    - fuel
+    - disarm
+    - arm
+metadata:
+  deck_source: carrier-deck-v1 digitised outline, 15 px/m
+  island_source: expert brief, 30 m x 10 m
+  slot_source: generated finite catalogue, 22 m x 12 m cells
+  slot_renumbering:
+    rule: Specified 14 B slots; remaining slots sorted by descending X, stable original
+      ID for equal X.
+    actual_total: 29
+    file_name_total_hint: 28
+    b_slots: 14
+    a_slots: 15
+    old_to_new:
+      BW01: B01
+      BW02: B02
+      BW03: B03
+      BW04: B04
+      BW05: B05
+      BW06: B06
+      R104: B07
+      R105: B08
+      R107: B09
+      R108: B10
+      SP10: B11
+      SP07: B12
+      SP08: B13
+      SP09: B14
+      R106: A01
+      R103: A02
+      R203: A03
+      R201: A04
+      R202: A05
+      R102: A06
+      R101: A07
+      SP01: A08
+      SQ01: A09
+      SP02: A10
+      SQ02: A11
+      SP04: A12
+      SP05: A13
+      SP06: A14
+      SP03: A15
+fleet:
+- id: P01
+  type: J15
+  recovery_order: 1
+  launch_required: true
+  fuel_tons: 3.0
+  weapon_type: A
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P02
+  type: F35C
+  recovery_order: 2
+  launch_required: true
+  fuel_tons: 4.0
+  weapon_type: B
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P03
+  type: E2C
+  recovery_order: 3
+  launch_required: true
+  fuel_tons: 2.0
+  weapon_type: A
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
+- id: P04
+  type: J15
+  recovery_order: 4
+  launch_required: true
+  fuel_tons: 3.5
+  weapon_type: C
+  tasks:
+  - fuel
+  - disarm
+  - arm
+  - ins
