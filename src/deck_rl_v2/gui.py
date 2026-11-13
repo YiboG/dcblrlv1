@@ -66,6 +66,7 @@ SCENARIOS = {
     "4 机（4ac）": CONFIG_ROOT / "deck_v2_4ac.yaml",
     "10 机（10ac）": CONFIG_ROOT / "deck_v2_10ac.yaml",
     "15 机（15ac）": CONFIG_ROOT / "deck_v2_15ac.yaml",
+    "照片18阵位 · 15机任务": CONFIG_ROOT / "photo_18_305x71m_15ac.yaml",
 }
 
 COLORS = [
@@ -664,6 +665,7 @@ class DeckDemoGUI:
         self.demo_menu = tk.Menu(menu, tearoff=False)
         self.demo_menu.add_command(label="V2 布局—路径—调度", command=self.root.lift)
         self.demo_menu.add_command(label="route-json-interface", command=self._open_route_demo)
+        self.demo_menu.add_command(label="甲板布局编辑器", command=self._open_layout_editor)
         menu.add_cascade(label="演示", menu=self.demo_menu)
         self.root.configure(menu=menu)
         self.root.columnconfigure(0, weight=1)
@@ -679,6 +681,7 @@ class DeckDemoGUI:
             width=16,
             state="readonly",
         )
+        self.scenario_box = scenario_box
         scenario_box.pack(side="left", padx=(4, 12))
         scenario_box.bind("<<ComboboxSelected>>", lambda _event: self._preview())
         ttk.Label(top, text="模式").pack(side="left")
@@ -1814,6 +1817,34 @@ class DeckDemoGUI:
             width=1.5,
             tags=("cursor",),
         )
+
+    def _open_layout_editor(self):
+        from .layout_editor import LayoutEditor
+        try:
+            LayoutEditor(self.root, SCENARIOS[self.scenario_var.get()], self._layout_saved)
+        except Exception as exc:
+            messagebox.showerror("布局编辑器", str(exc), parent=self.root)
+
+    def _layout_saved(self, path):
+        name = f"自定义：{path.stem}"
+        SCENARIOS[name] = path
+        self.scenario_box.configure(values=list(SCENARIOS))
+        self._scenario_cache.pop(path, None)
+        if self.running:
+            self._append_log(f"编辑布局已保存至 {path}；当前求解结束后可在场景下拉框选择。")
+            return
+        self._stop_play()
+        self.report = None
+        self.simulator = None
+        self.play_button.configure(state="disabled")
+        self.paths = {}
+        self.gantt.delete("all")
+        self.table.delete(*self.table.get_children())
+        for variable in self.metrics_vars.values():
+            variable.set("-")
+        self.scenario_var.set(name)
+        self._preview()
+        self._append_log(f"已加载编辑后的布局：{path}，请重新运行算法。")
 
     def _open_route_demo(self) -> None:
         if self.route_window is not None:

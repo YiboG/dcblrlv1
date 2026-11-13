@@ -1,72 +1,65 @@
 [CmdletBinding()]
 param(
-    [int]$Port = 8787,
-    [switch]$SkipInstall
+    [ValidateRange(1, 65535)][int]$Port = 8787,
+    [switch]$SkipInstall,
+    [switch]$NoBrowser,
+    [switch]$CheckOnly
 )
+$ErrorActionPreference = 'Stop'
+$ProjectRoot = $PSScriptRoot
+$VisualizationDirectory = Join-Path $ProjectRoot 'visualization'
+. (Join-Path $ProjectRoot 'tools\startup_common.ps1')
 
-$ErrorActionPreference = "Stop"
-$ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-$VisualizationDirectory = Join-Path $ProjectRoot "visualization"
-
-# ── Python discovery ──────────────────────────────────────────────
-function Find-Python {
-    # Prefer a .venv in the project root
-    $venvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
-    if (Test-Path $venvPython) {
-        Write-Host "Using project virtual environment: $venvPython" -ForegroundColor Cyan
-        return $venvPython
-    }
-
-    $cmd = Get-Command python -ErrorAction SilentlyContinue
-    if ($cmd) {
-        Write-Host "Using system Python: $($cmd.Source)" -ForegroundColor Cyan
-        return $cmd.Source
-    }
-
-    throw "Python was not found. Install Python 3.10+ from https://www.python.org/downloads/"
-}
-
-# ── Guards ────────────────────────────────────────────────────────
-if (-not (Test-Path $VisualizationDirectory)) {
-    throw "The frontend directory was not found: $VisualizationDirectory"
-}
-if ($Port -lt 1 -or $Port -gt 65535) {
-    throw "Port must be between 1 and 65535."
-}
-
-$Python = Find-Python
-Write-Host "Project directory: $ProjectRoot" -ForegroundColor Cyan
-
-# ── Install project (editable) if needed ──────────────────────────
-if (-not $SkipInstall) {
-    Write-Host "Installing project dependencies..." -ForegroundColor Yellow
-    & $Python -m pip install --editable $ProjectRoot --quiet
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Dependency installation had issues; the static server may still work."
-    }
-}
-
-# ── Check if port is already in use ───────────────────────────────
-$listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-$url = "http://127.0.0.1:`$Port/"
-if ($listener) {
-    Write-Host "Port $Port is already in use. Opening the existing service: $url" -ForegroundColor Yellow
+function Test-DeckFrontend {
+    param([string]$Url)
     try {
-        Start-Process $url -ErrorAction Stop
+        $response = Invoke-WebRequest -Uri ($Url + 'index.html') -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+        $expected = [System.IO.File]::ReadAllBytes((Join-Path $VisualizationDirectory 'index.html'))
+        return ([Convert]::ToBase64String($response.RawContentStream.ToArray()) -eq [Convert]::ToBase64String($expected))
+    } catch { return $false }
+}
+
+try {
+    if (-not (Test-Path -LiteralPath (Join-Path $VisualizationDirectory 'index.html') -PathType Leaf)) {
+        throw "The frontend was not found: $VisualizationDirectory"
     }
-    catch {
-        Write-Warning "Could not open a browser automatically. Open this address manually: $url"
+    $Python = Get-DeckPython -ProjectRoot $ProjectRoot
+    # The static frontend uses Python's standard library; no pip install is needed.
+    # Keep -SkipInstall accepted for compatibility with existing shortcuts.
+    & $Python -I -c 'import http.server'
+    if ($LASTEXITCODE -ne 0) { throw 'Python cannot import http.server.' }
+    $url = 'http://127.0.0.1:{0}/' -f $Port
+    Write-Host "Using Python: $Python"
+    Write-Host "Frontend address: $url"
+    if ($CheckOnly) { Write-Host 'Frontend check passed.'; exit 0 }
+    $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    if ($listener) {
+        if (-not (Test-DeckFrontend -Url $url)) {
+            throw "Port $Port is used by another service. Choose a free port with -Port."
+        }
+        Write-Host "Frontend already running: $url"
+    } else {
+        $logs = New-DeckStartupLogs -ProjectRoot $ProjectRoot -Name 'visualization'
+        $process = Start-Process -FilePath $Python -ArgumentList @('-I', '-m', 'http.server', "$Port", '--bind', '127.0.0.1', '--directory', 'visualization') -WorkingDirectory $ProjectRoot -WindowStyle Hidden -RedirectStandardOutput $logs.Out -RedirectStandardError $logs.Err -PassThru
+        $deadline = (Get-Date).AddSeconds(12)
+        $ready = $false
+        while ((Get-Date) -lt $deadline) {
+            if ($process.HasExited) { break }
+            if (Test-DeckFrontend -Url $url) { $ready = $true; break }
+            Start-Sleep -Milliseconds 150
+        }
+        if (-not $ready) {
+            if (-not $process.HasExited) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue }
+            throw "Frontend failed to start. Error log: $($logs.Err)"
+        }
+        Write-Host "Frontend started (PID $($process.Id)). Error log: $($logs.Err)"
+    }
+    if (-not $NoBrowser) {
+        try { Start-Process $url -ErrorAction Stop }
+        catch { Write-Warning "Open this address in your browser: $url" }
     }
     exit 0
+} catch {
+    Write-Host ("Startup failed: " + $_.Exception.Message) -ForegroundColor Red
+    exit 1
 }
-
-# ── Start server ──────────────────────────────────────────────────
-Write-Host "Starting frontend: $url" -ForegroundColor Green
-Write-Host "Close this window to stop the local server." -ForegroundColor DarkGray
-try {
-    Start-Process $url -ErrorAction Stop
-}
-catch {
-    Write-Warning "Could not open a browser automatically. Open this address manually: $url"
-}
-& $Python -m http.server $Port --directory $VisualizationDirectory

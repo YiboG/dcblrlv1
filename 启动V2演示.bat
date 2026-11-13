@@ -1,2 +1,10 @@
 @echo off
-start "" "%~dp0start_v2_demo.lnk"
+setlocal
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\start_desktop.ps1" -Demo v2 %*
+set "launch_exit=%errorlevel%"
+if not "%launch_exit%"=="0" (
+  echo.
+  echo Startup failed. Review the error above.
+  pause
+)
+exit /b %launch_exit%
