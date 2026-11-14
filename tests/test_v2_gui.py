@@ -51,11 +51,15 @@ def test_gui_picture_is_clipped_to_the_folded_outline(scenario_4) -> None:
         assert alpha.getpixel((image.width // 2, image.height // 2)) > 0
 
 
-def test_applied_deck_aircraft_appear_on_the_deck_immediately() -> None:
+def test_applied_deck_aircraft_appear_on_the_deck_immediately(monkeypatch) -> None:
     """Applying the dialog must redraw the deck, not wait for a solve."""
 
     tk = pytest.importorskip("tkinter")
     from deck_rl_v2.gui import DeckDemoGUI
+    from tkinter import messagebox
+    def unexpected_error(title, message, **kwargs):
+        pytest.fail(f"unexpected GUI error: {title}: {message}")
+    monkeypatch.setattr(messagebox, "showerror", unexpected_error)
 
     try:
         root = tk.Tk()
@@ -64,6 +68,9 @@ def test_applied_deck_aircraft_appear_on_the_deck_immediately() -> None:
     root.withdraw()
     try:
         app = DeckDemoGUI(root)
+        # This regression exercises the historical dialog's R105 slot. New
+        # sessions default to the unified 29-slot input instead of this YAML.
+        app.scenario_var.set("历史 YAML · 4 机（4ac）")
         root.update()
         app._preview()
         root.update()

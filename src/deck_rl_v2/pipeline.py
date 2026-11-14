@@ -191,6 +191,10 @@ def audit_plan(
 
     issues = list(plan.issues)
     _check_movement_endpoints(scenario, plan, issues)
+    for aircraft in scenario.fleet:
+        row = plan.schedule.schedules.get(aircraft.id)
+        if aircraft.launch_required and row is not None and not scenario.runway_allowed(aircraft.id, row.runway_id):
+            issues.append(f"{aircraft.id}: launch point {row.runway_id} violates selected layout")
 
     step = scenario.dt_min if dt_min is None else float(dt_min)
     if not math.isfinite(step) or step <= 0.0:

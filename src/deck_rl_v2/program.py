@@ -22,6 +22,7 @@ from .pipeline import (
 )
 from .two_phase import solve_two_phase_scenario
 from .scenario import ScenarioV2, apply_mission_input, load_scenario_v2
+from .layout_input import DEFAULT_LAYOUT_INPUT, compile_layout_input
 from .simulator import DeckSimulatorV2, Frame
 from .viewer import write_viewer
 
@@ -48,7 +49,7 @@ class ProgramOptions:
 
 @dataclass(frozen=True)
 class ProgramRequest:
-    scenario_path: str
+    scenario_path: str = ""
     options: ProgramOptions = field(default_factory=ProgramOptions)
     output_dir: str | None = None
     relocations: tuple[dict[str, Any], ...] = ()
@@ -57,6 +58,9 @@ class ProgramRequest:
     #: Operators state contingencies as events; see deck_rl_v2.contingencies.
     contingencies: tuple[dict[str, Any], ...] = ()
     schema: str = SCHEMA_REQUEST
+    layout_input_path: str | None = None
+    batch_id: str | int | None = None
+    layout_id: str | int | None = None
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "ProgramRequest":
@@ -64,8 +68,11 @@ class ProgramRequest:
         if schema != SCHEMA_REQUEST:
             raise ValueError(f"unsupported request schema {schema!r}")
         scenario = payload.get("scenario")
-        if not scenario:
-            raise ValueError("request.scenario is required")
+        layout_input = payload.get("layout_input", payload.get("layout_input_path"))
+        if scenario and layout_input:
+            raise ValueError("choose request.layout_input or the historical request.scenario, not both")
+        if not scenario and not layout_input:
+            layout_input = str(DEFAULT_LAYOUT_INPUT)
         raw_options = payload.get("options") or {}
         if not isinstance(raw_options, dict):
             raise ValueError("request.options must be an object")
@@ -109,7 +116,7 @@ class ProgramRequest:
         if not isinstance(contingencies, (list, tuple)):
             raise ValueError("request.contingencies must be a list")
         return cls(
-            scenario_path=str(scenario),
+            scenario_path=str(scenario or ""),
             options=options,
             output_dir=payload.get("output_dir"),
             relocations=tuple(dict(item) for item in relocations),
@@ -117,6 +124,9 @@ class ProgramRequest:
             deck_aircraft=tuple(dict(item) for item in deck_aircraft),
             contingencies=tuple(dict(item) for item in contingencies),
             schema=schema,
+            layout_input_path=None if layout_input is None else str(layout_input),
+            batch_id=payload.get("batch_id"),
+            layout_id=payload.get("layout_id"),
         )
 
     @classmethod
@@ -127,7 +137,7 @@ class ProgramRequest:
         return cls.from_dict(payload)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "schema": self.schema,
             "scenario": self.scenario_path,
             "options": {
@@ -151,6 +161,14 @@ class ProgramRequest:
             "deck_aircraft": list(self.deck_aircraft),
             "contingencies": list(self.contingencies),
         }
+        if self.layout_input_path or not self.scenario_path:
+            payload.pop("scenario")
+            payload["layout_input"] = self.layout_input_path or str(DEFAULT_LAYOUT_INPUT)
+        if self.batch_id is not None:
+            payload["batch_id"] = self.batch_id
+        if self.layout_id is not None:
+            payload["layout_id"] = self.layout_id
+        return payload
 
 
 @dataclass
@@ -158,19 +176,42 @@ class ProgramResult:
     report: ScenarioReport
     artifacts: dict[str, Path]
     schema: str = SCHEMA_RESULT
+    _basedata_audit: dict[str, Any] | None = field(default=None, init=False, repr=False)
 
     @property
     def feasible(self) -> bool:
         return self.report.feasible
 
+    @property
+    def basedata_audit(self) -> dict[str, Any] | None:
+        if not self.report.scenario.metadata.get("basedata"):
+            return None
+        if self._basedata_audit is None:
+            if self.report.plan is None:
+                self._basedata_audit = {"status": "NOT_RUN", "issues": ["No actual plan is available for BaseData execution audit."]}
+            else:
+                from .basedata_audit import audit_basedata_plan
+
+                self._basedata_audit = audit_basedata_plan(self.report.scenario, self.report.plan)
+        return self._basedata_audit
+
+    @property
+    def full_basedata_execution_passed(self) -> bool:
+        return bool(self.feasible and self.basedata_audit and self.basedata_audit["status"] == "PASS")
+
     def to_dict(self) -> dict[str, Any]:
         report = self.report
         plan = report.plan
         clearance = report.clearance
+        source = report.scenario.metadata.get("layout_input", {})
         return {
             "schema": self.schema,
             "scenario": report.scenario.name,
+            "input": {key: source[key] for key in ("source_path", "source_sha256", "batch_id", "layout_id") if key in source},
             "feasible": report.feasible,
+            "geometric_plan_feasible": report.feasible,
+            "basedata_audit": self.basedata_audit,
+            "full_basedata_execution_passed": self.full_basedata_execution_passed,
             "candidate_source": report.candidate_source,
             "attempts": report.attempts,
             "allocation": {
@@ -235,15 +276,26 @@ class DeckProgram:
                 "relocation execution is not implemented yet; "
                 "see docs/v2_complete_program_design.md section 5"
             )
-        scenario = load_scenario_v2(request.scenario_path)
-        scenario = apply_mission_input(
-            scenario,
-            flights=request.flights,
-            deck_aircraft=request.deck_aircraft,
-        )
+        if request.layout_input_path and request.scenario_path:
+            raise ValueError("choose layout_input_path or the historical scenario_path, not both")
+        source = request.layout_input_path or request.scenario_path or str(DEFAULT_LAYOUT_INPUT)
+        unified = bool(request.layout_input_path or not request.scenario_path or Path(source).suffix.lower() == ".json")
+        if unified:
+            if request.flights or request.deck_aircraft or request.contingencies:
+                raise ValueError("layout_input is the task source; put aircraft, tasks and contingencies in that input rather than request overrides")
+            scenario = compile_layout_input(source, batch_id=request.batch_id, layout_id=request.layout_id)
+        else:
+            if request.batch_id is not None or request.layout_id is not None:
+                raise ValueError("batch_id/layout_id require a layout_input JSON source")
+            scenario = load_scenario_v2(source)
+            scenario = apply_mission_input(
+                scenario,
+                flights=request.flights,
+                deck_aircraft=request.deck_aircraft,
+            )
         program = cls(
             scenario,
-            request.scenario_path,
+            str(source),
             request.options,
             request.output_dir,
         )
@@ -265,6 +317,9 @@ class DeckProgram:
         )
 
     def run(self) -> ProgramResult:
+        from .execution_input import prepare_execution_scenario
+
+        self.scenario = prepare_execution_scenario(self.scenario)
         if self.contingency_entries:
             if not self.options.two_phase:
                 raise ValueError(

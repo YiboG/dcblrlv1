@@ -1,15 +1,14 @@
 """Two-phase parking: recovery park -> support -> tow -> launch park -> launch.
 
 The one-phase allocator assigns a single slot for the whole cycle.  This module
-adds the operational flow requested by the expert: every launch-required
-aircraft recovers into a recovery-park slot (bow/starboard), is serviced there,
-is towed to a launch-park slot (starboard/stern), and launches from there.
-Recovery slots are time-shared: a slot can be reused after its aircraft has
-left for the launch park.
+adds recovery, support, relocation and launch phases. Site roles or explicit
+business pools select candidate positions; row names/indexes never establish
+accessibility. Occupied footprints and concrete curves decide physical access.
 
 The CP-SAT model schedules recovery, support, relocation and launch with
 optional slot-occupancy intervals, so a recovery slot is free as soon as the
-relocation starts and a launch slot is free again after the launch.
+relocation starts and a launch slot is free again after the launch. Inputs with
+a global recovery barrier cannot reuse a support site within that batch.
 """
 
 from __future__ import annotations
@@ -33,6 +32,8 @@ from .allocator import (
     _task_pairs,
     _unscaled,
     schedule_support_tasks,
+    add_instance_resource_constraints,
+    add_task_mutex_constraints,
 )
 from .mission import _deadline_report
 from .path_network import (
@@ -44,9 +45,6 @@ from .path_network import (
 )
 from .scenario import ScenarioV2
 
-RECOVERY_ROWS = ("R1", "R2", "BW")
-EXTRA_RECOVERY_SLOTS = ("SP03", "SP04")
-LAUNCH_SLOTS = ("SP02", "SQ01", "SQ02")  # SP01 is kept as the tow-lane throat
 
 
 @dataclass(frozen=True)
@@ -60,6 +58,12 @@ class TwoPhaseTravel:
     launch_by_runway: dict[str, dict[str, dict[str, float]]] = field(
         default_factory=dict
     )
+    relocation_by_type: dict[str, dict[tuple[str, str], float]] = field(default_factory=dict)
+
+    def relocation_time(self, type_name: str, left: str, right: str) -> float | None:
+        if self.relocation_by_type:
+            return self.relocation_by_type.get(type_name, {}).get((left, right))
+        return self.relocation.get((left, right))
 
     def launch_options(self, aircraft_id: str, slot_id: str) -> dict[str, float]:
         """Taxi duration per runway for one aircraft/slot, best first."""
@@ -92,8 +96,6 @@ def _configured_two_phase_slots(scenario: ScenarioV2) -> dict[str, tuple[str, ..
         if missing:
             raise ValueError(f"metadata.two_phase_slots.{key}: unknown slots {sorted(missing)}")
         result[key] = values
-    if set(result["recovery"]) & set(result["launch"]):
-        raise ValueError("Two-phase recovery and launch slot pools must be disjoint")
     return result
 
 
@@ -101,27 +103,31 @@ def recovery_slot_ids(scenario: ScenarioV2) -> tuple[str, ...]:
     configured = _configured_two_phase_slots(scenario)
     if configured is not None:
         return configured["recovery"]
-    slots = tuple(
-        slot_id
-        for row in scenario.rows
-        if row.id in RECOVERY_ROWS
-        for slot_id in row.slot_ids
-    )
-    return slots + tuple(
-        slot_id for slot_id in EXTRA_RECOVERY_SLOTS if slot_id in scenario.slot_by_id
-    )
+    return tuple(slot.id for slot in scenario.slots
+                 if {"recovery_slot", "support_slot"}.intersection(slot.roles))
 
 
 def launch_slot_ids(scenario: ScenarioV2) -> tuple[str, ...]:
     configured = _configured_two_phase_slots(scenario)
     if configured is not None:
         return configured["launch"]
-    return tuple(
-        slot_id for slot_id in LAUNCH_SLOTS if slot_id in scenario.slot_by_id
-    )
+    explicit = tuple(slot.id for slot in scenario.slots
+                     if {"launch_staging", "relocation_target"}.intersection(slot.roles))
+    # Legacy inputs did not distinguish staging roles. Their support positions
+    # may serve either phase; physical occupancy, not a naming convention,
+    # decides whether any proposed use is currently possible.
+    return explicit or tuple(slot.id for slot in scenario.slots)
 
 
 def _load_travel(scenario: ScenarioV2) -> TwoPhaseTravel:
+    from .geometry import aircraft_polygon
+    from .mission import SWEEP_MARGIN_M
+
+    static_obstacles = tuple(
+        aircraft_polygon(scenario.aircraft_types[a.type_name], scenario.slot_by_id[a.slot_id].pose,
+                         margin_m=scenario.clearance_m + SWEEP_MARGIN_M, form=a.wings)
+        for a in scenario.deck_aircraft
+    )
     taxi = {
         type_name: build_taxi_network(scenario, type_name, wings=scenario.collision_wings)
         for type_name in scenario.aircraft_types
@@ -139,45 +145,22 @@ def _load_travel(scenario: ScenarioV2) -> TwoPhaseTravel:
     relocation: dict[tuple[str, str], float] = {}
     recovery_ids = recovery_slot_ids(scenario)
     launch_ids = launch_slot_ids(scenario)
-    r2_ids = tuple(
-        slot_id
-        for row in scenario.rows
-        if row.id == "R2"
-        for slot_id in row.slot_ids
-    )
-    launch_recovery_ids = tuple(
-        slot_id
-        for slot_id in recovery_ids
-        if slot_id not in r2_ids
-    )
-    nonlaunch_count = sum(
-        1 for aircraft in scenario.fleet if not aircraft.launch_required
-    )
-    launch_count = sum(
-        1 for aircraft in scenario.fleet if aircraft.launch_required
-    )
-    use_role_split = (
-        nonlaunch_count <= len(r2_ids)
-        and launch_count <= len(launch_recovery_ids)
-    )
     for aircraft in scenario.fleet:
         network = taxi[aircraft.type_name]
         recovery[aircraft.id] = {}
-        allowed_recovery = (
-            (r2_ids if not aircraft.launch_required else launch_recovery_ids)
-            if use_role_split
-            else recovery_ids
-        )
-        for slot_id in allowed_recovery:
-            if slot_id in scenario.deck_slot_ids:
+        for slot_id in recovery_ids:
+            if any(scenario.sites_conflict(slot_id, occupied) for occupied in scenario.deck_slot_ids):
                 continue
             slot = scenario.slot_by_id[slot_id]
             if aircraft.type_name not in slot.supported_types:
+                continue
+            if not scenario.task_rules.supports(aircraft.tasks, slot_id):
                 continue
             path = network.plan_recovery(
                 entry_pose,
                 slot.pose,
                 initial_straight_m=scenario.recovery_initial_straight_m,
+                obstacles=static_obstacles,
             )
             if path is not None:
                 recovery[aircraft.id][slot_id] = path.duration_min
@@ -185,18 +168,23 @@ def _load_travel(scenario: ScenarioV2) -> TwoPhaseTravel:
         launch_by_runway[aircraft.id] = {}
         if aircraft.launch_required:
             for slot_id in launch_ids:
-                if slot_id in scenario.deck_slot_ids:
+                if any(scenario.sites_conflict(slot_id, occupied) for occupied in scenario.deck_slot_ids):
                     continue
                 slot = scenario.slot_by_id[slot_id]
                 if aircraft.type_name not in slot.supported_types:
                     continue
                 per_runway: dict[str, float] = {}
                 for runway in scenario.runways:
+                    if not scenario.runway_allowed(aircraft.id, runway.id):
+                        continue
+                    if scenario.metadata.get('basedata') and runway.id != slot_id:
+                        continue
                     path = network.plan_launch(
                         slot.pose,
                         runway.entry_pose,
                         runway.heading_deg,
                         final_straight_m=scenario.launch_final_straight_m,
+                        obstacles=static_obstacles,
                     )
                     if path is None:
                         continue
@@ -209,30 +197,25 @@ def _load_travel(scenario: ScenarioV2) -> TwoPhaseTravel:
                 )
                 launch[aircraft.id][slot_id] = (duration, runway_id)
 
-    for left in recovery_ids:
-        for right in launch_ids:
-            path = tow[scenario.fleet[0].type_name].shortest_path(
-                slot_node(left), slot_node(right)
-            )
-            if path is not None:
-                relocation[(left, right)] = path.duration_min
-    # Slot-to-slot paths depend only on geometry, not aircraft type in this
-    # catalogue; rebuild per type when the type set is heterogeneous.
-    for aircraft in scenario.fleet:
-        network = tow[aircraft.type_name]
+    relocation_by_type = {}
+    for type_name in {aircraft.type_name for aircraft in scenario.fleet}:
+        network = tow[type_name]
+        relocation_by_type[type_name] = {}
         for left in recovery_ids:
             for right in launch_ids:
                 path = network.shortest_path(
-                    slot_node(left), slot_node(right)
+                    slot_node(left), slot_node(right), obstacles=static_obstacles
                 )
                 if path is not None:
-                    relocation[(left, right)] = path.duration_min
+                    relocation_by_type[type_name][(left, right)] = path.duration_min
+                    relocation.setdefault((left, right), path.duration_min)
 
     return TwoPhaseTravel(
         recovery=recovery,
         relocation=relocation,
         launch=launch,
         launch_by_runway=launch_by_runway,
+        relocation_by_type=relocation_by_type,
     )
 
 
@@ -245,6 +228,26 @@ def allocate_two_phase(
 ) -> AllocationResult:
     started = time.perf_counter()
     travel = _load_travel(scenario)
+    # A forbidden pair must also be absent from the deterministic fallback.
+    # Otherwise a timed-out CP repair can return precisely the failed route.
+    for aircraft_id, slot_id in forbidden:
+        travel.recovery.get(aircraft_id, {}).pop(slot_id, None)
+        travel.launch.get(aircraft_id, {}).pop(slot_id, None)
+        travel.launch_by_runway.get(aircraft_id, {}).pop(slot_id, None)
+    if scenario.metadata.get('basedata'):
+        distinct = set().union(*(set(options) for options in travel.recovery.values()))
+        if len(distinct) < len(scenario.fleet):
+            # A necessary counting bound under the replay's recovery barrier;
+            # this is not a claim that rolling recovery/launch is impossible.
+            return AllocationResult(
+                status='model_infeasible', assignments={}, schedules={},
+                makespan_min=None, objective=None, best_bound=None,
+                solver='two-phase-support-capacity-bound',
+                wall_seconds=time.perf_counter() - started, travel={},
+                notes=(f'{len(scenario.fleet)} aircraft require distinct recovery/support sites '
+                       f'under the current replay barrier, but only {len(distinct)} '
+                       'resource-compatible reachable sites are available.',),
+            )
     greedy = greedy_two_phase(scenario, travel)
     recovery_ids = recovery_slot_ids(scenario)
     launch_ids = launch_slot_ids(scenario)
@@ -360,7 +363,7 @@ def allocate_two_phase(
             )
             for recovery_id in travel.recovery[aircraft.id]:
                 for launch_id in travel.launch[aircraft.id]:
-                    if (recovery_id, launch_id) not in travel.relocation:
+                    if travel.relocation_time(aircraft.type_name, recovery_id, launch_id) is None:
                         model.Add(
                             x[(aircraft.id, recovery_id)]
                             + y[(aircraft.id, launch_id)]
@@ -378,6 +381,12 @@ def allocate_two_phase(
             model.Add(sum(z[(aircraft.id, recovery_id, launch_id)]
                           for (aid, recovery_id, launch_id) in z
                           if aid == aircraft.id) == 1)
+
+    if scenario.metadata.get('basedata'):
+        # Replay currently keeps a global recovery/support barrier before
+        # relocation. Under that contract no recovery site can be time-shared.
+        for slot_id in recovery_ids:
+            model.Add(sum(value for (aid, sid), value in x.items() if sid == slot_id) <= 1)
 
     for aircraft_id, slot_id in forbidden:
         if (aircraft_id, slot_id) in x:
@@ -427,13 +436,11 @@ def allocate_two_phase(
             task_starts[(aircraft.id, task)] = task_start
             task_ends[(aircraft.id, task)] = task_end
             model.Add(support_end[aircraft.id] >= task_end)
-            interval = model.NewIntervalVar(
-                task_start,
-                _scaled(task_duration),
-                task_end,
-                f"iv_{aircraft.id}_{task}",
+            add_instance_resource_constraints(
+                model, scenario, aircraft, task, task_start, task_end, task_duration,
+                {sid: x[(aircraft.id, sid)] for sid in travel.recovery[aircraft.id]}, resource_intervals,
             )
-            resource_intervals.setdefault(resource, []).append(interval)
+        add_task_mutex_constraints(model, scenario, aircraft, task_starts, task_ends)
         for task, _, _ in pairs:
             for predecessor in scenario.task_rules.predecessors(
                 task, aircraft.tasks
@@ -444,7 +451,7 @@ def allocate_two_phase(
                 )
 
     for resource, intervals in resource_intervals.items():
-        capacity = scenario.task_rules.capacities.get(resource, 1)
+        capacity = (1 if scenario.task_rules.fixed_resources else scenario.task_rules.capacities.get(resource, 1))
         model.AddCumulative(intervals, [1] * len(intervals), int(capacity))
 
     relocation_start: dict[str, cp_model.IntVar] = {}
@@ -459,6 +466,12 @@ def allocate_two_phase(
     launch_window: dict[str, cp_model.IntVar] = {}
     finish: dict[str, cp_model.IntVar] = {}
     deadline_tardiness: dict[str, cp_model.IntVar] = {}
+
+    if scenario.metadata.get('layout_input'):
+        arrival_order = sorted(aircraft_list, key=lambda a: (a.recovery_order, a.id))
+        for previous, current in zip(arrival_order, arrival_order[1:]):
+            model.Add(recovery_start[current.id] >= recovery_start[previous.id]
+                      + _scaled(scenario.recovery_interval_min))
 
     for aircraft in aircraft_list:
         park_end[aircraft.id] = model.NewIntVar(
@@ -482,7 +495,7 @@ def allocate_two_phase(
         model.Add(
             relocation_duration[aircraft.id]
             == sum(
-                _scaled(travel.relocation[(recovery_id, launch_id)])
+                _scaled(travel.relocation_time(aircraft.type_name, recovery_id, launch_id))
                 * z[(aircraft.id, recovery_id, launch_id)]
                 for (aid, recovery_id, launch_id) in z
                 if aid == aircraft.id
@@ -594,8 +607,27 @@ def allocate_two_phase(
                 f"hold_{aircraft.id}_{launch_id}",
             )
             launch_slot_intervals.setdefault(launch_id, []).append(interval)
-    for intervals in launch_slot_intervals.values():
-        model.AddNoOverlap(intervals)
+    for slot_id in set(recovery_slot_intervals) | set(launch_slot_intervals):
+        # A shared physical slot has one occupancy calendar across both phases.
+        model.AddNoOverlap(recovery_slot_intervals.get(slot_id, [])
+                           + launch_slot_intervals.get(slot_id, []))
+
+    # Distinct catalogue IDs can describe geometrically conflicting parking
+    # alternatives. Keep both candidates, but never occupy their silhouettes
+    # simultaneously. This constraint follows geometry, not row membership.
+    from .geometry import aircraft_polygon
+    occupied_slots = sorted(set(recovery_slot_intervals) | set(launch_slot_intervals))
+    for index, left_id in enumerate(occupied_slots):
+        left = scenario.slot_by_id[left_id]
+        for right_id in occupied_slots[index + 1:]:
+            right = scenario.slot_by_id[right_id]
+            if any(aircraft_polygon(scenario.aircraft_types[a], left.pose).distance(
+                    aircraft_polygon(scenario.aircraft_types[b], right.pose)) < scenario.clearance_m - 1e-6
+                   for a in left.supported_types for b in right.supported_types):
+                model.AddNoOverlap(recovery_slot_intervals.get(left_id, [])
+                                   + launch_slot_intervals.get(left_id, [])
+                                   + recovery_slot_intervals.get(right_id, [])
+                                   + launch_slot_intervals.get(right_id, []))
 
     # One movement lane: recovery, relocation and launch taxi cannot overlap.
     movement_intervals = [
@@ -633,41 +665,8 @@ def allocate_two_phase(
         aircraft for aircraft in aircraft_list if aircraft.launch_required
     ]
 
-    # Row access: a near slot recovers before a far slot in the same row, and
-    # the same recovery-row order carries into launch.  The replay scheduler
-    # enforces this order; without it the CP-SAT schedule can send a far
-    # aircraft through a near slot that is still occupied.
-    for row in scenario.rows:
-        for near_index, near_id in enumerate(row.slot_ids):
-            near_pairs = [
-                (aircraft, x[(aircraft.id, near_id)])
-                for aircraft in aircraft_list
-                if (aircraft.id, near_id) in x
-            ]
-            if not near_pairs:
-                continue
-            for far_id in row.slot_ids[near_index + 1 :]:
-                far_pairs = [
-                    (aircraft, x[(aircraft.id, far_id)])
-                    for aircraft in aircraft_list
-                    if (aircraft.id, far_id) in x
-                ]
-                for near_aircraft, near_var in near_pairs:
-                    for far_aircraft, far_var in far_pairs:
-                        if near_aircraft.id == far_aircraft.id:
-                            continue
-                        model.Add(
-                            recovery_end[far_aircraft.id]
-                            <= recovery_start[near_aircraft.id]
-                        ).OnlyEnforceIf([near_var, far_var])
-                        if (
-                            near_aircraft.launch_required
-                            and far_aircraft.launch_required
-                        ):
-                            model.Add(
-                                launch_move_start[far_aircraft.id]
-                                >= launch_end[near_aircraft.id]
-                            ).OnlyEnforceIf([near_var, far_var])
+    # Geometric access is checked against actual occupied positions by the
+    # route builder. Row labels and row order impose no access precedence.
 
     # Requirement gates: no relocation before every recovery taxi finishes,
     # and no launch taxi before every launch-required aircraft is serviced.
@@ -944,72 +943,25 @@ def allocate_two_phase(
     return best
 
 
-def assign_two_phase_slots(scenario: ScenarioV2) -> dict[str, str] | None:
-    """Fixed recovery-park assignment for the two-phase flow.
+def assign_two_phase_slots(scenario: ScenarioV2, travel: TwoPhaseTravel | None = None) -> dict[str, str] | None:
+    """Choose compatible distinct positions, using real paths instead of rows.
 
-    Explicit metadata.two_phase_slots uses the configured recovery pool in
-    order, excluding occupied positions and respecting supported aircraft types.
-    Otherwise, launch aircraft use SP03/SP04, R1 (far -> near) and BW (far -> near). When
-    the fleet is larger than those eleven recovery positions, unused R2 slots
-    (far -> near) are added to the launch pool so every configured aircraft can
-    launch.  Non-launch aircraft, when present, reserve R2 from far to near and
-    never leave.
+    This is only an incumbent. A failed finite choice does not prove that the
+    deck has no feasible assignment; CP-SAT can try other combinations.
     """
-
-    launch = sorted(
-        (aircraft for aircraft in scenario.fleet if aircraft.launch_required),
-        key=lambda aircraft: (aircraft.arrival_time_min, aircraft.id),
-    )
-    stay = sorted(
-        (aircraft for aircraft in scenario.fleet if not aircraft.launch_required),
-        key=lambda aircraft: (aircraft.arrival_time_min, aircraft.id),
-    )
-    configured = _configured_two_phase_slots(scenario)
-    if configured is not None:
-        pool = [slot_id for slot_id in configured["recovery"] if slot_id not in scenario.deck_slot_ids]
-        assignment = {}
-        for aircraft in sorted(scenario.fleet, key=lambda item: (item.arrival_time_min, item.id)):
-            compatible = next((slot_id for slot_id in pool
-                               if aircraft.type_name in scenario.slot_by_id[slot_id].supported_types), None)
-            if compatible is None:
-                return None
-            assignment[aircraft.id] = compatible
-            pool.remove(compatible)
-        return assignment
-    r1 = list(scenario.row_by_id["R1"].slot_ids)
-    bw = list(scenario.row_by_id["BW"].slot_ids)
-    r2 = list(scenario.row_by_id["R2"].slot_ids)
-    stay_pool = [
-        slot_id for slot_id in reversed(r2) if slot_id not in scenario.deck_slot_ids
-    ]
-    if len(stay) > len(stay_pool):
-        return None
-    stay_slots = set(stay_pool[: len(stay)])
-    launch_pool = [
-        slot_id
-        for slot_id in ["SP03", "SP04"] + list(reversed(r1)) + list(reversed(bw))
-        if slot_id not in scenario.deck_slot_ids
-    ]
-    if len(launch) > len(launch_pool):
-        launch_pool.extend(
-            slot_id
-            for slot_id in reversed(r2)
-            if slot_id not in scenario.deck_slot_ids
-            and slot_id not in stay_slots
-            and slot_id not in launch_pool
-        )
-    reuse_pool = []
-    assignment: dict[str, str] = {}
-    for index, aircraft in enumerate(launch):
-        if index < len(launch_pool):
-            assignment[aircraft.id] = launch_pool[index]
-        else:
-            reuse_index = index - len(launch_pool)
-            if reuse_index >= len(reuse_pool):
-                return None
-            assignment[aircraft.id] = reuse_pool[reuse_index]
-    for index, aircraft in enumerate(stay):
-        assignment[aircraft.id] = stay_pool[index]
+    travel = travel or _load_travel(scenario)
+    assignment = {}
+    available = set(recovery_slot_ids(scenario)) - set(scenario.deck_slot_ids)
+    for aircraft in sorted(scenario.fleet, key=lambda a: (a.arrival_time_min, a.id)):
+        options = [sid for sid in available if sid in travel.recovery.get(aircraft.id, {})
+                   and aircraft.type_name in scenario.slot_by_id[sid].supported_types
+                   and scenario.task_rules.supports(aircraft.tasks, sid)]
+        if not options:
+            return None
+        # Longer empty-deck travel first is a heuristic, never a blocking rule.
+        chosen = min(options, key=lambda sid: (-travel.recovery[aircraft.id][sid], sid))
+        assignment[aircraft.id] = chosen
+        available.remove(chosen)
     return assignment
 
 
@@ -1046,7 +998,7 @@ def greedy_two_phase(
         if slot_id not in scenario.deck_slot_ids
         and any(slot_id in travel.launch.get(aircraft.id, {}) for aircraft in scenario.fleet)
     ]
-    if not recovery_ids or not launch_ids:
+    if not recovery_ids or (any(a.launch_required for a in scenario.fleet) and not launch_ids):
         return AllocationResult(
             status="model_infeasible",
             assignments={},
@@ -1060,14 +1012,12 @@ def greedy_two_phase(
             notes=("no recovery or launch slot available",),
         )
 
-    recovery_free = {slot_id: 0.0 for slot_id in recovery_ids}
-    launch_free = {slot_id: 0.0 for slot_id in launch_ids}
+    # One calendar per physical position, including positions usable in both
+    # phases. Separate dictionaries would let two aircraft occupy one site.
+    physical_free = {slot_id: 0.0 for slot_id in set(recovery_ids) | set(launch_ids)}
+    recovery_free = launch_free = physical_free
     launch_load: dict[str, int] = {slot_id: 0 for slot_id in launch_ids}
 
-    def slot_free_time(slot_id: str) -> float:
-        if slot_id in recovery_free:
-            return recovery_free[slot_id]
-        return launch_free.get(slot_id, 0.0)
     movement_free = 0.0
     # One occupancy clock per catapult: four launch lanes queue independently.
     runway_free: dict[str, float] = {runway.id: 0.0 for runway in scenario.runways}
@@ -1075,12 +1025,14 @@ def greedy_two_phase(
     assignment: dict[str, str] = {}
     launch_assignment: dict[str, str] = {}
     records: dict[str, dict[str, object]] = {}
+    arrival_order = sorted(scenario.fleet, key=lambda a: (a.recovery_order, a.id))
+    previous_arrival = {current.id: previous.id for previous, current in zip(arrival_order, arrival_order[1:])}
     pending_recovery = set(aircraft.id for aircraft in scenario.fleet)
     ready_relocate: set[str] = set()
     ready_launch: set[str] = set()
     done: set[str] = set()
     gap = 0.05
-    fixed = fixed_recovery or assign_two_phase_slots(scenario)
+    fixed = fixed_recovery or assign_two_phase_slots(scenario, travel)
     if fixed is None:
         return AllocationResult(
             status="model_infeasible",
@@ -1094,46 +1046,103 @@ def greedy_two_phase(
             travel={},
             notes=("no fixed two-phase recovery assignment",),
         )
-    row_front: dict[str, list[str]] = {}
-    for row in scenario.rows:
-        members = [
-            aircraft.id
-            for aircraft in scenario.fleet
-            if aircraft.launch_required
-            and fixed.get(aircraft.id) in row.slot_ids
-        ]
-        members.sort(key=lambda aircraft_id: row.slot_ids.index(fixed[aircraft_id]))
-        if members:
-            row_front[row.id] = members
+    if scenario.metadata.get('basedata') and len(set(fixed.values())) != len(fixed):
+        return AllocationResult(
+            status='model_infeasible', assignments={}, schedules={}, makespan_min=None,
+            objective=None, best_bound=None, solver='two-phase-greedy',
+            wall_seconds=time.perf_counter()-started, travel={},
+            notes=('BaseData recovery sites cannot be reused across the replay support barrier.',),
+        )
+    from .geometry import aircraft_polygon
+    from .mission import SWEEP_MARGIN_M
+    taxi = {kind: build_taxi_network(scenario, kind, wings=scenario.collision_wings)
+            for kind in {a.type_name for a in scenario.fleet}}
+    tow = {kind: build_tow_network(scenario, kind) for kind in taxi}
+    entry = next(p.pose for p in scenario.keypoints if p.id == 'recovery_entry')
+    # Prefer waiting positions outside actual departure corridors. This is a
+    # geometric ranking only: no historical row or slot name is privileged,
+    # and candidates are still tested against actual occupied footprints.
+    from shapely.geometry import LineString
+    corridor_radius = max((.5 * math.hypot(t.outline_length_m,
+                                         max(t.outline_width_m, t.unfolded_outline_width_m))
+                           for t in scenario.aircraft_types.values()), default=0.) + scenario.clearance_m
+    departure_tracks = {r.id: build_takeoff_track(r)[0] for r in scenario.runways}
+    departure_corridors = [LineString([(p.x,p.y) for p in poses]).buffer(corridor_radius)
+                           for poses in departure_tracks.values()]
+    staging_penalty = {sid: sum(aircraft_polygon(scenario.aircraft_types[kind],
+                                                scenario.slot_by_id[sid].pose).intersects(corridor)
+                               for corridor in departure_corridors)
+                       for sid in launch_ids
+                       for kind in [scenario.slot_by_id[sid].supported_types[0]]}
 
-    def near_slots(slot_id: str) -> tuple[str, ...]:
-        slot = scenario.slot_by_id[slot_id]
-        row = scenario.row_by_id[slot.row]
-        return tuple(row.slot_ids[: row.slot_ids.index(slot_id)])
+    def occupied_positions(time_min, exclude):
+        positions = []
+        for occupant in scenario.deck_aircraft:
+            if occupant.id != exclude:
+                positions.append((occupant.id, occupant.slot_id, occupant.type_name, occupant.wings,
+                                  scenario.slot_by_id[occupant.slot_id].pose))
+        for aid, record in records.items():
+            if aid == exclude or time_min < float(record['recovery_end']) - 1e-9:
+                continue
+            if 'launch_move_start' in record and time_min >= float(record['launch_move_start']) - 1e-9:
+                # An aircraft is not absent merely because it left staging.
+                # Conservatively reserve the actual runway entry through the
+                # recorded departure window; final replay uses its moving
+                # takeoff track and checks all simultaneous footprints.
+                if (time_min >= float(record['launch_move_end']) - 1e-9
+                        and time_min < float(record['launch_end']) - 1e-9):
+                    runway = next(r for r in scenario.runways if r.id == record['runway_id'])
+                    positions.append((aid, runway.id, scenario.aircraft_by_id[aid].type_name,
+                                      scenario.collision_wings, runway.entry_pose))
+                continue
+            sid = str(record['recovery_slot'])
+            if 'relocation_end' in record and time_min >= float(record['relocation_end']) - 1e-9:
+                sid = str(record['launch_slot'])
+            elif 'relocation_start' in record and time_min >= float(record['relocation_start']) - 1e-9:
+                continue
+            positions.append((aid, sid, scenario.aircraft_by_id[aid].type_name, 'folded',
+                              scenario.slot_by_id[sid].pose))
+        return positions
+
+    def checked_obstacles(time_min, exclude, destination=None):
+        positions = occupied_positions(time_min, exclude)
+        if destination is not None and any(scenario.sites_conflict(sid, destination) for _, sid, _, _, _ in positions):
+            return None
+        return tuple(aircraft_polygon(scenario.aircraft_types[kind], pose,
+                                      margin_m=scenario.clearance_m + SWEEP_MARGIN_M, form=form)
+                     for _, sid, kind, form, pose in positions)
 
     def recovery_candidate(aircraft_id: str):
         aircraft = scenario.aircraft_by_id[aircraft_id]
-        slot_id = fixed.get(aircraft_id)
-        if slot_id is None or slot_id not in travel.recovery[aircraft_id]:
+        previous = previous_arrival.get(aircraft_id) if scenario.metadata.get('layout_input') else None
+        if previous and previous not in records:
             return None
-        if math.isinf(recovery_free[slot_id]):
-            return None
-        start = max(aircraft.arrival_time_min, movement_free, recovery_free[slot_id])
-        near = near_slots(slot_id)
-        if any(math.isinf(slot_free_time(item)) for item in near):
-            return None
-        if near:
-            start = max(start, max(slot_free_time(item) for item in near))
-        duration = travel.recovery[aircraft_id][slot_id]
-        return (start, 0.0, duration, slot_id)
+        preferred = fixed.get(aircraft_id)
+        options = ([preferred] if fixed_recovery is not None else
+                   sorted(travel.recovery[aircraft_id],
+                          key=lambda sid: (sid != preferred, -travel.recovery[aircraft_id][sid], sid)))
+        for slot_id in options:
+            if slot_id not in travel.recovery[aircraft_id] or math.isinf(recovery_free[slot_id]):
+                continue
+            if scenario.metadata.get('basedata') and slot_id in assignment.values():
+                continue
+            start = max(aircraft.arrival_time_min, movement_free, recovery_free[slot_id])
+            if previous:
+                start = max(start, float(records[previous]['recovery_start']) + scenario.recovery_interval_min)
+            obstacles = checked_obstacles(start, aircraft_id, slot_id)
+            if obstacles is None:
+                continue
+            path = taxi[aircraft.type_name].plan_recovery(
+                entry, scenario.slot_by_id[slot_id].pose,
+                initial_straight_m=scenario.recovery_initial_straight_m,
+                obstacles=obstacles, start_id='recovery_entry', goal_id=slot_node(slot_id))
+            if path is not None:
+                return (start, 0.0, path.duration_min, slot_id)
+        return None
 
     def relocation_candidate(aircraft_id: str):
         record = records[aircraft_id]
         recovery_slot = str(record["recovery_slot"])
-        row = scenario.slot_by_id[recovery_slot].row
-        members = row_front.get(row, [])
-        if not members or members[0] != aircraft_id:
-            return None
         best = None
         launch_options = travel.launch[aircraft_id]
         forced = None if fixed_launch is None else fixed_launch.get(aircraft_id)
@@ -1141,35 +1150,44 @@ def greedy_two_phase(
             if forced not in launch_options:
                 return None
             launch_options = {forced: launch_options[forced]}
-        for slot_id in launch_options:
-            if math.isinf(launch_free[slot_id]):
+        # Rank by physical availability and empty-deck travel, then accept the
+        # first candidate whose actual occupied-deck route succeeds. This is a
+        # greedy incumbent, not an optimality claim; a blocked first choice
+        # never prevents trying the remaining positions.
+        ordered_slots = sorted(launch_options, key=lambda sid: (
+            max(float(record['support_end']), movement_free,
+                0.0 if sid == recovery_slot else launch_free[sid]),
+            staging_penalty.get(sid, 0),
+            launch_load.get(sid, 0),
+            travel.relocation_time(scenario.aircraft_by_id[aircraft_id].type_name,
+                                   recovery_slot, sid) or 0.0,
+            sid,
+        ))
+        for slot_id in ordered_slots:
+            if math.isinf(launch_free[slot_id]) and slot_id != recovery_slot:
                 continue
-            duration = travel.relocation[(str(record["recovery_slot"]), slot_id)]
-            start = max(float(record["support_end"]), movement_free, launch_free[slot_id])
-            recovery_near = near_slots(str(record["recovery_slot"]))
-            launch_near = near_slots(slot_id)
-            if any(math.isinf(slot_free_time(item)) for item in recovery_near):
+            if travel.relocation_time(scenario.aircraft_by_id[aircraft_id].type_name, recovery_slot, slot_id) is None:
                 continue
-            if any(math.isinf(slot_free_time(item)) for item in launch_near):
+            start = max(float(record["support_end"]), movement_free,
+                        0.0 if slot_id == recovery_slot else launch_free[slot_id])
+            obstacles = checked_obstacles(start, aircraft_id, slot_id)
+            if obstacles is None:
                 continue
-            if recovery_near:
-                start = max(start, max(slot_free_time(item) for item in recovery_near))
-            if launch_near:
-                start = max(start, max(slot_free_time(item) for item in launch_near))
-            slot = scenario.slot_by_id[slot_id]
-            row = scenario.row_by_id[slot.row]
-            index = row.slot_ids.index(slot_id)
-            # Among equally early slots prefer the least-used one, so the three
-            # launch parks stay in play instead of queueing on SP02.
+            path = _route_two_phase(tow[scenario.aircraft_by_id[aircraft_id].type_name],
+                                    slot_node(recovery_slot), slot_node(slot_id),
+                                    scenario.slot_by_id[recovery_slot].pose,
+                                    scenario.slot_by_id[slot_id].pose, obstacles)
+            if path is None:
+                continue
+            duration = path.duration_min
             candidate = (
                 round(start, 6),
                 launch_load.get(slot_id, 0),
-                index,
+                0,
                 duration,
                 slot_id,
             )
-            if best is None or candidate < best:
-                best = candidate
+            return candidate
         return best
 
     def launch_candidate(aircraft_id: str):
@@ -1197,6 +1215,20 @@ def greedy_two_phase(
                 free,
                 release - duration,
             )
+            obstacles = checked_obstacles(start, aircraft_id)
+            runway = next(r for r in scenario.runways if r.id == runway_id)
+            path = taxi[scenario.aircraft_by_id[aircraft_id].type_name].plan_launch(
+                scenario.slot_by_id[slot_id].pose, runway.entry_pose, runway.heading_deg,
+                final_straight_m=scenario.launch_final_straight_m, obstacles=obstacles,
+                start_id=slot_node(slot_id), goal_id=runway_node(runway_id))
+            if path is None:
+                continue
+            # Reaching a runway entry does not prove that the takeoff sweep
+            # clears aircraft still parked farther along that corridor.
+            if not taxi[scenario.aircraft_by_id[aircraft_id].type_name]._poses_clear(
+                    departure_tracks[runway_id], obstacles):
+                continue
+            duration = path.duration_min
             end = start + duration + _runway_duration(scenario, runway_id)
             candidate = (end, start, duration, runway_id)
             if best is None or candidate < best:
@@ -1292,6 +1324,7 @@ def greedy_two_phase(
                 scenario.aircraft_by_id[aircraft_id],
                 end,
                 resource_intervals,
+                slot_id=slot_id,
             )
             records[aircraft_id] = {
                 "recovery_slot": slot_id,
@@ -1318,9 +1351,6 @@ def greedy_two_phase(
             movement_free = end + gap
             ready_relocate.remove(aircraft_id)
             ready_launch.add(aircraft_id)
-            members = row_front.get(scenario.slot_by_id[str(record["recovery_slot"])].row, [])
-            if members and members[0] == aircraft_id:
-                members.pop(0)
             record["launch_slot"] = slot_id
             record["relocation_start"] = start
             record["relocation_end"] = end
@@ -1478,6 +1508,23 @@ def _parked_positions(
                 row.launch_move_start_min is not None
                 and time_min >= row.launch_move_start_min - MOVEMENT_GAP_MIN
             ):
+                if (row.launch_move_end_min is not None
+                        and time_min >= row.launch_move_end_min - MOVEMENT_GAP_MIN
+                        and row.launch_end_min is not None
+                        and time_min < row.launch_end_min - MOVEMENT_GAP_MIN):
+                    runway = next(r for r in scenario.runways if r.id == row.runway_id)
+                    pose = runway.entry_pose
+                    if row.launch_start_min is not None and time_min >= row.launch_start_min:
+                        from .concurrency import MoveTrack, cumulative_distances
+                        poses, _ = build_takeoff_track(runway)
+                        pose = MoveTrack(aircraft.id, 'takeoff', poses,
+                                         cumulative_distances(poses)[-1],
+                                         row.launch_start_min, row.launch_end_min).pose_at(time_min)
+                    positions.append((aircraft.id, aircraft_polygon(
+                        scenario.aircraft_types[aircraft.type_name], pose,
+                        margin_m=scenario.clearance_m + SWEEP_MARGIN_M,
+                        form=scenario.collision_wings,
+                    )))
                 continue
             else:
                 slot_id = row.launch_slot_id or row.slot_id
@@ -1505,48 +1552,13 @@ def _launch_phase_order(
     *,
     deadline_aware: bool = True,
 ) -> list[str]:
-    """Row-respecting launch order.
-
-    Row heads are taken in earliest-deadline-first order, then by priority
-    class, then by support completion.  A deadline in a higher priority class
-    is never traded for a lower one because priority sorts before support time
-    within the same deadline; aircraft without a deadline go last.
-    """
-
-    row_groups: dict[str, list] = {}
-    for aircraft in launch_aircraft:
-        recovery_slot = scenario.slot_by_id[assignment[aircraft.id]]
-        row_groups.setdefault(recovery_slot.row, []).append(aircraft)
-    for row_id, members in row_groups.items():
-        row = scenario.row_by_id[row_id]
-        members.sort(key=lambda item: row.slot_ids.index(assignment[item.id]))
-    pending = {row_id: 0 for row_id in row_groups}
-    order: list[str] = []
-    while any(index < len(row_groups[row_id]) for row_id, index in pending.items()):
-        ready = [
-            row_groups[row_id][index]
-            for row_id, index in pending.items()
-            if index < len(row_groups[row_id])
-        ]
-        if deadline_aware:
-            key = lambda item: (  # noqa: E731
-                item.launch_deadline_min
-                if item.launch_deadline_min is not None
-                else math.inf,
-                -item.priority,
-                support_end[item.id],
-                item.id,
-            )
-        else:
-            key = lambda item: (  # noqa: E731
-                support_end[item.id],
-                -item.priority,
-                item.id,
-            )
-        aircraft = min(ready, key=key)
-        order.append(aircraft.id)
-        pending[scenario.slot_by_id[assignment[aircraft.id]].row] += 1
-    return order
+    """Deadline/support ordering; geometric checks decide actual access."""
+    if deadline_aware:
+        key = lambda item: (item.launch_deadline_min if item.launch_deadline_min is not None else math.inf,
+                            -item.priority, support_end[item.id], item.id)
+    else:
+        key = lambda item: (support_end[item.id], -item.priority, item.id)
+    return [aircraft.id for aircraft in sorted(launch_aircraft, key=key)]
 
 
 def _reschedule_two_phase(
@@ -1568,6 +1580,10 @@ def _reschedule_two_phase(
     from .concurrency import MoveTrack, schedule_launch_phase
     from .mission import MOVEMENT_GAP_MIN
 
+    if scenario.metadata.get('basedata') and len(set(assignment.values())) != len(assignment):
+        return replace(base, status='model_infeasible', schedules={}, makespan_min=None,
+                       notes=base.notes + ('BaseData replay has a global recovery/support barrier; recovery-site reuse is not executable.',))
+
     order = sorted(
         scenario.fleet,
         key=lambda aircraft: (
@@ -1586,7 +1602,8 @@ def _reschedule_two_phase(
         end = start + recovery_duration[aircraft.id]
         recovery_start[aircraft.id] = start
         recovery_end[aircraft.id] = end
-        clock = end + MOVEMENT_GAP_MIN
+        clock = max(end + MOVEMENT_GAP_MIN,
+                    start + scenario.recovery_interval_min if scenario.metadata.get('layout_input') else 0.0)
         base_row = base.schedules[aircraft.id]
         slot_free[slot_id] = (
             base_row.relocation_start_min
@@ -1604,6 +1621,7 @@ def _reschedule_two_phase(
             aircraft,
             recovery_end[aircraft.id],
             resource_intervals,
+            slot_id=assignment[aircraft.id],
         )
         for task in aircraft.tasks:
             task_start[(aircraft.id, task)] = starts[task]
@@ -1728,7 +1746,7 @@ def _reschedule_two_phase(
                         for aircraft_id in launch_ids
                     },
                     tracks=tracks,
-                    row_ready={row.id: 0.0 for row in scenario.rows},
+                    row_ready={},  # Retained API argument; no row-access lock.
                     barrier_min=launch_barrier,
                     gate_min=recovery_gate,
                     limit=max_concurrent,
@@ -1823,59 +1841,24 @@ def _reschedule_two_phase(
                     ),
                 )
 
-    def near_slots(slot_id: str) -> tuple[str, ...]:
-        slot = scenario.slot_by_id[slot_id]
-        row = scenario.row_by_id[slot.row]
-        return tuple(row.slot_ids[: row.slot_ids.index(slot_id)])
-
-    row_groups: dict[str, list] = {}
-    for aircraft in launch_aircraft:
-        recovery_slot = scenario.slot_by_id[assignment[aircraft.id]]
-        row_groups.setdefault(recovery_slot.row, []).append(aircraft)
-    for row_id, members in row_groups.items():
-        row = scenario.row_by_id[row_id]
-        members.sort(key=lambda item: row.slot_ids.index(assignment[item.id]))
-    row_ready = {row_id: 0.0 for row_id in row_groups}
     relocation_start: dict[str, float] = {}
     relocation_end: dict[str, float] = {}
     launch_move_start: dict[str, float] = {}
     launch_move_end: dict[str, float] = {}
     launch_start: dict[str, float] = {}
     launch_end: dict[str, float] = {}
-    pending_rows = {row_id: 0 for row_id in row_groups}
-    while any(index < len(row_groups[row_id]) for row_id, index in pending_rows.items()):
-        ready = [
-            row_groups[row_id][index]
-            for row_id, index in pending_rows.items()
-            if index < len(row_groups[row_id])
-        ]
-        aircraft = min(
-            ready,
-            key=lambda item: (
-                item.launch_deadline_min
-                if item.launch_deadline_min is not None
-                else math.inf,
-                -item.priority,
-                support_end[item.id],
-                row_ready[scenario.slot_by_id[assignment[item.id]].row],
-                item.id,
-            ),
-        )
-        row_id = scenario.slot_by_id[assignment[aircraft.id]].row
-        near_recovery = near_slots(assignment[aircraft.id])
-        near_launch = near_slots(launch_assignment[aircraft.id])
+    order = _launch_phase_order(scenario, launch_aircraft, assignment, support_end)
+    for aircraft_id in order:
+        aircraft = scenario.aircraft_by_id[aircraft_id]
         start = max(
             support_end[aircraft.id],
             recovery_gate,
             clock,
-            row_ready[row_id],
             launch_slot_free[launch_assignment[aircraft.id]],
-            max((launch_slot_free[item] for item in near_launch), default=0.0),
         )
         end = start + relocation_duration[aircraft.id]
         relocation_start[aircraft.id] = start
         relocation_end[aircraft.id] = end
-        row_ready[row_id] = end
         clock = end + MOVEMENT_GAP_MIN
         takeoff_release = aircraft.takeoff_time_min or 0.0
         move_start = max(
@@ -1892,7 +1875,6 @@ def _reschedule_two_phase(
         launch_end[aircraft.id] = move_end + _runway_duration(scenario, runway_id)
         launch_slot_free[launch_assignment[aircraft.id]] = launch_end[aircraft.id]
         clock = launch_end[aircraft.id] + MOVEMENT_GAP_MIN
-        pending_rows[row_id] += 1
 
     schedules: dict[str, AircraftSchedule] = {}
     for aircraft in scenario.fleet:
@@ -1979,6 +1961,8 @@ def build_two_phase_mission(
 
     if not allocation.feasible:
         return PlanBuildFailure((), f"allocation not feasible: {allocation.status}", "allocation")
+    if scenario.metadata.get('basedata') and len(set(allocation.assignments.values())) != len(allocation.assignments):
+        return PlanBuildFailure((), 'BaseData replay cannot reuse a recovery site across the global recovery/support barrier', 'schedule')
     started = time.perf_counter()
     assignment = dict(allocation.assignments)
     launch_assignment = dict(allocation.launch_assignments)
@@ -2116,9 +2100,8 @@ def build_two_phase_mission(
 
             path = recovery_path_for(slot_id)
             if path is None:
-                # The slot is unreachable at this instant, usually because the
-                # row ahead of it is still occupied.  Move the aircraft to a
-                # free compatible slot instead of failing the whole plan.
+                # The target/path is blocked by actual aircraft footprints.
+                # Try another currently unassigned compatible destination.
                 taken = set(assignment.values())
                 alternatives = [
                     candidate.id
@@ -2129,6 +2112,7 @@ def build_two_phase_mission(
                     and candidate.id not in scenario.deck_slot_ids
                     and candidate.id not in taken
                     and aircraft.type_name in candidate.supported_types
+                    and scenario.task_rules.supports(aircraft.tasks, candidate.id)
                 ]
                 original_slot = slot_id
                 for alternative in alternatives:
@@ -2181,7 +2165,8 @@ def build_two_phase_mission(
                     slot_id
                     for slot_id in launch_slot_ids(scenario)
                     if slot_id != launch_assignment[aircraft.id]
-                    and slot_id in travel[aircraft.id]
+                    and aircraft.type_name in scenario.slot_by_id[slot_id].supported_types
+                    and slot_id not in scenario.deck_slot_ids
                 ]
                 for alternative in alternatives:
                     candidate = _route_two_phase(
@@ -2218,6 +2203,10 @@ def build_two_phase_mission(
             slot_id = launch_assignment[aircraft.id]
             per_runway: dict[str, object] = {}
             for runway in scenario.runways:
+                if not scenario.runway_allowed(aircraft.id, runway.id):
+                    continue
+                if scenario.metadata.get('basedata') and runway.id != slot_id:
+                    continue
                 path = taxi_networks[aircraft.type_name].plan_launch(
                     scenario.slot_by_id[slot_id].pose,
                     runway.entry_pose,

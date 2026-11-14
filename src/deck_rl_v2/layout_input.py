@@ -1,0 +1,811 @@
+"""Compile the system institute's single JSON input into a V2 scenario.
+
+The JSON is the authority for business definitions, geometry and the selected
+task instances.  This module never reads a demonstration YAML or a second
+BaseData file.  Parsing preserves the complete document; execution explicitly
+rejects states that V2 cannot represent faithfully.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import math
+from datetime import datetime
+from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .scenario import ScenarioV2
+
+DEFAULT_LAYOUT_INPUT = (
+    Path(__file__).resolve().parents[2]
+    / ".bawooha-docs/系统院输入输出/layout_input.json"
+)
+
+
+class LayoutInputError(ValueError):
+    """The unified input is malformed or contains an invalid reference."""
+
+
+class UnsupportedLayoutFeature(LayoutInputError):
+    """The document is valid, but its requested semantics are unsupported."""
+
+
+def _error(path: str, message: str) -> None:
+    raise LayoutInputError(f"{path}: {message}")
+
+
+def _unsupported(path: str, message: str) -> None:
+    raise UnsupportedLayoutFeature(f"{path}: {message}")
+
+
+def _object(value: Any, path: str) -> dict:
+    if not isinstance(value, dict):
+        _error(path, "expected an object")
+    return value
+
+
+def _array(value: Any, path: str) -> list:
+    if not isinstance(value, list):
+        _error(path, "expected an array")
+    return value
+
+
+def _identity(value: Any, path: str) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int)) or not str(value).strip():
+        _error(path, "expected a nonempty string or integer identifier")
+    if str(value) != str(value).strip():
+        _error(path, "identifiers must not contain leading or trailing whitespace")
+    return str(value)
+
+
+def _number(value: Any, path: str, *, minimum: float = 0.0) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        _error(path, "expected a number")
+    result = float(value)
+    if not math.isfinite(result) or result < minimum:
+        _error(path, f"expected a finite number >= {minimum}")
+    return result
+
+
+def _integer(value: Any, path: str, *, minimum: int = 0) -> int:
+    result = _number(value, path, minimum=minimum)
+    if result != int(result):
+        _error(path, "expected an integer")
+    return int(result)
+
+
+def _strings(value: Any, path: str, *, allow_empty: bool = True) -> list[str]:
+    values = _array(value, path)
+    result = []
+    for index, item in enumerate(values):
+        if allow_empty and item in (None, ""):
+            continue
+        result.append(_identity(item, f"{path}[{index}]"))
+    if len(result) != len(set(result)):
+        _error(path, "duplicate identifiers")
+    return result
+
+
+def _flag(value: Any, path: str) -> bool:
+    if not isinstance(value, bool):
+        _error(path, "expected true or false")
+    return value
+
+
+def _finite_tree(value: Any, path: str = "$") -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        _error(path, "non-finite numbers are not valid JSON input")
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if not isinstance(key, str):
+                _error(path, "object keys must be strings")
+            _finite_tree(child, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            _finite_tree(child, f"{path}[{index}]")
+    elif value is not None and not isinstance(value, (str, int, float, bool)):
+        _error(path, "expected a JSON value")
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            _error(key, "duplicate JSON object key")
+        result[key] = value
+    return result
+
+
+def _load(source: str | Path | dict) -> tuple[dict, str, str]:
+    if isinstance(source, dict):
+        payload = copy.deepcopy(source)
+        _finite_tree(payload)
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return payload, "<memory>", hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    path = Path(source).resolve()
+    try:
+        data = path.read_bytes()
+        payload = json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique_object)
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise LayoutInputError(f"{path}: cannot read standard JSON: {exc}") from exc
+    _object(payload, "$")
+    _finite_tree(payload)
+    return payload, str(path), hashlib.sha256(data).hexdigest()
+
+
+def _location(value: Any, path: str) -> list[float]:
+    obj = _object(value, path)
+    result = []
+    for key in ("x", "y", "angle"):
+        v = obj.get(key)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            _error(f"{path}.{key}", "expected a finite coordinate/angle")
+        result.append(float(v))
+    return result
+
+
+def _points(value: Any, path: str) -> None:
+    points = _array(value, path)
+    if len(points) < 3:
+        _error(path, "expected at least three points")
+    for index, point in enumerate(points):
+        if not isinstance(point, list) or len(point) != 2:
+            _error(f"{path}[{index}]", "expected [x, y]")
+        for n, v in enumerate(point):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                _error(f"{path}[{index}][{n}]", "expected a finite coordinate")
+
+
+class _Catalogue:
+    def __init__(self, payload: dict):
+        self.payload = payload
+        if payload.get("schema") not in (None, "system-layout-input/1", "basedata-layout-mission/1"):
+            _error("schema", "unsupported input schema")
+        for field in ("timeIntervalLayout", "timeIntervalTransport", "timeIntervalArrival",
+                      "timeIntervalDeparture", "timeSpanEwingDeploy", "timeSpanEwingRetract",
+                      "timeSpanDeparture", "timeSpanArrival", "timeSpanHelDeparture", "timeSpanHelArrival"):
+            if field in payload:
+                _number(payload[field], field)
+        self.base = _object(payload.get("baseData"), "baseData")
+        deck = _object(self.base.get("deck"), "baseData.deck")
+        for field in ("polygon_m", "island_m"):
+            _points(deck.get(field), f"baseData.deck.{field}")
+        if deck.get("coordinate_unit", "m") != "m" or deck.get("angle_unit", "deg") != "deg":
+            _error("baseData.deck", "V2 requires coordinates in metres and angles in degrees")
+        self.types = self._index("aircraft", "stype")
+        self.sites = self._index("cursite", "ssitesID")
+        self.jobs = self._index("job", "id")
+        self.fixed = self._index("fixres", "id", allow_empty=True)
+        self.mobile = self._index("moveres", "id", allow_empty=True)
+        if set(self.fixed) & set(self.mobile):
+            _error("baseData", "fixed and mobile resource IDs must be distinct")
+        self.aliases: dict[str, set[str]] = {}
+        for sid, site in self.sites.items():
+            for value in (sid, site.get("id"), site.get("name"), site.get("ssitesid")):
+                if value not in (None, ""):
+                    self.aliases.setdefault(str(value), set()).add(sid)
+            _location(site.get("location"), f"baseData.cursite[{sid}].location")
+            if "bIsToSite" in site:
+                _flag(site["bIsToSite"], f"baseData.cursite[{sid}].bIsToSite")
+            for field in ("vsuppJZJTypes",):
+                for kind in _strings(site.get(field, []), f"baseData.cursite[{sid}].{field}"):
+                    if kind not in self.types:
+                        _error(f"baseData.cursite[{sid}].{field}", f"unknown aircraft type {kind!r}")
+        self.fixed_sites = {}
+        for rid, resource in self.fixed.items():
+            _identity(resource.get("type"), f"baseData.fixres[{rid}].type")
+            self.fixed_sites[rid] = [self.site(v, f"baseData.fixres[{rid}].zwids")
+                                     for v in _strings(resource.get("zwids"), f"baseData.fixres[{rid}].zwids")]
+        for rid, resource in self.mobile.items():
+            _identity(resource.get("type"), f"baseData.moveres[{rid}].type")
+            self.site(resource.get("cspos"), f"baseData.moveres[{rid}].cspos")
+            if "speed" in resource:
+                _number(resource["speed"], f"baseData.moveres[{rid}].speed")
+        for sid, site in self.sites.items():
+            for field in ("vexpandExpandCftSites", "vfoldFoldCftSites", "foldFoldCftSites",
+                          "vtransferChannelInterferenceSites"):
+                for target in _strings(site.get(field, []), f"baseData.cursite[{sid}].{field}"):
+                    self.site(target, f"baseData.cursite[{sid}].{field}")
+        for jid, job in self.jobs.items():
+            prefix = f"baseData.job[{jid}]"
+            _identity(job.get("sname"), f"{prefix}.sname")
+            _number(job.get("mtime"), f"{prefix}.mtime")
+            _flag(job.get("bifOccupy", False), f"{prefix}.bifOccupy")
+            for field in ("engineOn", "engineOff", "needelec"):
+                if field in job:
+                    _flag(job[field], f"{prefix}.{field}")
+            kinds = _strings(job.get("vjzjTypes"), f"{prefix}.vjzjTypes")
+            if not kinds or set(kinds) - set(self.types):
+                _error(f"{prefix}.vjzjTypes", "expected known applicable aircraft types")
+            _strings(job.get("vneedResTypes", []), f"{prefix}.vneedResTypes")
+            for field in ("vpreJobs", "vmutexJobs"):
+                for other in _strings(job.get(field, []), f"{prefix}.{field}"):
+                    if other not in self.jobs:
+                        _error(f"{prefix}.{field}", f"unknown job {other!r}")
+                    if other == jid:
+                        _error(f"{prefix}.{field}", "a job cannot reference itself")
+        self.unavailable_sites = {self.site(v, "unAaliSiteID") for v in
+                                  _strings(payload.get("unAaliSiteID", []), "unAaliSiteID")}
+        self.unavailable_resources = set(_strings(payload.get("unAaliResID", []), "unAaliResID"))
+        unknown = self.unavailable_resources - (set(self.fixed) | set(self.mobile))
+        if unknown:
+            _error("unAaliResID", f"unknown resource IDs {sorted(unknown)}")
+        self.batches = _array(payload.get("batches"), "batches")
+        if not self.batches:
+            _error("batches", "at least one batch is required")
+        batch_ids: set[str] = set()
+        global_tasks: set[str] = set()
+        references: list[tuple[str, str]] = []
+        for bi, batch in enumerate(self.batches):
+            prefix = f"batches[{bi}]"
+            _object(batch, prefix)
+            bid = _identity(batch.get("batchID"), f"{prefix}.batchID")
+            if bid in batch_ids:
+                _error(f"{prefix}.batchID", f"duplicate batch {bid!r}")
+            batch_ids.add(bid)
+            layouts = _array(batch.get("layouts"), f"{prefix}.layouts")
+            if not layouts:
+                _error(f"{prefix}.layouts", "at least one layout is required")
+            layout_ids: set[str] = set()
+            for li, layout in enumerate(layouts):
+                lp = f"{prefix}.layouts[{li}]"
+                _object(layout, lp)
+                lid = _identity(layout.get("layoutID"), f"{lp}.layoutID")
+                if lid in layout_ids:
+                    _error(f"{lp}.layoutID", f"duplicate layout {lid!r}")
+                layout_ids.add(lid)
+                _flag(layout.get("init", False), f"{lp}.init")
+                if _integer(layout.get("type", 2), f"{lp}.type") not in (0, 1, 2):
+                    _error(f"{lp}.type", "expected 0, 1 or 2")
+                _integer(layout.get("order", li + 1), f"{lp}.order")
+                aids, tids = set(), set()
+                for ai, aircraft in enumerate(_array(layout.get("aircrafts"), f"{lp}.aircrafts")):
+                    ap = f"{lp}.aircrafts[{ai}]"
+                    _object(aircraft, ap)
+                    aid = _identity(aircraft.get("sid"), f"{ap}.sid")
+                    if aid in aids:
+                        _error(f"{ap}.sid", f"duplicate aircraft {aid!r}")
+                    aids.add(aid)
+                    kind = _identity(aircraft.get("stype"), f"{ap}.stype")
+                    if kind not in self.types:
+                        _error(f"{ap}.stype", f"unknown aircraft type {kind!r}")
+                    point_type = _integer(aircraft.get("pointType", 0), f"{ap}.pointType")
+                    if point_type not in (0, 1, 2):
+                        _error(f"{ap}.pointType", "expected 0, 1 or 2")
+                    if aircraft.get("scurSite") not in (None, ""):
+                        self.site(aircraft["scurSite"], f"{ap}.scurSite")
+                    if point_type == 1 and aircraft.get("scurSite") in (None, ""):
+                        _error(f"{ap}.scurSite", "pointType=1 requires a current site")
+                    if point_type == 2:
+                        _location(aircraft.get("location"), f"{ap}.location")
+                    if aircraft.get("location") is not None:
+                        _location(aircraft["location"], f"{ap}.location")
+                    if aircraft.get("flightSite") not in (None, ""):
+                        self.site(aircraft["flightSite"], f"{ap}.flightSite")
+                    for sid in _strings(aircraft.get("eligibleFlightSites", []), f"{ap}.eligibleFlightSites"):
+                        self.site(sid, f"{ap}.eligibleFlightSites")
+                    for field in ("preOrder", "postOrder", "recoveryOrder"):
+                        if field in aircraft:
+                            _integer(aircraft[field], f"{ap}.{field}")
+                    for field in ("arrivalTimeMin", "takeoffTimeMin", "launchDeadlineMin"):
+                        if aircraft.get(field) is not None:
+                            _number(aircraft[field], f"{ap}.{field}")
+                    if "launchRequired" in aircraft:
+                        _flag(aircraft["launchRequired"], f"{ap}.launchRequired")
+                    if aircraft.get("ewingStatus", "") not in ("", "展开", "折叠", "folded", "unfolded"):
+                        _error(f"{ap}.ewingStatus", "unknown wing state")
+                    _array(aircraft.get("vusableTimeIntervals", []), f"{ap}.vusableTimeIntervals")
+                    for ti, task in enumerate(_array(aircraft.get("tasks", []), f"{ap}.tasks")):
+                        tp = f"{ap}.tasks[{ti}]"
+                        _object(task, tp)
+                        tid = _identity(task.get("taskID"), f"{tp}.taskID")
+                        if tid in tids:
+                            _error(f"{tp}.taskID", f"duplicate task instance {tid!r} in this layout")
+                        tids.add(tid)
+                        global_tasks.add(tid)
+                        self.job(task, kind, tp)
+                        if str(task.get("statue", "0")) not in ("0", "1"):
+                            _error(f"{tp}.statue", "expected 0 (not started) or 1 (in progress)")
+                        for field in ("resourceID", "auxResourceID"):
+                            if task.get(field) not in (None, ""):
+                                rid = _identity(task[field], f"{tp}.{field}")
+                                if rid not in self.fixed and rid not in self.mobile:
+                                    _error(f"{tp}.{field}", f"unknown resource instance {rid!r}")
+                        for field in ("trigger", "mutexTaskIDs"):
+                            for ref in _strings(task.get(field, []), f"{tp}.{field}"):
+                                if ref == tid:
+                                    _error(f"{tp}.{field}", "a task instance cannot reference itself")
+                                references.append((f"{tp}.{field}", ref))
+        for path, ref in references:
+            if ref not in global_tasks:
+                _error(path, f"unknown taskID {ref!r}")
+
+    def _index(self, field: str, key: str, *, allow_empty: bool = False) -> dict[str, dict]:
+        result = {}
+        for index, item in enumerate(_array(self.base.get(field), f"baseData.{field}")):
+            prefix = f"baseData.{field}[{index}]"
+            _object(item, prefix)
+            identity = _identity(item.get(key), f"{prefix}.{key}")
+            if identity in result:
+                _error(f"{prefix}.{key}", f"duplicate {identity!r}")
+            result[identity] = item
+        if not result and not allow_empty:
+            _error(f"baseData.{field}", "must not be empty")
+        return result
+
+    def site(self, value: Any, path: str) -> str:
+        alias = _identity(value, path)
+        candidates = self.aliases.get(alias, set())
+        if len(candidates) != 1:
+            _error(path, f"{'ambiguous' if candidates else 'unknown'} site {alias!r}")
+        return next(iter(candidates))
+
+    def job(self, task: dict, kind: str, path: str) -> str:
+        jid = task.get("jobID")
+        if jid not in (None, ""):
+            jid = _identity(jid, f"{path}.jobID")
+            if jid not in self.jobs:
+                _error(f"{path}.jobID", f"unknown BaseData job {jid!r}")
+            job = self.jobs[jid]
+            if kind not in job["vjzjTypes"]:
+                _error(f"{path}.jobID", f"job {jid!r} is not applicable to {kind!r}")
+            if task.get("taskType") not in (None, "", job["sname"]):
+                _error(f"{path}.taskType", f"does not match BaseData job {jid!r} name")
+        else:
+            name = _identity(task.get("taskType"), f"{path}.taskType")
+            matches = [key for key, item in self.jobs.items()
+                       if item["sname"] == name and kind in item["vjzjTypes"]]
+            if len(matches) != 1:
+                _error(path, f"({kind}, {name}) must uniquely identify a BaseData job; supply jobID")
+            jid, job = matches[0], self.jobs[matches[0]]
+        if "durationMin" in task and abs(_number(task["durationMin"], f"{path}.durationMin") - float(job["mtime"])) > 1e-9:
+            _error(f"{path}.durationMin", "conflicts with baseData.job.mtime")
+        if "requiredResourceTypes" in task:
+            declared = _strings(task["requiredResourceTypes"], f"{path}.requiredResourceTypes")
+            required = _strings(job.get("vneedResTypes", []), f"baseData.job[{jid}].vneedResTypes")
+            if set(declared) != set(required):
+                _error(f"{path}.requiredResourceTypes", "conflicts with baseData.job.vneedResTypes")
+        if "definition" in task and task["definition"] != job:
+            _error(f"{path}.definition", "conflicts with the authoritative baseData.job")
+        return str(jid)
+
+
+def read_layout_input(source: str | Path | dict = DEFAULT_LAYOUT_INPUT) -> dict:
+    """Read standard JSON, validate IDs/references, and preserve every field.
+
+    Validation is separate from V2 capability checks: an in-progress task or a
+    free-position aircraft remains visible to editors even when execution is
+    not supported.  The returned document never aliases caller-owned objects.
+    """
+    payload, _, _ = _load(source)
+    _Catalogue(payload)
+    return payload
+
+
+def list_layout_batches(source: str | Path | dict = DEFAULT_LAYOUT_INPUT) -> list[dict]:
+    payload = read_layout_input(source)
+    return [
+        {"batch_id": str(batch["batchID"]), "name": str(batch.get("name", batch["batchID"])),
+         "layouts": [
+             {"layout_id": str(layout["layoutID"]), "name": str(layout.get("name", layout["layoutID"])),
+              "init": layout.get("init", False), "order": layout.get("order", i + 1),
+              "type": layout.get("type", 2)}
+             for i, layout in enumerate(batch["layouts"])]}
+        for batch in payload["batches"]
+    ]
+
+
+def _select(catalogue: _Catalogue, batch_id: str | int | None, layout_id: str | int | None) -> tuple[dict, dict, str]:
+    batches = catalogue.batches
+    if batch_id is None:
+        if len(batches) != 1:
+            _error("batch_id", f"multiple independent batches; explicitly select one of {[str(b['batchID']) for b in batches]}")
+        batch = batches[0]
+    else:
+        matches = [b for b in batches if str(b["batchID"]) == str(batch_id)]
+        if not matches:
+            _error("batch_id", f"unknown batch {batch_id!r}")
+        batch = matches[0]
+    layouts = batch["layouts"]
+    if layout_id is None:
+        if len(layouts) == 1:
+            layout = layouts[0]
+        else:
+            initial = [item for item in layouts if item.get("init", False)]
+            if len(initial) != 1:
+                _error(f"batches[{batch['batchID']}].layouts", "select layout_id or define exactly one init layout")
+            layout = initial[0]
+    else:
+        matches = [item for item in layouts if str(item["layoutID"]) == str(layout_id)]
+        if not matches:
+            _error("layout_id", f"unknown layout {layout_id!r} in batch {batch['batchID']!r}")
+        layout = matches[0]
+    prefix = f"batches[{batch['batchID']}].layouts[{layout['layoutID']}]"
+    return batch, layout, prefix
+
+
+def _nonempty(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_nonempty(item) for item in value)
+    if isinstance(value, dict):
+        return any(_nonempty(item) for item in value.values())
+    return value not in (None, "", [], {}, 0, 0.0, False)
+
+
+def _require_zero(obj: dict, fields: tuple[str, ...], path: str) -> None:
+    for field in fields:
+        if _nonempty(obj.get(field)):
+            _unsupported(f"{path}.{field}" if path else field, "V2 does not implement this execution constraint")
+
+
+def _absolute_minutes(value: Any, payload: dict, path: str) -> float | None:
+    if value in (None, ""):
+        return None
+    if not payload.get("sceStartTime"):
+        _error(path, "an absolute timestamp requires sceStartTime")
+    try:
+        origin = datetime.fromisoformat(str(payload["sceStartTime"]).replace("Z", "+00:00"))
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        minutes = (moment - origin).total_seconds() / 60.0
+    except (ValueError, TypeError) as exc:
+        raise LayoutInputError(f"{path}: invalid timestamp or timezone inconsistent with sceStartTime") from exc
+    if minutes < 0:
+        _error(path, "timestamp precedes sceStartTime")
+    return minutes
+
+
+def layout_to_scenario_dict(
+    source: str | Path | dict = DEFAULT_LAYOUT_INPUT,
+    *, batch_id: str | int | None = None, layout_id: str | int | None = None,
+) -> dict:
+    """Return the complete in-memory V2 execution contract for one layout."""
+    payload, source_path, source_sha256 = _load(source)
+    cat = _Catalogue(payload)
+    batch, layout, lp = _select(cat, batch_id, layout_id)
+    if int(layout.get("type", 2)) != 2:
+        _unsupported(f"{lp}.type", "V2 currently executes inbound recovery layouts (type=2); support-only and pre-launch workflows need separate runtime state")
+    base = cat.base
+    geom = _object(base.get("geometry"), "baseData.geometry")
+    for field in ("kinematics", "tow", "simulation"):
+        _object(geom.get(field), f"baseData.geometry.{field}")
+    for field in ("keypoints", "rows"):
+        _array(geom.get(field), f"baseData.geometry.{field}")
+    _require_zero(payload, (
+        "timeIntervalLayout", "timeIntervalTransport", "timeIntervalDeparture",
+        "timeSpanEwingDeploy", "timeSpanEwingRetract", "timeSpanArrival",
+        "timeSpanHelDeparture", "timeSpanHelArrival", "curTime", "sceEndTime",
+    ), "")
+    _require_zero(layout, ("time",), lp)
+    site_interference = {"folded": {}, "unfolded": {}, "transfer": {}}
+    for sid, site in cat.sites.items():
+        sp = f"baseData.cursite[{sid}]"
+        # The user's execution policy uses actual outlines, occupancy and paths.
+        # Declared interference remains reference data; it is not a scheduling
+        # exclusion.  Site time windows still require extra runtime variables.
+        _require_zero(site, ("museTimeInterval",), sp)
+        for kind, fields in (("unfolded", ("vexpandExpandCftSites",)),
+                             ("folded", ("vfoldFoldCftSites", "foldFoldCftSites")),
+                             ("transfer", ("vtransferChannelInterferenceSites",))):
+            targets = {cat.site(value, f"{sp}.{field}") for field in fields
+                       for value in _strings(site.get(field, []), f"{sp}.{field}")}
+            if sid in targets:
+                _error(sp, "a site cannot interfere with itself")
+            if targets:
+                site_interference[kind][sid] = sorted(targets)
+        for index, interval in enumerate(site.get("vloTimeIntervals", [])):
+            if any(_nonempty(v) for v in _object(interval, f"{sp}.vloTimeIntervals[{index}]").values()):
+                _unsupported(f"{sp}.vloTimeIntervals[{index}]", "site availability windows are not implemented")
+    for rid, resource in cat.fixed.items():
+        _require_zero(resource, ("fzresid", "time"), f"baseData.fixres[{rid}]")
+    for rid, resource in cat.mobile.items():
+        _require_zero(resource, ("fzresid", "bqy"), f"baseData.moveres[{rid}]")
+
+    effective = copy.deepcopy(base)
+    effective["fixres"] = [copy.deepcopy(r) for rid, r in cat.fixed.items()
+                           if rid not in cat.unavailable_resources]
+    effective["moveres"] = [copy.deepcopy(r) for rid, r in cat.mobile.items()
+                            if rid not in cat.unavailable_resources]
+    for resource in effective["fixres"]:
+        resource["zwids"] = [sid for sid in cat.fixed_sites[str(resource["id"])]
+                             if sid not in cat.unavailable_sites]
+    for resource in effective["moveres"]:
+        resource["cspos"] = cat.site(resource["cspos"], "baseData.moveres.cspos")
+    fixed = [{"id": str(r["id"]), "type": str(r["type"]), "slot_ids": r["zwids"]}
+             for r in effective["fixres"]]
+    slots = []
+    support_ids, launch_ids = [], []
+    for sid, site in cat.sites.items():
+        sg = _object(site.get("geometry"), f"baseData.cursite[{sid}].geometry")
+        supported = _strings(sg.get("supported_types", site.get("vsuppJZJTypes", [])),
+                             f"baseData.cursite[{sid}].geometry.supported_types")
+        if not supported or set(supported) - set(cat.types):
+            _error(f"baseData.cursite[{sid}].geometry.supported_types", "expected known supported types")
+        actual_support = any(r["type"] != "R_TO" and sid in r["slot_ids"] for r in fixed)
+        actual_launch = bool(site.get("bIsToSite")) and any(r["type"] == "R_TO" and sid in r["slot_ids"] for r in fixed)
+        roles = ["launch_staging"] if site.get("bIsToSite") else (
+            ["recovery_slot", "support_slot"] if actual_support else ["relocation_target"])
+        if sid in cat.unavailable_sites:
+            roles = ["unavailable"]
+        elif actual_launch:
+            launch_ids.append(sid)
+        elif actual_support:
+            support_ids.append(sid)
+        slots.append({
+            "id": sid, "pose": _location(site["location"], f"baseData.cursite[{sid}].location"),
+            "zone": _identity(sg.get("zone"), f"baseData.cursite[{sid}].geometry.zone"),
+            "row": _identity(sg.get("row"), f"baseData.cursite[{sid}].geometry.row"),
+            "index": _integer(sg.get("index"), f"baseData.cursite[{sid}].geometry.index"),
+            "envelope_length_m": _number(sg.get("envelope_length_m"), f"baseData.cursite[{sid}].geometry.envelope_length_m", minimum=1e-9),
+            "envelope_width_m": _number(sg.get("envelope_width_m"), f"baseData.cursite[{sid}].geometry.envelope_width_m", minimum=1e-9),
+            "supported_types": supported, "roles": roles,
+        })
+    if not support_ids:
+        _error("baseData.fixres", "no available non-launch support/recovery site")
+    if not launch_ids:
+        _error("baseData", "no available bIsToSite site covered by an R_TO resource")
+    types = {}
+    for kind, definition in cat.types.items():
+        tg = _object(definition.get("geometry"), f"baseData.aircraft[{kind}].geometry")
+        for field in ("length_m", "width_m", "min_turn_radius_m", "speed_mps"):
+            _number(tg.get(field), f"baseData.aircraft[{kind}].geometry.{field}", minimum=1e-9)
+        for field in ("outline_points_m", "unfolded_outline_points_m"):
+            _points(tg.get(field), f"baseData.aircraft[{kind}].geometry.{field}")
+        types[kind] = copy.deepcopy(tg)
+    simulation = copy.deepcopy(geom["simulation"])
+    if "timeIntervalArrival" in payload:
+        simulation["recovery_interval_min"] = _number(payload["timeIntervalArrival"], "timeIntervalArrival")
+    start = _number(simulation.get("recovery_start_min", 0), "baseData.geometry.simulation.recovery_start_min")
+    interval = _number(simulation.get("recovery_interval_min", 0), "baseData.geometry.simulation.recovery_interval_min")
+    rules = {
+        "durations_min": {jid: float(job["mtime"]) for jid, job in cat.jobs.items()},
+        "names": {jid: job["sname"] for jid, job in cat.jobs.items()},
+        "required_resource_types": {jid: [v for v in job.get("vneedResTypes", []) if v] for jid, job in cat.jobs.items()},
+        "precedence": {jid: [v for v in job.get("vpreJobs", []) if v] for jid, job in cat.jobs.items()},
+        "mutex": {jid: [v for v in job.get("vmutexJobs", []) if v] for jid, job in cat.jobs.items()},
+        "fixed_resources": fixed, "capacities": {r["id"]: 1 for r in fixed}, "task_resources": {},
+    }
+    aircrafts = layout["aircrafts"]
+    local_tasks: dict[str, tuple[str, str]] = {}
+    task_instances: dict[str, list[dict]] = {}
+    selected_jobs, launch_jobs = {}, {}
+    for ai, aircraft in enumerate(aircrafts):
+        aid, kind = str(aircraft["sid"]), str(aircraft["stype"])
+        task_instances[aid] = copy.deepcopy(aircraft.get("tasks", []))
+        job_ids = []
+        for ti, task in enumerate(aircraft.get("tasks", [])):
+            jid = cat.job(task, kind, f"{lp}.aircrafts[{ai}].tasks[{ti}]")
+            task_instances[aid][ti]["jobID"] = jid
+            if jid in job_ids:
+                _unsupported(f"{lp}.aircrafts[{ai}].tasks[{ti}]", f"repeated instances of BaseData job {jid} on one aircraft cannot be represented")
+            job_ids.append(jid)
+            local_tasks[str(task["taskID"])] = (aid, jid)
+        selected_jobs[aid] = job_ids
+        launch_jobs[aid] = [jid for jid in job_ids if cat.jobs[jid].get("bifOccupy", False)]
+    fleet, static, flight_sites, eligible_sites = [], [], {}, {}
+    effective_graphs: dict[str, tuple[frozenset, frozenset]] = {}
+    launch_durations = set()
+    rows = copy.deepcopy(geom["rows"])
+    members = [str(sid) for index, row in enumerate(rows)
+               for sid in _strings(_object(row, f"baseData.geometry.rows[{index}]").get("slot_ids"),
+                                   f"baseData.geometry.rows[{index}].slot_ids")]
+    if len(members) != len(set(members)) or set(members) != set(cat.sites):
+        _error("baseData.geometry.rows", "rows must contain every BaseData site exactly once")
+    for ai, aircraft in enumerate(aircrafts):
+        ap = f"{lp}.aircrafts[{ai}]"
+        aid, kind = str(aircraft["sid"]), str(aircraft["stype"])
+        _require_zero(aircraft, ("vusableTimeIntervals", "postOrder"), ap)
+        if aircraft.get("launchDeadlineMin") is not None:
+            _unsupported(f"{ap}.launchDeadlineMin", "a hard takeoff deadline is not implemented consistently across V2 routes")
+        selected = set(selected_jobs[aid])
+        launch_required = aircraft.get("launchRequired", bool(launch_jobs[aid]))
+        if launch_required != bool(launch_jobs[aid]):
+            _error(f"{ap}.launchRequired", "must agree with the selected BaseData takeoff task")
+        if len(launch_jobs[aid]) > 1:
+            _unsupported(f"{ap}.tasks", "more than one takeoff task per aircraft is not supported")
+        for ti, task in enumerate(aircraft.get("tasks", [])):
+            tp = f"{ap}.tasks[{ti}]"
+            jid = local_tasks[str(task["taskID"])][1]
+            _require_zero(cat.jobs[jid], ("engineOff", "needelec"), f"baseData.job[{jid}]")
+            if not cat.jobs[jid].get("bifOccupy", False):
+                _require_zero(cat.jobs[jid], ("engineOn",), f"baseData.job[{jid}]")
+            if str(task.get("statue", "0")) != "0":
+                _unsupported(f"{tp}.statue", "in-progress work and remaining duration require contingency scheduling")
+            _require_zero(task, ("TODotime", "resourceID", "auxResourceID", "startTime", "endTime", "parameter"), tp)
+            if "jPeriod" in task and str(task["jPeriod"]) != str(cat.jobs[jid].get("jPeriod", "")):
+                _error(f"{tp}.jPeriod", "conflicts with the BaseData job phase")
+            predecessors = {v for v in cat.jobs[jid].get("vpreJobs", []) if v}
+            mutex = {v for v in cat.jobs[jid].get("vmutexJobs", []) if v}
+            for field, target in (("trigger", predecessors), ("mutexTaskIDs", mutex)):
+                for ref in task.get(field, []):
+                    if not ref:
+                        continue
+                    owner = local_tasks.get(str(ref))
+                    if owner is None:
+                        _unsupported(f"{tp}.{field}", f"dependency on task {ref!r} outside the selected layout is not supported")
+                    if owner[0] != aid:
+                        _unsupported(f"{tp}.{field}", f"cross-aircraft dependency on {ref!r} is not supported")
+                    target.add(owner[1])
+            missing = predecessors - selected
+            if missing:
+                _error(f"{tp}.trigger", f"missing mandatory BaseData predecessors {sorted(missing)}; completed work cannot be assumed")
+            if not cat.jobs[jid].get("bifOccupy") and any(cat.jobs[v].get("bifOccupy") for v in predecessors):
+                _unsupported(f"{tp}.trigger", "support work after a takeoff task cannot be represented")
+            graph = (frozenset(predecessors), frozenset(mutex))
+            if jid in effective_graphs and effective_graphs[jid] != graph:
+                _unsupported(f"{tp}.trigger", f"aircraft-specific graphs for shared jobID {jid} need per-instance scheduling variables")
+            effective_graphs[jid] = graph
+            rules["precedence"][jid] = sorted(predecessors)
+            rules["mutex"][jid] = sorted(mutex)
+        # Check the entire instance graph, including takeoff tasks, before the
+        # runway job is removed from support work.
+        remaining, complete = set(selected), set()
+        while remaining:
+            ready = {jid for jid in remaining if set(rules["precedence"][jid]) <= complete}
+            if not ready:
+                _error(f"{ap}.tasks", "cyclic task precedence")
+            complete.update(ready)
+            remaining.difference_update(ready)
+        point_type = int(aircraft.get("pointType", 0))
+        if point_type in (1, 2):
+            if selected or launch_required:
+                _unsupported(f"{ap}.pointType", "active already-on-deck/free-position aircraft cannot be converted to an inbound recovery mission")
+            _require_zero(aircraft, ("flightSite", "eligibleFlightSites", "takeoffTime", "landingTime", "movable",
+                                   "takeoffTimeMin", "launchDeadlineMin", "arrivalTimeMin", "preOrder", "recoveryOrder"), ap)
+            if not aircraft.get("ewingStatus"):
+                _error(f"{ap}.ewingStatus", "a static occupant requires an explicit wing state for its physical footprint")
+            wings = {"展开": "unfolded", "折叠": "folded", "unfolded": "unfolded", "folded": "folded", "": "folded"}[aircraft.get("ewingStatus", "")]
+            if point_type == 1:
+                sid = cat.site(aircraft["scurSite"], f"{ap}.scurSite")
+                if aircraft.get("location") is not None:
+                    supplied = _location(aircraft["location"], f"{ap}.location")
+                    actual = _location(cat.sites[sid]["location"], f"baseData.cursite[{sid}].location")
+                    if supplied != actual:
+                        _error(f"{ap}.location", "pointType=1 location conflicts with its BaseData site")
+            else:
+                sid = f"@layout-point:{aid}"
+                if sid in cat.sites:
+                    _error(f"{ap}.sid", "derived free-point ID conflicts with a BaseData site")
+                row_id = f"@layout-point-row:{aid}"
+                pose = _location(aircraft["location"], f"{ap}.location")
+                slots.append({"id": sid, "zone": "@free-points", "row": row_id, "index": 0,
+                              "pose": pose, "supported_types": [kind], "roles": ["static_obstacle"],
+                              "envelope_length_m": types[kind]["length_m"],
+                              "envelope_width_m": types[kind].get("unfolded_span_m", types[kind]["width_m"])})
+                rows.append({"id": row_id, "zone": "@free-points", "slot_ids": [sid], "entrance_pose": pose})
+            static.append({"id": aid, "type": kind, "slot": sid, "wings": wings, "movable": False})
+            continue
+        if aircraft.get("scurSite") not in (None, "") or aircraft.get("location") is not None:
+            _error(f"{ap}.pointType", "pointType=0 is unplaced; a supplied current site/location would otherwise be lost")
+        inbound_form = {"展开": "unfolded", "折叠": "folded", "unfolded": "unfolded", "folded": "folded", "": None}[aircraft.get("ewingStatus", "")]
+        if inbound_form is not None and inbound_form != simulation.get("collision_wings"):
+            _unsupported(f"{ap}.ewingStatus", f"the inbound wing form {inbound_form!r} differs from baseData.geometry.simulation.collision_wings={simulation.get('collision_wings')!r}; V2 uses a single movement collision form")
+        order = int(aircraft.get("preOrder") or aircraft.get("recoveryOrder") or ai + 1)
+        if aircraft.get("preOrder") and aircraft.get("recoveryOrder") and aircraft["preOrder"] != aircraft["recoveryOrder"]:
+            _error(f"{ap}.preOrder", "conflicts with recoveryOrder")
+        arrival = aircraft.get("arrivalTimeMin")
+        landing = _absolute_minutes(aircraft.get("landingTime"), payload, f"{ap}.landingTime")
+        if arrival is not None and landing is not None and abs(float(arrival) - landing) > 1e-9:
+            _error(f"{ap}.landingTime", "conflicts with arrivalTimeMin")
+        arrival = float(arrival) if arrival is not None else (landing if landing is not None else start + interval * (order - 1))
+        takeoff = aircraft.get("takeoffTimeMin")
+        absolute_takeoff = _absolute_minutes(aircraft.get("takeoffTime"), payload, f"{ap}.takeoffTime")
+        if takeoff is not None and absolute_takeoff is not None and abs(float(takeoff) - absolute_takeoff) > 1e-9:
+            _error(f"{ap}.takeoffTime", "conflicts with takeoffTimeMin")
+        if absolute_takeoff is not None:
+            # The template calls this the original planned time, whereas V2's
+            # field is a release time.  Those are not equivalent semantics.
+            _unsupported(f"{ap}.takeoffTime", "an exact/planned takeoff timestamp is not a V2 release time; use explicit takeoffTimeMin release semantics")
+        if not launch_required and (takeoff is not None or aircraft.get("flightSite") or aircraft.get("eligibleFlightSites")):
+            _error(ap, "takeoff configuration requires a selected takeoff task")
+        if aircraft.get("flightSite"):
+            sid = cat.site(aircraft["flightSite"], f"{ap}.flightSite")
+            if sid not in launch_ids:
+                _error(f"{ap}.flightSite", "is not an available launch site with R_TO")
+            flight_sites[aid] = sid
+        if aircraft.get("eligibleFlightSites"):
+            eligible = [cat.site(v, f"{ap}.eligibleFlightSites") for v in aircraft["eligibleFlightSites"]]
+            non_launch = {sid for sid in eligible if not cat.sites[sid].get("bIsToSite")}
+            if non_launch:
+                _error(f"{ap}.eligibleFlightSites", f"contains non-launch sites {sorted(non_launch)}")
+            eligible = [sid for sid in eligible if sid in launch_ids]
+            if not eligible:
+                _error(f"{ap}.eligibleFlightSites", "all permitted launch sites are unavailable")
+            if aid in flight_sites and flight_sites[aid] not in eligible:
+                _error(f"{ap}.flightSite", "is excluded by eligibleFlightSites")
+            eligible_sites[aid] = eligible
+        support = [jid for jid in selected_jobs[aid] if not cat.jobs[jid].get("bifOccupy", False)]
+        mobile_kinds = {str(r["type"]) for r in cat.mobile.values()}
+        for jid in support:
+            mobile_requirements = set(rules["required_resource_types"][jid]) & mobile_kinds
+            if mobile_requirements:
+                _unsupported(f"baseData.job[{jid}].vneedResTypes", f"mobile-resource support work {sorted(mobile_requirements)} requires explicit vehicle dispatch")
+        for jid in launch_jobs[aid]:
+            if rules["required_resource_types"][jid] != ["R_TO"]:
+                _unsupported(f"baseData.job[{jid}].vneedResTypes", "takeoff currently requires exactly one R_TO resource type")
+            launch_durations.add(float(cat.jobs[jid]["mtime"]))
+        fleet.append({"id": aid, "type": kind, "tasks": support, "recovery_order": order,
+                      "arrival_time_min": arrival, "launch_required": launch_required,
+                      "takeoff_time_min": takeoff, "launch_deadline_min": aircraft.get("launchDeadlineMin"),
+                      "priority": aircraft.get("priority", 0)})
+    if not fleet:
+        _unsupported(f"{lp}.aircrafts", "a static-only layout is preserved by the reader but V2 requires at least one active inbound aircraft")
+    if len({a["recovery_order"] for a in fleet}) != len(fleet):
+        _error(f"{lp}.aircrafts.preOrder", "active inbound aircraft must have distinct recovery orders")
+    if len(launch_durations) > 1:
+        _unsupported("baseData.job.mtime", "type-dependent takeoff durations need per-aircraft runway intervals")
+    launch_duration = next(iter(launch_durations), float(payload.get("timeSpanDeparture", 0)))
+    if "timeSpanDeparture" in payload and launch_durations and abs(float(payload["timeSpanDeparture"]) - launch_duration) > 1e-9:
+        _error("timeSpanDeparture", "conflicts with the selected BaseData takeoff job mtime")
+    if not launch_duration:
+        # The loader still requires a runway for missions without departures.
+        # Derive a descriptive duration from BaseData rather than a hidden YAML.
+        durations = {float(j["mtime"]) for j in cat.jobs.values() if j.get("bifOccupy")}
+        if len(durations) != 1:
+            _unsupported("baseData.job.mtime", "a unique runway duration is required by the current V2 contract")
+        launch_duration = next(iter(durations))
+    runway_defaults = _object(geom.get("runway_defaults"), "baseData.geometry.runway_defaults")
+    for field in ("width_m", "takeoff_roll_m", "climb_out_m"):
+        _number(runway_defaults.get(field), f"baseData.geometry.runway_defaults.{field}", minimum=1e-9)
+    runways = []
+    for sid in launch_ids:
+        pose = _location(cat.sites[sid]["location"], f"baseData.cursite[{sid}].location")
+        runways.append({"id": sid, "entry_pose": pose, "heading_deg": pose[2],
+                        "launch_duration_min": launch_duration, **copy.deepcopy(runway_defaults)})
+    distribution = {"fixed": copy.deepcopy(effective["fixres"]), "mobile": []}
+    for resource in effective["moveres"]:
+        item = copy.deepcopy(resource)
+        item["initialLocation"] = copy.deepcopy(cat.sites[item["cspos"]]["location"])
+        distribution["mobile"].append(item)
+    return {
+        "schema_version": 2, "name": str(layout.get("name") or layout["layoutID"]),
+        "deck": copy.deepcopy(base["deck"]), "aircraft_types": types, "slots": slots,
+        "rows": rows, "keypoints": copy.deepcopy(geom["keypoints"]), "runways": runways,
+        "kinematics": copy.deepcopy(geom["kinematics"]), "tow": copy.deepcopy(geom["tow"]),
+        "simulation": simulation, "clearance_m": geom.get("clearance_m"),
+        "min_turn_radius_m": geom.get("min_turn_radius_m"), "taxi_speed_mps": geom.get("taxi_speed_mps"),
+        "task_rules": rules, "fleet": fleet, "deck_aircraft": static,
+        "metadata": {
+            "slot_catalogue_mode": "alternatives", "two_phase_slots": {"recovery": support_ids, "launch": launch_ids},
+            "basedata": effective, "resource_distribution": distribution,
+            "layout_input": {
+                "source_path": source_path, "source_sha256": source_sha256,
+                "batch_id": str(batch["batchID"]), "layout_id": str(layout["layoutID"]),
+                "source_payload": copy.deepcopy(payload), "task_instances": task_instances,
+                "selected_job_ids": selected_jobs, "launch_job_ids": launch_jobs,
+                "flight_sites": flight_sites, "eligible_flight_sites": eligible_sites,
+                "site_interference": site_interference,
+                "site_interference_policy": "reference only; declared BaseData interference does not constrain execution; actual geometry, occupancy and paths determine feasibility",
+                "unavailable_site_ids": sorted(cat.unavailable_sites),
+                "unavailable_resource_ids": sorted(cat.unavailable_resources),
+                "effective_basedata_note": "metadata.basedata removes unavailable instances and site coverage; source_payload.baseData retains the complete input.",
+                "capabilities": {
+                    "declared_site_interference": False,
+                    "inbound_recovery": True, "static_site_occupants": True, "static_free_points": True,
+                    "active_on_deck_tasks": False, "in_progress_tasks": False,
+                    "cross_aircraft_dependencies": False, "time_windows": False,
+                    "explicit_mobile_dispatch": False,
+                    "wing_changes": "instantaneous only; parking and towing use folded outlines, inbound/launch movements use simulation.collision_wings",
+                    "engine_state": "takeoff inherently runs with engines on; independent engine-state transitions and electrical flags are unsupported",
+                },
+            },
+        },
+    }
+
+
+def compile_layout_input(
+    source: str | Path | dict = DEFAULT_LAYOUT_INPUT,
+    *, batch_id: str | int | None = None, layout_id: str | int | None = None,
+) -> "ScenarioV2":
+    """Compile one explicitly selected batch using only the single input JSON."""
+    from .scenario import scenario_from_dict
+
+    raw = layout_to_scenario_dict(source, batch_id=batch_id, layout_id=layout_id)
+    try:
+        return scenario_from_dict(raw, path=raw["metadata"]["layout_input"]["source_path"])
+    except LayoutInputError:
+        raise
+    except (ValueError, TypeError, KeyError) as exc:
+        raise LayoutInputError(f"selected layout is not a valid V2 scenario: {exc}") from exc

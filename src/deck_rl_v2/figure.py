@@ -45,6 +45,11 @@ _AIRCRAFT_COLORS = [
 ]
 
 _TASK_COLORS = TASK_COLORS
+_GENERIC_TASK_COLORS = (
+    "#a16207", "#be123c", "#c2410c", "#1d4ed8", "#047857", "#7e22ce",
+    "#0e7490", "#b45309", "#9f1239", "#4d7c0f", "#4338ca", "#0369a1",
+    "#a21caf", "#15803d", "#6d28d9", "#b91c1c", "#854d0e", "#0f766e",
+)
 
 _WIDTH = 1320
 _MARGIN = 24
@@ -99,6 +104,21 @@ def _fmt(value: float) -> str:
 
 def _polygon_points(points: Any, xs: Any, ys: Any) -> str:
     return " ".join(f"{xs(x):.2f},{ys(y):.2f}" for x, y in points.exterior.coords[:-1])
+
+
+def _task_presentation(scenario) -> tuple[tuple[str, ...], dict[str, str], dict[str, str]]:
+    """Use scenario task definitions while preserving the legacy legend/order."""
+    actual = tuple(dict.fromkeys(task for aircraft in scenario.fleet for task in aircraft.tasks))
+    generic = tuple(task for task in actual if task not in TASK_ORDER)
+    order = tuple(task for task in TASK_ORDER if not generic or task in actual) + generic
+    names = {**TASK_LABELS, **scenario.task_rules.names}
+    # BaseData definitions contain every aircraft class, so colours remain
+    # stable when a flight list uses only a subset of those classes.
+    keys = sorted((set(scenario.task_rules.names) | set(generic)) - set(TASK_ORDER))
+    colors = dict(TASK_COLORS)
+    colors.update({key: _GENERIC_TASK_COLORS[index % len(_GENERIC_TASK_COLORS)]
+                   for index, key in enumerate(keys)})
+    return order, names, colors
 
 
 def aircraft_image_box(
@@ -166,9 +186,23 @@ def write_layout_svg(
     }
 
     makespan = 0.0 if plan is None else plan.makespan_min
+    task_order, task_names, task_colors = _task_presentation(scenario)
+    legend = [
+        (_AIRCRAFT_COLORS[0], LEGEND_RECOVERY),
+        *((task_colors[task], task_names.get(task, task)) for task in task_order),
+        ("#0891b2", LEGEND_RELOCATION),
+        ("#64748b", LEGEND_LAUNCH_TAXI),
+        ("#111827", LEGEND_LAUNCH),
+    ]
+    legend_rows, legend_width = 1, 0.0
+    for _, label in legend:
+        width = 18 + 7.2 * len(label) + 14
+        if legend_width and legend_width + width > _WIDTH - 2 * _MARGIN:
+            legend_rows, legend_width = legend_rows + 1, 0.0
+        legend_width += width
     gantt_top = deck_bottom + 54
     gantt_height = max(1, len(scenario.fleet)) * _GANTT_ROW
-    height = int(gantt_top + gantt_height + 62)
+    height = int(gantt_top + gantt_height + 62 + 16 * (legend_rows - 1))
     plot_left = _MARGIN + _LABEL_WIDTH
     plot_width = _WIDTH - plot_left - _MARGIN
     time_scale = plot_width / max(makespan, 1.0)
@@ -445,21 +479,28 @@ def write_layout_svg(
                 f"{_escape(label)}</text>"
             )
 
-            def bar(start: float, end: float, fill: str, opacity: float = 1.0) -> None:
+            def bar(start: float, end: float, fill: str, opacity: float = 1.0,
+                    task_id: str | None = None) -> None:
                 if end <= start:
                     return
                 x1 = plot_left + start * time_scale
                 x2 = plot_left + end * time_scale
+                attributes = '' if task_id is None else f' data-task="{_escape(task_id)}"'
+                tooltip = '' if task_id is None else (
+                    f'<title>{_escape(task_names.get(task_id, task_id))} '
+                    f'[{_escape(task_id)}] {_fmt(start)}–{_fmt(end)} 分钟</title>'
+                )
                 parts.append(
                     f'<rect x="{x1:.2f}" y="{row_top + 3:.2f}" width="{max(0.6, x2 - x1):.2f}" '
-                    f'height="{_GANTT_ROW - 6}" fill="{fill}" fill-opacity="{opacity:.2f}" rx="1.5"/>'
+                    f'height="{_GANTT_ROW - 6}" fill="{fill}" fill-opacity="{opacity:.2f}" '
+                    f'rx="1.5"{attributes}>{tooltip}</rect>'
                 )
 
             bar(row.recovery_start_min, row.recovery_end_min, color[aircraft.id])
-            for task in TASK_ORDER:
+            for task in task_order:
                 if task not in row.task_starts:
                     continue
-                bar(row.task_starts[task], row.task_ends[task], _TASK_COLORS[task], 0.9)
+                bar(row.task_starts[task], row.task_ends[task], task_colors[task], 0.9, task)
             if row.relocation_start_min is not None and row.relocation_end_min is not None:
                 bar(row.relocation_start_min, row.relocation_end_min, "#0891b2", 0.9)
             if row.launch_move_start_min is not None and row.launch_move_end_min is not None:
@@ -468,19 +509,12 @@ def write_layout_svg(
                 bar(row.launch_start_min, row.launch_end_min, "#111827")
 
     # Legend.
-    legend_y = height - 18
-    legend = [
-        (_AIRCRAFT_COLORS[0], LEGEND_RECOVERY),
-        (TASK_COLORS["fuel"], TASK_LABELS["fuel"]),
-        (TASK_COLORS["disarm"], TASK_LABELS["disarm"]),
-        (TASK_COLORS["arm"], TASK_LABELS["arm"]),
-        (TASK_COLORS["ins"], TASK_LABELS["ins"]),
-        ("#0891b2", LEGEND_RELOCATION),
-        ("#64748b", LEGEND_LAUNCH_TAXI),
-        ("#111827", LEGEND_LAUNCH),
-    ]
+    legend_y = height - 18 - 16 * (legend_rows - 1)
     legend_x = _MARGIN
     for fill, label in legend:
+        width = 18 + 7.2 * len(label) + 14
+        if legend_x > _MARGIN and legend_x + width > _WIDTH - _MARGIN:
+            legend_x, legend_y = _MARGIN, legend_y + 16
         parts.append(
             f'<rect x="{legend_x}" y="{legend_y - 7}" width="9" height="9" fill="{fill}" rx="1"/>'
         )
@@ -488,7 +522,7 @@ def write_layout_svg(
             f'<text x="{legend_x + 13}" y="{legend_y + 1}" font-size="8" fill="#334155">'
             f"{_escape(label)}</text>"
         )
-        legend_x += 18 + 7.2 * len(label) + 14
+        legend_x += width
 
     parts.append("</svg>")
     target = Path(path)

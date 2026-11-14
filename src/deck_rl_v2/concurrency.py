@@ -16,6 +16,7 @@ clear at the same instant.  This module contains the shared machinery:
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass, field
 
 from deck_rl.domain import Pose
@@ -202,6 +203,7 @@ class ConcurrencyChecker:
         dt_min: float = SCHEDULE_STEP_MIN,
         clearance_m: float | None = None,
         launch_tracks: dict[str, MoveTrack] | None = None,
+        deadline_monotonic: float | None = None,
     ) -> None:
         self.scenario = scenario
         self.tracks = tracks
@@ -220,6 +222,8 @@ class ConcurrencyChecker:
             scenario.clearance_m if clearance_m is None else float(clearance_m)
         )
         self.peak = 0
+        self.deadline_monotonic = deadline_monotonic
+
         self.collision_wings = scenario.collision_wings
         self._radius = {
             name: 0.5 * math.hypot(
@@ -230,6 +234,13 @@ class ConcurrencyChecker:
             for name, item in scenario.aircraft_types.items()
         }
         self._max_radius = max(self._radius.values(), default=0.0)
+
+    def _budget_expired(self) -> bool:
+        return self.deadline_monotonic is not None and time.monotonic() >= self.deadline_monotonic
+
+    def _budget_conflict(self, at: float) -> Conflict:
+        # Exhausting a search budget is not a collision-free certificate.
+        return Conflict(None, at, '__search_budget__', 'search_budget', math.inf, 0)
 
     def footprint(
         self,
@@ -300,6 +311,8 @@ class ConcurrencyChecker:
         steps = max(1, int(math.ceil(duration / self.dt_min)))
         peak = 1
         for index in range(steps + 1):
+            if self._budget_expired():
+                return self._budget_conflict(start_min)
             time_min = start_min + min(duration, index * self.dt_min)
             fraction = (time_min - start_min) / duration
             pose = track.pose_at(track.start_min + fraction * track.duration_min)
@@ -394,11 +407,13 @@ class ConcurrencyChecker:
         minx, miny, maxx, maxy = footprint.bounds
         margin = self.clearance_m + self._max_radius
         for time_min in _sample_times(start_min, end_min, self.dt_min):
+            if self._budget_expired():
+                return self._budget_conflict(time_min)
             for other_id, state in self.states.items():
                 if other_id == aircraft_id:
                     continue
                 other_pose, other_kind = state.at(time_min)
-                if other_pose is None and other_kind in {"relocate", "launch"}:
+                if other_pose is None and other_kind in {"relocate", "launch", "takeoff"}:
                     other_pose = self._track_pose(other_id, other_kind, time_min)
                 if other_pose is None:
                     continue
@@ -456,6 +471,8 @@ class ConcurrencyChecker:
         horizon = self.scenario.max_time_min if horizon_min is None else horizon_min
         start = max(0.0, earliest_min)
         while start <= horizon:
+            if self._budget_expired():
+                return None
             conflict = self.check_candidate(
                 aircraft_id, kind, start, start + duration, track=track
             )
@@ -508,10 +525,13 @@ def schedule_launch_phase(
     limit: int,
     runway_free: dict[str, float] | None = None,
     takeoff_release_min: dict[str, float] | None = None,
+    wall_time_limit_seconds: float = 10.0,
 ) -> LaunchSchedule | None:
     """Greedy concurrency-limited schedule for relocation and launch taxi.
 
-    ``order`` is the launch order; row precedence is already encoded in it.
+    ``order`` is a candidate priority, not a physical-access constraint.
+    ``row_ready`` is accepted for older callers but deliberately ignored:
+    row names and near/far indexes cannot establish geometric reachability.
     Every candidate start is checked against the current state of every
     aircraft at the same instant, including tractor envelopes and static
     waiting aircraft.  ``launch_bank`` holds the taxi track per reachable
@@ -521,6 +541,7 @@ def schedule_launch_phase(
     the function returns ``None`` and the caller falls back to the serial lane.
     """
 
+    deadline = time.monotonic() + max(0.0, wall_time_limit_seconds)
     runway_takeoff = {
         runway.id: runway.launch_duration_min for runway in scenario.runways
     }
@@ -565,7 +586,8 @@ def schedule_launch_phase(
         if options
     }
     checker = ConcurrencyChecker(
-        scenario, tracks, states, limit=limit, launch_tracks=primary_tracks
+        scenario, tracks, states, limit=limit, launch_tracks=primary_tracks,
+        deadline_monotonic=deadline,
     )
     slot_free = {slot.id: 0.0 for slot in scenario.slots}
     runway_free_time = dict(runway_free or {})
@@ -709,16 +731,15 @@ def schedule_launch_phase(
     def try_schedule(aircraft_id: str) -> bool:
         """Schedule one aircraft, or report that a retry round is needed."""
 
-        recovery_slot = recovery_slot_id[aircraft_id]
-        recovery_row = scenario.slot_by_id[recovery_slot].row
         relocate_track = tracks[("relocate", aircraft_id)]
         relocation_earliest = max(
             support_end[aircraft_id],
             gate_min,
-            row_ready.get(recovery_row, 0.0),
             slot_free.get(launch_slot_id[aircraft_id], 0.0),
         )
         for _relocation_attempt in range(200):
+            if checker._budget_expired():
+                return False
             start = checker.earliest_start(
                 aircraft_id, "relocate", relocation_earliest
             )
@@ -755,7 +776,6 @@ def schedule_launch_phase(
             checker.set_launch_track(aircraft_id, track)
             relocation_start[aircraft_id] = start
             relocation_end[aircraft_id] = end
-            row_ready[recovery_row] = end
             states[aircraft_id].relocation_start_min = start
             states[aircraft_id].relocation_end_min = end
             launch_move_start[aircraft_id] = taxi_start

@@ -222,8 +222,13 @@ def validate_layout(scenario: ScenarioV2) -> list[str]:
                     f"{slot.envelope_length_m:g}x{slot.envelope_width_m:g} envelope"
                 )
 
-    for left_index, left in enumerate(scenario.slots):
-        for right in scenario.slots[left_index + 1 :]:
+    alternative_sites = scenario.metadata.get('slot_catalogue_mode') == 'alternatives'
+    # Alternative parking positions need not all be occupied at once. Their
+    # conflicts become optional occupancy constraints in the allocator and
+    # actual-time footprint checks during replay, rather than deleting sites.
+    simultaneous_sites = () if alternative_sites else scenario.slots
+    for left_index, left in enumerate(simultaneous_sites):
+        for right in simultaneous_sites[left_index + 1 :]:
             for left_type in left.supported_types:
                 for right_type in right.supported_types:
                     a = aircraft_polygon(scenario.aircraft_types[left_type], left.pose)
@@ -239,17 +244,21 @@ def validate_layout(scenario: ScenarioV2) -> list[str]:
         for type_name in slot.supported_types:
             footprint = aircraft_polygon(scenario.aircraft_types[type_name], slot.pose)
             for runway_id, point in runway_points.items():
+                # A BaseData takeoff site is both the staging position and
+                # the runway entry. Occupying that same named site is intended;
+                # coverage of any other runway entry remains an error.
+                if (
+                    scenario.metadata.get("basedata")
+                    and slot.id == runway_id
+                    and "launch_staging" in slot.roles
+                ):
+                    continue
                 if footprint.buffer(0.01).contains(point):
                     errors.append(f"slot {slot.id}/{type_name}: covers runway entry {runway_id}")
 
-    for row in scenario.rows:
-        entrance = Point(row.entrance_pose.x, row.entrance_pose.y)
-        for slot in scenario.slots:
-            if slot.id not in row.slot_ids:
-                continue
-            for type_name in slot.supported_types:
-                if aircraft_polygon(scenario.aircraft_types[type_name], slot.pose).contains(entrance):
-                    errors.append(f"row {row.id}: entrance lies inside slot {slot.id}")
+    # Rows are descriptive groups. Their annotated entrance point is not a
+    # routing bottleneck; concrete start/target poses and obstacles are checked
+    # by PathNetwork and the time-dependent movement validator instead.
 
     if not all(math.isfinite(value) for value in scenario.nominal_dimensions_m):
         errors.append("deck nominal dimensions are not finite")

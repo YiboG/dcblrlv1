@@ -8,6 +8,7 @@ All coordinates are metres; all times are minutes.
 from __future__ import annotations
 
 import math
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -184,9 +185,16 @@ class TaskRulesV2:
     capacities: dict[str, int]
     task_resources: dict[str, str]
     precedence: dict[str, tuple[str, ...]]
+    durations_min: dict[str, float] = field(default_factory=dict)
+    names: dict[str, str] = field(default_factory=dict)
+    required_resource_types: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    fixed_resources: tuple[dict[str, Any], ...] = ()
+    mutex: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def duration(self, task: str, aircraft: "AircraftSpecV2") -> float:
         task = canonical_task(task)
+        if task in self.durations_min:
+            return self.durations_min[task]
         if task == "fuel":
             return self.fuel_base_min + self.fuel_per_ton_min * aircraft.fuel_tons
         if task in {"arm", "disarm"}:
@@ -201,7 +209,25 @@ class TaskRulesV2:
         raise ValueError(f"{aircraft.id}: unknown task {task!r}")
 
     def resource(self, task: str) -> str:
+        if task in self.required_resource_types:
+            requirements = self.required_resource_types[task]
+            return requirements[0] if requirements else ""
         return self.task_resources.get(task, task)
+
+    def resources_for(self, task: str, slot_id: str) -> tuple[tuple[str, ...], ...]:
+        """Instance alternatives for each required type at one support site.
+
+        Multiple types are simultaneous requirements, not alternatives. Empty
+        input means no reservation is specified (e.g. BaseData C05).
+        """
+        return tuple(
+            tuple(str(r['id']) for r in self.fixed_resources
+                  if str(r['type']) == kind and slot_id in r['slot_ids'])
+            for kind in self.required_resource_types.get(task, ())
+        )
+
+    def supports(self, tasks: Iterable[str], slot_id: str) -> bool:
+        return all(all(self.resources_for(task, slot_id)) for task in tasks)
 
     def predecessors(self, task: str, present: Iterable[str]) -> tuple[str, ...]:
         present_set = set(present)
@@ -312,6 +338,23 @@ class ScenarioV2:
         return tuple(
             slot for slot in self.slots if type_name in slot.supported_types
         )
+
+    def runway_allowed(self, aircraft_id: str, runway_id: str) -> bool:
+        """Apply the selected layout's explicit launch-point constraints."""
+        layout = self.metadata.get("layout_input", {})
+        specified = layout.get("flight_sites", {}).get(aircraft_id)
+        if specified and specified != runway_id:
+            return False
+        eligible = layout.get("eligible_flight_sites", {}).get(aircraft_id)
+        return not eligible or runway_id in eligible
+
+    def sites_conflict(self, left: str, right: str) -> bool:
+        """Physical site identity; declared BaseData interference is reference only.
+
+        Conflicts between distinct poses are checked with actual footprints and
+        paths by the allocator and replay, not by the declared interference map.
+        """
+        return left == right
 
 
 def apply_mission_input(
@@ -697,6 +740,15 @@ def _parse_task_rules(raw: dict[str, Any]) -> TaskRulesV2:
             )
             for key, value in raw.get("precedence", {}).items()
         },
+        durations_min={str(key): float(value) for key, value in raw.get('durations_min', {}).items()},
+        names={str(key): str(value) for key, value in raw.get('names', {}).items()},
+        required_resource_types={str(key): tuple(str(v) for v in value if v)
+                                 for key, value in raw.get('required_resource_types', {}).items()},
+        fixed_resources=tuple(dict(id=str(item['id']), type=str(item['type']),
+                                   slot_ids=tuple(str(v) for v in item['slot_ids']))
+                              for item in raw.get('fixed_resources', ())),
+        mutex={str(key): tuple(str(v) for v in value if v)
+               for key, value in raw.get('mutex', {}).items()},
     )
 
 
@@ -798,7 +850,20 @@ def _parse_fleet(raw: list[Any], types: dict[str, AircraftTypeV2], start: float,
 
 
 def load_scenario_v2(path: str | Path) -> ScenarioV2:
-    raw = _load_yaml_with_inheritance(Path(path))
+    source = Path(path)
+    raw = (json.loads(source.read_text(encoding='utf-8-sig'))
+           if source.suffix.lower() == '.json' else _load_yaml_with_inheritance(source))
+    if isinstance(raw, dict) and "baseData" in raw and "batches" in raw:
+        from .layout_input import compile_layout_input
+
+        return compile_layout_input(path)
+    return scenario_from_dict(raw, path=path)
+
+
+def scenario_from_dict(
+    raw: dict[str, Any], *, path: str | Path = "<memory>"
+) -> ScenarioV2:
+    """Build a scenario from complete in-memory data, without file inheritance."""
     if int(raw.get("schema_version", 2)) != 2:
         raise ValueError("V2 loader requires schema_version: 2")
 
@@ -880,6 +945,16 @@ def load_scenario_v2(path: str | Path) -> ScenarioV2:
 
 def _validate_scenario(scenario: ScenarioV2) -> None:
     slot_ids = {slot.id for slot in scenario.slots}
+    rules = scenario.task_rules
+    for task, duration in rules.durations_min.items():
+        if not math.isfinite(duration) or duration < 0:
+            raise ValueError(f'{task}: duration must be finite and nonnegative')
+    resource_ids = [str(r['id']) for r in rules.fixed_resources]
+    if len(resource_ids) != len(set(resource_ids)):
+        raise ValueError('duplicate fixed resource instance ID')
+    for resource in rules.fixed_resources:
+        if not set(resource['slot_ids']) <= slot_ids:
+            raise ValueError(f"{resource['id']}: fixed resource references unknown site")
     for row in scenario.rows:
         for slot_id in row.slot_ids:
             if slot_id not in slot_ids:
@@ -889,6 +964,21 @@ def _validate_scenario(scenario: ScenarioV2) -> None:
     if not any(point.id == "recovery_entry" for point in scenario.keypoints):
         raise ValueError("scenario keypoints must include recovery_entry")
     for aircraft in scenario.fleet:
+        if rules.required_resource_types:
+            present = set(aircraft.tasks)
+            for task in aircraft.tasks:
+                if task not in rules.durations_min or task not in rules.required_resource_types:
+                    raise ValueError(f'{aircraft.id}: incomplete generic task {task}')
+                missing = set(rules.precedence.get(task, ())) - present
+                if missing:
+                    raise ValueError(f'{aircraft.id}: missing predecessors for {task}: {sorted(missing)}')
+            done: set[str] = set()
+            while done != present:
+                ready = {task for task in present - done
+                         if set(rules.precedence.get(task, ())) <= done}
+                if not ready:
+                    raise ValueError(f'{aircraft.id}: cyclic support precedence')
+                done.update(ready)
         if aircraft.initial_slot:
             if aircraft.initial_slot not in slot_ids:
                 raise ValueError(f"{aircraft.id}: unknown initial slot {aircraft.initial_slot}")

@@ -62,20 +62,24 @@ def test_validator_flags_same_time_crossing_and_accepts_separation(scenario_4) -
     assert checks == []
 
 
-def test_two_phase_plan_uses_concurrent_launch_movements(scenario_4) -> None:
+def test_two_phase_plan_respects_concurrency_limit_for_geometry_selected_positions(scenario_4) -> None:
     allocation = greedy_two_phase(scenario_4)
     plan = build_two_phase_mission(scenario_4, allocation)
 
     assert plan.valid
     assert plan.issues == ()
     movements = list(plan.movements.values())
-    overlaps = 0
-    for index, left in enumerate(movements):
-        for right in movements[index + 1 :]:
-            if left.aircraft_id == right.aircraft_id:
-                continue
-            start = max(left.start_min, right.start_min)
-            end = min(left.end_min, right.end_min)
-            if end > start + 1e-9:
-                overlaps += 1
-    assert overlaps > 0
+    # A geometry-selected plan may need no overlapping moves (or no towing
+    # when a position supports both phases). Concurrent capacity is an upper
+    # bound, not a requirement to overlap moves in this particular layout.
+    events = []
+    for move in movements:
+        if move.end_min > move.start_min + 1e-9:
+            events.extend(((move.start_min, 1), (move.end_min, -1)))
+    peak = moving = 0
+    for _, delta in sorted(events):
+        moving += delta
+        peak = max(peak, moving)
+    assert peak <= scenario_4.max_concurrent_movements
+    issues, _ = validate_planned_movements(scenario_4, plan.movements)
+    assert issues == []

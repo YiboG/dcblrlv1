@@ -90,7 +90,7 @@ def test_runway_entry_inside_a_slot_is_detected(scenario_4) -> None:
     assert any(f"covers runway entry {runway.id}" in item for item in errors)
 
 
-def test_row_entrance_inside_a_slot_is_detected(scenario_4) -> None:
+def test_row_entrance_is_annotation_not_a_physical_reachability_gate(scenario_4) -> None:
     row = scenario_4.rows[0]
     moved_row = replace(row, entrance_pose=scenario_4.slot_by_id["R101"].pose)
     broken = replace(
@@ -99,7 +99,7 @@ def test_row_entrance_inside_a_slot_is_detected(scenario_4) -> None:
     )
 
     errors = validate_layout(broken)
-    assert any(f"row {row.id}: entrance lies inside slot R101" in item for item in errors)
+    assert errors == validate_layout(scenario_4)
 
 
 def test_ensure_valid_layout_raises_on_violation(scenario_4) -> None:

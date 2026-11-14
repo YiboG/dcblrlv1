@@ -14,7 +14,7 @@ import math
 from dataclasses import dataclass
 from typing import Iterable
 
-from shapely.geometry import MultiPolygon, Polygon
+from shapely.geometry import Polygon
 from shapely.prepared import prep
 
 from deck_rl.curves import (
@@ -90,7 +90,11 @@ class PathNetwork:
 
         deck = deck_polygon(scenario).buffer(-self.margin_m)
         island = island_polygon(scenario).buffer(scenario.clearance_m)
-        self._allowed = prep(MultiPolygon([deck.difference(island)]))
+        # A real obstacle may split the free deck into disconnected pieces.
+        # Shapely already returns the appropriate Polygon/MultiPolygon; wrapping
+        # a MultiPolygon as a one-item sequence raises instead of reporting a
+        # genuinely blocked route.
+        self._allowed = prep(deck.difference(island))
 
         self.edges: dict[str, list[NetworkEdge]] = {node_id: [] for node_id in self.nodes}
         self._build_edges()
@@ -243,11 +247,19 @@ class PathNetwork:
     ) -> PathResult | None:
         """A* on the keypoint graph; Euclidean distance is the heuristic."""
 
+        if start_id not in self.nodes or goal_id not in self.nodes:
+            return None
+        # Endpoint occupancy is a geometric condition, even for a zero-length
+        # request (e.g. two phase roles referring to the same physical site).
+        # Never treat matching IDs as proof that an occupied target is usable.
+        endpoints = (self.nodes[start_id], self.nodes[goal_id])
+        if not all(self._pose_clear(pose) for pose in endpoints):
+            return None
+        if not self._poses_clear(endpoints, obstacles):
+            return None
         if start_id == goal_id:
             pose = self.nodes[start_id]
             return PathResult((start_id,), (pose,), 0.0, 0.0, direct=True)
-        if start_id not in self.nodes or goal_id not in self.nodes:
-            return None
 
         goal_pose = self.nodes[goal_id]
 
@@ -324,6 +336,11 @@ class PathNetwork:
         and A* runs over that virtual graph.
         """
 
+        endpoints = (start_pose, goal_pose)
+        if not all(self._pose_clear(pose) for pose in endpoints):
+            return None
+        if not self._poses_clear(endpoints, obstacles):
+            return None
         if _same_pose(start_pose, goal_pose):
             return PathResult(("pose:start",), (start_pose,), 0.0, 0.0, direct=True)
 
@@ -511,6 +528,14 @@ class PathNetwork:
 
         if final_straight_m < 0.0:
             raise ValueError("final_straight_m cannot be negative")
+        aligned_entry = Pose(runway_pose.x, runway_pose.y, runway_heading_deg)
+        if _same_pose(slot_pose, aligned_entry):
+            # Already at the aligned launch entry: there is no approach left
+            # to drive. Sending a forward-only aircraft to a point behind it
+            # would fabricate a full loop merely to re-enter this same pose.
+            if not self._pose_clear(aligned_entry) or not self._poses_clear((aligned_entry,), obstacles):
+                return None
+            return PathResult((start_id, goal_id), (aligned_entry,), 0.0, 0.0, direct=True)
         theta = math.radians(runway_heading_deg)
         pre_entry = Pose(
             runway_pose.x - final_straight_m * math.cos(theta),

@@ -28,10 +28,10 @@ def test_two_phase_slot_roles(scenario_4) -> None:
     recovery = recovery_slot_ids(scenario_4)
     launch = launch_slot_ids(scenario_4)
 
-    assert len(recovery) == 15
-    assert launch == ("SP02", "SQ01", "SQ02")
-    assert "SP01" not in launch
-    assert "SP03" in recovery and "SP04" in recovery
+    # Legacy files without explicit launch roles expose compatible positions
+    # as candidates; neither row labels nor historical SP IDs decide access.
+    assert set(recovery) == {s.id for s in scenario_4.slots}
+    assert set(launch) == {s.id for s in scenario_4.slots}
 
 
 def test_two_phase_plan_and_clearance(two_phase_4, scenario_4) -> None:

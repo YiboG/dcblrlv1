@@ -109,12 +109,17 @@ def _run_one(args: argparse.Namespace) -> int:
 
 def _program_one(args: argparse.Namespace) -> int:
     if args.request:
+        if args.scenario or args.layout_input or args.batch_id is not None or args.layout_id is not None:
+            raise SystemExit("program: put input and batch/layout selection in --request, or use CLI input options")
         request = ProgramRequest.from_json(args.request)
     else:
-        if not args.scenario:
-            raise SystemExit("program: provide --request or --scenario")
+        if args.scenario and args.layout_input:
+            raise SystemExit("program: choose --layout-input or the historical --scenario")
         request = ProgramRequest(
-            scenario_path=args.scenario,
+            scenario_path=args.scenario or "",
+            layout_input_path=args.layout_input,
+            batch_id=args.batch_id,
+            layout_id=args.layout_id,
             options=ProgramOptions(
                 time_limit_seconds=args.time_limit,
                 seed=args.seed,
@@ -133,7 +138,10 @@ def _program_one(args: argparse.Namespace) -> int:
         )
     program = DeckProgram.from_request(request)
     result = program.run()
-    print(json.dumps(result.to_dict(), ensure_ascii=False))
+    payload = result.to_dict()
+    print(json.dumps(payload, ensure_ascii=False))
+    if payload.get("input"):
+        return 0 if payload.get("full_basedata_execution_passed") else 1
     return 0 if result.feasible else 1
 
 
@@ -226,7 +234,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="run the complete program from a JSON request or CLI options",
     )
     program.add_argument("--request", help="deck-v2-program/1 JSON request")
-    program.add_argument("--scenario", help="V2 YAML scenario path")
+    program.add_argument("--scenario", help="explicit historical V2 YAML scenario path")
+    program.add_argument("--layout-input", help="unified layout_input.json path (default: .bawooha-docs/系统院输入输出/layout_input.json)")
+    program.add_argument("--batch-id", help="batch ID in layout_input; required when it contains multiple batches")
+    program.add_argument("--layout-id", help="layout ID in the selected batch; otherwise use its unique initial layout")
     program.add_argument("--output-dir", default=None)
     program.add_argument("--time-limit", type=float, default=60.0, dest="time_limit")
     program.add_argument("--seed", type=int, default=7)

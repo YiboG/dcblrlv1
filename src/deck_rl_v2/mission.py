@@ -166,6 +166,7 @@ def build_mission_plan(
                 networks[aircraft.type_name],
                 allocation.assignments[aircraft.id],
                 obstacles,
+                aircraft_id=aircraft.id,
             )
             if path is None:
                 return PlanBuildFailure(
@@ -234,6 +235,7 @@ def build_mission_plan(
             networks[aircraft.type_name],
             slot_id,
             obstacles,
+            aircraft_id=aircraft.id,
         )
         if path is None:
             return PlanBuildFailure(
@@ -306,6 +308,8 @@ def build_mission_plan(
 
 
 def _recovery_order(scenario: ScenarioV2, assignment: dict[str, str]) -> list:
+    if scenario.metadata.get('layout_input'):
+        return sorted(scenario.fleet, key=lambda a: (a.recovery_order, a.id))
     precedence: dict[str, set[str]] = {aircraft.id: set() for aircraft in scenario.fleet}
     for row in scenario.rows:
         occupied = [slot for slot in row.slot_ids if slot in assignment.values()]
@@ -370,10 +374,13 @@ def _best_launch_path(
     network,
     slot_id: str,
     obstacles: tuple[Polygon, ...],
+    aircraft_id: str | None = None,
 ) -> tuple[PathResult | None, str | None]:
     best: tuple[PathResult, str] | None = None
     slot_pose = scenario.slot_by_id[slot_id].pose
     for runway in scenario.runways:
+        if aircraft_id is not None and not scenario.runway_allowed(aircraft_id, runway.id):
+            continue
         path = network.plan_launch(
             slot_pose,
             runway.entry_pose,
@@ -401,12 +408,16 @@ def _reschedule(
     recovery_start: dict[str, float] = {}
     recovery_end: dict[str, float] = {}
     clock = 0.0
+    previous_start = None
     for aircraft in recovery_order:
         option = travel[aircraft.id][assignment[aircraft.id]]
         start = max(aircraft.arrival_time_min, clock)
+        if scenario.metadata.get('layout_input') and previous_start is not None:
+            start = max(start, previous_start + scenario.recovery_interval_min)
         end = start + option.recovery_min
         recovery_start[aircraft.id] = start
         recovery_end[aircraft.id] = end
+        previous_start = start
         clock = end + 0.05
 
     resource_intervals: dict[str, list[tuple[float, float]]] = {}
@@ -419,6 +430,7 @@ def _reschedule(
             aircraft,
             recovery_end[aircraft.id],
             resource_intervals,
+            slot_id=assignment[aircraft.id],
         )
         for task in aircraft.tasks:
             task_start[(aircraft.id, task)] = starts[task]
@@ -426,7 +438,7 @@ def _reschedule(
         support_end[aircraft.id] = end_of_support
 
     launch_precedence: dict[str, set[str]] = {aircraft.id: set() for aircraft in scenario.fleet}
-    for row in scenario.rows:
+    for row in (() if scenario.metadata.get('layout_input') else scenario.rows):
         sequence: list[str] = []
         for slot_id in row.slot_ids:
             aircraft_id = next((aid for aid, sid in assignment.items() if sid == slot_id), None)

@@ -1,12 +1,11 @@
 """Makespan-oriented finite-slot layout allocation with transfer interference.
 
 The model assigns each aircraft a recovery/support slot and a launch runway,
-then schedules recovery moves, in-place support tasks and launch moves.  Rows
-are one-entrance stacks: a farther aircraft must be recovered before a nearer
-one, and a nearer launch must clear before a farther aircraft can taxi out.
-A non-launch aircraft may therefore never sit nearer the entrance than a
-launch-required aircraft.  These constraints are what make a layout executable
-rather than merely non-overlapping.
+then schedules recovery moves, in-place support tasks and launch moves.
+Historical YAML retains its one-entrance row-stack discipline. Unified JSON
+uses declared recovery order and minimum actual start intervals; row labels
+are grouping annotations. Actual paths and occupancy are checked during
+mission construction and auditing.
 """
 
 from __future__ import annotations
@@ -100,6 +99,8 @@ def _travel_matrix(
                 continue
             best: tuple[float, str] | None = None
             for runway in scenario.runways:
+                if not scenario.runway_allowed(aircraft.id, runway.id):
+                    continue
                 path = network.plan_launch(
                     slot.pose,
                     runway.entry_pose,
@@ -141,6 +142,7 @@ def schedule_support_tasks(
     aircraft: AircraftSpecV2,
     earliest: float,
     resource_intervals: dict[str, list[tuple[float, float]]],
+    slot_id: str | None = None,
 ) -> tuple[dict[str, float], dict[str, float], float]:
     """Earliest-start support schedule under precedence and resource capacity.
 
@@ -174,6 +176,26 @@ def schedule_support_tasks(
             capacity = scenario.task_rules.capacities.get(resource, 1)
             predecessors = scenario.task_rules.predecessors(task, aircraft.tasks)
             start_at = max([earliest] + [task_end[item] for item in predecessors])
+            for other in scenario.task_rules.mutex.get(task, ()):
+                if other in task_end:
+                    start_at = max(start_at, task_end[other])
+            # Mutex declarations need not be symmetric in external inputs.
+            for other in task_end:
+                if task in scenario.task_rules.mutex.get(other, ()):
+                    start_at = max(start_at, task_end[other])
+            if task in scenario.task_rules.required_resource_types:
+                if slot_id is None:
+                    raise ValueError(f'{aircraft.id}: a support slot is required for BaseData tasks')
+                groups = scenario.task_rules.resources_for(task, slot_id)
+                if not all(groups):
+                    raise ValueError(f'{aircraft.id}/{task}: required fixed resource unavailable at {slot_id}')
+                start, selected = _earliest_instance_start(groups, resource_intervals, start_at, duration)
+                end = start + duration
+                for resource_id in selected:
+                    resource_intervals.setdefault(resource_id, []).append((start, end))
+                task_start[task], task_end[task] = start, end
+                pending.remove(task)
+                continue
             start = _earliest_resource_start(
                 resource_intervals.setdefault(resource, []),
                 start_at,
@@ -187,6 +209,51 @@ def schedule_support_tasks(
             pending.remove(task)
     support_end = max([earliest] + list(task_end.values()))
     return task_start, task_end, support_end
+
+
+def _earliest_instance_start(groups, calendars, earliest, duration):
+    """Reserve one physical instance per required type simultaneously."""
+    start = earliest
+    while True:
+        choices = [min((_earliest_resource_start(calendars.get(rid, []), start, duration, 1), rid)
+                       for rid in group) for group in groups]
+        next_start = max([start] + [time for time, _ in choices])
+        if next_start <= start + 1e-9:
+            return start, tuple(rid for _, rid in choices)
+        start = next_start
+
+
+def add_instance_resource_constraints(model, scenario, aircraft, task, start, end,
+                                      duration, slot_choices, calendars):
+    """Link physical resource reservations to the selected support site."""
+    rules = scenario.task_rules
+    if task not in rules.required_resource_types:
+        interval = model.NewIntervalVar(start, _scaled(duration), end, f'iv_{aircraft.id}_{task}')
+        calendars.setdefault(rules.resource(task), []).append(interval)
+        return
+    for slot_id, selected_slot in slot_choices.items():
+        for index, candidates in enumerate(rules.resources_for(task, slot_id)):
+            alternatives = []
+            for rid in candidates:
+                selected = model.NewBoolVar(f'res_{aircraft.id}_{task}_{slot_id}_{index}_{rid}')
+                interval = model.NewOptionalIntervalVar(start, _scaled(duration), end, selected,
+                                                       f'iv_{aircraft.id}_{task}_{slot_id}_{index}_{rid}')
+                calendars.setdefault(rid, []).append(interval)
+                alternatives.append(selected)
+            model.Add(sum(alternatives) == selected_slot)
+
+
+def add_task_mutex_constraints(model, scenario, aircraft, starts, ends):
+    seen = set()
+    for task in aircraft.tasks:
+        for other in scenario.task_rules.mutex.get(task, ()):
+            pair = tuple(sorted((task, other)))
+            if other not in aircraft.tasks or pair in seen or task == other:
+                continue
+            seen.add(pair)
+            before = model.NewBoolVar(f'mutex_{aircraft.id}_{task}_{other}')
+            model.Add(starts[(aircraft.id, task)] >= ends[(aircraft.id, other)]).OnlyEnforceIf(before)
+            model.Add(starts[(aircraft.id, other)] >= ends[(aircraft.id, task)]).OnlyEnforceIf(before.Not())
 
 
 def _build_travel(
@@ -213,6 +280,7 @@ def _build_travel(
             for slot_id, option in options.items()
             if (aircraft.id, slot_id) not in forbidden
             and slot_id not in scenario.deck_slot_ids
+            and scenario.task_rules.supports(aircraft.tasks, slot_id)
         }
     return travel
 
@@ -324,6 +392,16 @@ def _solve_once(
     started = time.perf_counter()
     if travel is None:
         travel = _build_travel(scenario, forbidden)
+    unified_input = bool(scenario.metadata.get('layout_input'))
+    if unified_input:
+        travel = {
+            aircraft.id: {sid: option for sid, option in travel.get(aircraft.id, {}).items()
+                          if sid not in scenario.deck_slot_ids
+                          and scenario.task_rules.supports(aircraft.tasks, sid)
+                          and (not aircraft.launch_required
+                               or scenario.runway_allowed(aircraft.id, option.runway_id))}
+            for aircraft in scenario.fleet
+        }
     for aircraft in scenario.fleet:
         if not travel.get(aircraft.id):
             return AllocationResult(
@@ -378,6 +456,12 @@ def _solve_once(
         model.Add(recovery_end_var == recovery_start[aircraft.id] + recovery_duration[aircraft.id])
         recovery_end[aircraft.id] = recovery_end_var
 
+    if unified_input:
+        ordered = sorted(aircraft_list, key=lambda a: (a.recovery_order, a.id))
+        for previous, following in zip(ordered, ordered[1:]):
+            model.Add(recovery_start[following.id] >= recovery_start[previous.id]
+                      + _scaled(scenario.recovery_interval_min))
+
     task_starts: dict[tuple[str, str], cp_model.IntVar] = {}
     task_ends: dict[tuple[str, str], cp_model.IntVar] = {}
     support_end: dict[str, cp_model.IntVar] = {}
@@ -396,14 +480,17 @@ def _solve_once(
             task_starts[(aircraft.id, task)] = start
             task_ends[(aircraft.id, task)] = end
             model.Add(support_end[aircraft.id] >= end)
-            interval = model.NewIntervalVar(start, _scaled(duration), end, f"iv_{aircraft.id}_{task}")
-            resource_intervals.setdefault(resource, []).append(interval)
+            add_instance_resource_constraints(
+                model, scenario, aircraft, task, start, end, duration,
+                {sid: x[(aircraft.id, sid)] for sid in travel[aircraft.id]}, resource_intervals,
+            )
+        add_task_mutex_constraints(model, scenario, aircraft, task_starts, task_ends)
         for task, _, _ in pairs:
             for predecessor in scenario.task_rules.predecessors(task, aircraft.tasks):
                 model.Add(task_starts[(aircraft.id, task)] >= task_ends[(aircraft.id, predecessor)])
 
     for resource, intervals in resource_intervals.items():
-        capacity = scenario.task_rules.capacities.get(resource, 1)
+        capacity = (1 if scenario.task_rules.fixed_resources else scenario.task_rules.capacities.get(resource, 1))
         model.AddCumulative(intervals, [1] * len(intervals), int(capacity))
 
     # Recovery taxi moves share one movement corridor in this baseline.
@@ -499,8 +586,9 @@ def _solve_once(
     for aircraft in aircraft_list:
         model.Add(makespan >= finish[aircraft.id])
 
-    # Row discipline: near -> far.
-    for row in scenario.rows:
+    # Historical scenarios describe physical row stacks. Unified inputs use
+    # actual occupancy and paths; their row labels are grouping annotations.
+    for row in (() if unified_input else scenario.rows):
         for near_index, near_id in enumerate(row.slot_ids):
             for far_id in row.slot_ids[near_index + 1 :]:
                 for far_aircraft in aircraft_list:
@@ -710,16 +798,26 @@ def greedy_allocate(
     scenario: ScenarioV2,
     travel: dict[str, dict[str, TravelOption]],
 ) -> AllocationResult:
-    """Deterministic row-respecting incumbent used as a hint and fallback.
+    """Deterministic incumbent used as a hint and fallback.
 
-    Launch aircraft fill the bow rows from the far end towards the entrance;
-    stay aircraft fill the stern rows the same way.  Every row therefore has a
-    launch prefix (possibly empty) and a stay suffix (possibly empty), and the
-    recovery order is far-to-near.  The scheduler then serialises recovery and
-    launch taxi moves exactly as the CP-SAT baseline does.
+    Historical inputs retain their row discipline. Unified input schedules
+    actual recovery starts in the declared order with its minimum interval,
+    including when an earlier aircraft has been delayed.
     """
 
     started = time.perf_counter()
+    unified_input = bool(scenario.metadata.get('layout_input'))
+    # Callers may supply a travel matrix directly (RL candidates and tests do
+    # this), so physical coverage must be enforced at this boundary as well.
+    travel = {
+        aircraft.id: {sid: option for sid, option in travel.get(aircraft.id, {}).items()
+                      if scenario.task_rules.supports(aircraft.tasks, sid)
+                      and (not unified_input or (
+                          sid not in scenario.deck_slot_ids
+                          and (not aircraft.launch_required
+                               or scenario.runway_allowed(aircraft.id, option.runway_id))))}
+        for aircraft in scenario.fleet
+    }
     launches = [aircraft for aircraft in scenario.fleet if aircraft.launch_required]
     stays = [aircraft for aircraft in scenario.fleet if not aircraft.launch_required]
     launch_rows = [row for row in scenario.rows if row.zone != "stern"]
@@ -782,18 +880,23 @@ def greedy_allocate(
 
     # Recovery order: far before near inside each row.
     row_precedence: dict[str, set[str]] = {aircraft.id: set() for aircraft in scenario.fleet}
-    for row in scenario.rows:
+    for row in (() if unified_input else scenario.rows):
         occupied = [slot for slot in row.slot_ids if slot in assignment.values()]
         occupied.sort(key=row.slot_ids.index)
         for near_slot, far_slot in zip(occupied, occupied[1:]):
             near_aircraft = next(aid for aid, sid in assignment.items() if sid == near_slot)
             far_aircraft = next(aid for aid, sid in assignment.items() if sid == far_slot)
             row_precedence[near_aircraft].add(far_aircraft)
+    if unified_input:
+        ordered = sorted(scenario.fleet, key=lambda a: (a.recovery_order, a.id))
+        for previous, following in zip(ordered, ordered[1:]):
+            row_precedence[following.id].add(previous.id)
 
     unscheduled = {aircraft.id for aircraft in scenario.fleet}
     recovery_start: dict[str, float] = {}
     recovery_end: dict[str, float] = {}
     clock = 0.0
+    previous_start = None
     while unscheduled:
         ready = [
             aircraft_id
@@ -818,9 +921,12 @@ def greedy_allocate(
         aircraft = scenario.aircraft_by_id[aircraft_id]
         slot_id = assignment[aircraft_id]
         start = max(aircraft.arrival_time_min, clock)
+        if unified_input and previous_start is not None:
+            start = max(start, previous_start + scenario.recovery_interval_min)
         end = start + travel[aircraft_id][slot_id].recovery_min
         recovery_start[aircraft_id] = start
         recovery_end[aircraft_id] = end
+        previous_start = start
         clock = end + 0.05
         unscheduled.remove(aircraft_id)
 
@@ -835,6 +941,7 @@ def greedy_allocate(
             aircraft,
             recovery_end[aircraft.id],
             resource_intervals,
+            slot_id=assignment[aircraft.id],
         )
         for task in aircraft.tasks:
             task_start[(aircraft.id, task)] = starts[task]
@@ -843,7 +950,7 @@ def greedy_allocate(
 
     # Launch taxi and launch, near-before-far inside each row.
     launch_precedence: dict[str, set[str]] = {aircraft.id: set() for aircraft in scenario.fleet}
-    for row in scenario.rows:
+    for row in (() if unified_input else scenario.rows):
         sequence: list[str] = []
         for slot_id in row.slot_ids:
             aircraft_id = next((aid for aid, sid in assignment.items() if sid == slot_id), None)

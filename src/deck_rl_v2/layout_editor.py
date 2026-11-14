@@ -1,7 +1,8 @@
-"""Visual V2 layout editor. Run: python -m deck_rl_v2.layout_editor [scene.yaml]."""
+"""Visual deck and aircraft geometry editor for YAML and unified layout JSON."""
 from __future__ import annotations
 
 import copy
+import json
 import math
 import os
 import tempfile
@@ -13,10 +14,13 @@ import yaml
 from shapely.geometry import Point, Polygon
 from shapely.validation import explain_validity
 
-from .scenario import _load_yaml_with_inheritance, load_scenario_v2
+from .scenario import _parse_aircraft_types, load_scenario_v2
+from .layout_editor_io import build_unified_output, load_editor_document
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT = ROOT / "configs" / "deck_v2_4ac.yaml"
+AIRCRAFT_LAYER = "飞机轮廓"
+OUTLINE_FIELDS = {"folded": "outline_points_m", "unfolded": "unfolded_outline_points_m"}
 
 
 class LayoutDocument:
@@ -24,12 +28,54 @@ class LayoutDocument:
 
     def __init__(self, path):
         self.source = Path(path).resolve()
-        load_scenario_v2(self.source)
-        self.data = _load_yaml_with_inheritance(self.source)
+        self.data, self.unified_payload = load_editor_document(self.source)
         self.saved = copy.deepcopy(self.data)
         self.undo_stack = []
         self.redo_stack = []
         self.destination = None
+        self.json_template_path = None
+        self.aircraft_type = next(iter(self.data["aircraft_types"]))
+        self.wing_form = "folded"
+
+    def select_aircraft(self, type_name, form="folded"):
+        if type_name not in self.data["aircraft_types"] or form not in OUTLINE_FIELDS:
+            raise ValueError("请选择已有机型和折叠／展开形态")
+        self.aircraft_type, self.wing_form = type_name, form
+
+    def aircraft_outline(self, type_name=None, form=None):
+        """Return editable vertices without duplicate closure or adjacent points.
+
+        Missing legacy outlines preview the same rectangle used by geometry;
+        merely viewing the preview never changes the document.
+        """
+        definition = self.data["aircraft_types"][type_name or self.aircraft_type]
+        form = form or self.wing_form
+        raw = definition.get(OUTLINE_FIELDS[form])
+        if not raw and form == "unfolded":
+            raw = definition.get("outline_points_m")
+        if not raw:
+            length = definition["length_m"]
+            width = (definition.get("unfolded_span_m") or definition["width_m"]) if form == "unfolded" else definition["width_m"]
+            raw = [[-length/2, -width/2], [length/2, -width/2], [length/2, width/2], [-length/2, width/2]]
+        points = []
+        for point in raw:
+            xy = list(point[:2])
+            if not points or xy != points[-1]:
+                points.append(xy)
+        if len(points) > 1 and points[0] == points[-1]:
+            points.pop()
+        return points
+
+    def _store_aircraft_outline(self, points):
+        definition = self.data["aircraft_types"][self.aircraft_type]
+        definition[OUTLINE_FIELDS[self.wing_form]] = points
+        # Declared envelopes must continue to contain an enlarged silhouette.
+        # Keep nominal dimensions when shrinking, and retain the other form.
+        length = max(p[0] for p in points) - min(p[0] for p in points)
+        width = max(p[1] for p in points) - min(p[1] for p in points)
+        definition["length_m"] = max(definition["length_m"], length)
+        width_key = "width_m" if self.wing_form == "folded" else "unfolded_span_m"
+        definition[width_key] = max(definition.get(width_key, 0), width)
 
     @property
     def dirty(self):
@@ -51,6 +97,8 @@ class LayoutDocument:
             self.data = self.redo_stack.pop()
 
     def objects(self, layer):
+        if layer == AIRCRAFT_LAYER:
+            return [(f"顶点 {i + 1:02}", p, None) for i, p in enumerate(self.aircraft_outline())]
         if layer in ("甲板轮廓", "舰岛轮廓"):
             key = "polygon_m" if layer == "甲板轮廓" else "island_m"
             return [(f"顶点 {i + 1:02}", p, None) for i, p in enumerate(self.data["deck"][key])]
@@ -65,6 +113,11 @@ class LayoutDocument:
     def set_pose(self, layer, index, values):
         if not all(math.isfinite(float(v)) for v in values):
             raise ValueError("坐标和朝向必须为有限数字")
+        if layer == AIRCRAFT_LAYER:
+            points = self.aircraft_outline()
+            points[index] = [round(float(v), 4) for v in values[:2]]
+            self._store_aircraft_outline(points)
+            return
         _, pose, item = self.objects(layer)[index]
         pose[:2] = [round(float(v), 4) for v in values[:2]]
         if layer not in ("甲板轮廓", "舰岛轮廓"):
@@ -75,6 +128,16 @@ class LayoutDocument:
             item["heading_deg"] = float(values[2]) % 360
             if len(pose) == 2:
                 pose.append(item["heading_deg"])
+        if self.unified_payload is not None:
+            # Unified sites and launch entries are two views of one location.
+            if layer == "弹射入口":
+                other = next(slot for slot in self.data["slots"] if str(slot["id"]) == str(item["id"]))
+                other["pose"] = list(pose)
+            elif layer == "停机／保障阵位":
+                for runway in self.data["runways"]:
+                    if str(runway["id"]) == str(item["id"]):
+                        runway["entry_pose"] = list(pose)
+                        runway["heading_deg"] = pose[2]
 
     def suggest_slot_id(self, row_id):
         used = {str(slot["id"]) for slot in self.data["slots"]}
@@ -85,6 +148,8 @@ class LayoutDocument:
 
     def prepare_slot(self, slot_id, row_id, pose, position=None, template_id=None):
         """Validate before any mutation. Position is zero-based in row.slot_ids."""
+        if self.unified_payload is not None:
+            raise ValueError("统一 JSON 的新增阵位需同时定义业务属性和资源覆盖，请先在原 JSON 中定义阵位后重新打开。")
         slot_id = str(slot_id).strip()
         if not slot_id:
             raise ValueError("阵位编号不能为空")
@@ -125,6 +190,8 @@ class LayoutDocument:
         return len(self.data["slots"]) - 1
 
     def delete_slot(self, slot_id):
+        if self.unified_payload is not None:
+            raise ValueError("统一 JSON 的删除阵位需同步资源和所有批次引用，请先在原 JSON 中调整后重新打开。")
         slots = self.data["slots"]
         target = next((slot for slot in slots if str(slot["id"]) == slot_id), None)
         if target is None:
@@ -154,6 +221,8 @@ class LayoutDocument:
         self.data["rows"] = rows
 
     def vertices(self, layer):
+        if layer == AIRCRAFT_LAYER:
+            return self.aircraft_outline()
         if layer not in ("甲板轮廓", "舰岛轮廓"):
             raise ValueError("仅轮廓支持增删顶点")
         return self.data["deck"]["polygon_m" if layer == "甲板轮廓" else "island_m"]
@@ -163,6 +232,8 @@ class LayoutDocument:
         a, b = points[index], points[(index + 1) % len(points)]
         self.checkpoint()
         points.insert(index + 1, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])
+        if layer == AIRCRAFT_LAYER:
+            self._store_aircraft_outline(points)
 
     def delete_vertex(self, layer, index):
         points = self.vertices(layer)
@@ -170,9 +241,29 @@ class LayoutDocument:
             raise ValueError("轮廓至少保留三个顶点")
         self.checkpoint()
         points.pop(index)
+        if layer == AIRCRAFT_LAYER:
+            self._store_aircraft_outline(points)
 
     def validate(self):
         errors, warnings = [], []
+        try:
+            _parse_aircraft_types(self.data["aircraft_types"], self.data.get("min_turn_radius_m", 5), self.data.get("taxi_speed_mps", 2))
+        except (ValueError, TypeError, KeyError) as exc:
+            errors.append(f"飞机几何参数无效：{exc}")
+        for name, definition in self.data["aircraft_types"].items():
+            for form, field in OUTLINE_FIELDS.items():
+                if not definition.get(field):
+                    continue
+                label = f"{name} {'折叠' if form == 'folded' else '展开'}"
+                try:
+                    points = definition[field]
+                    if len(points) < 3 or any(len(p) != 2 or not all(math.isfinite(float(v)) for v in p) for p in points):
+                        raise ValueError("至少需要三个有限坐标顶点")
+                    polygon = Polygon(points)
+                    if not polygon.is_valid or polygon.area <= 1e-8:
+                        raise ValueError(explain_validity(polygon))
+                except (ValueError, TypeError) as exc:
+                    errors.append(f"{label}飞机轮廓无效：{exc}")
         polygons = []
         for key, label in (("polygon_m", "甲板"), ("island_m", "舰岛")):
             points = self.data["deck"][key]
@@ -199,27 +290,43 @@ class LayoutDocument:
         warnings.append("保存检查只检查轮廓与坐标；飞机间距、牵引车和路径可行性需重新运行算法验证。")
         return errors, warnings
 
-    def save(self, destination):
+    def save(self, destination, *, template_path=None):
         errors, _ = self.validate()
         if errors:
             raise ValueError("\n".join(errors))
         destination = Path(destination).resolve()
+        is_json = destination.suffix.lower() == ".json"
+        if destination.suffix.lower() not in (".json", ".yaml", ".yml"):
+            raise ValueError("请选择 .json、.yaml 或 .yml 文件")
+        if self.unified_payload is not None and not is_json:
+            raise ValueError("统一输入包含完整业务批次，请保存为统一 layout JSON。")
+        payload = build_unified_output(self.data, self.unified_payload,
+                                       template_path or self.json_template_path) if is_json else None
         # Serialize the resolved document, so moving it cannot break extends links.
-        fd, temporary = tempfile.mkstemp(prefix=".layout-", suffix=".yaml", dir=destination.parent)
+        fd, temporary = tempfile.mkstemp(prefix=".layout-", suffix=destination.suffix, dir=destination.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                yaml.safe_dump(self.data, stream, allow_unicode=True, sort_keys=False)
-            load_scenario_v2(temporary)
+                if is_json:
+                    json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
+                    stream.write("\n")
+                else:
+                    yaml.safe_dump(self.data, stream, allow_unicode=True, sort_keys=False)
+            if is_json:
+                load_editor_document(temporary)
+            else:
+                load_scenario_v2(temporary)
             os.replace(temporary, destination)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
         self.destination = destination
+        if is_json and template_path is not None:
+            self.json_template_path = template_path
         self.saved = copy.deepcopy(self.data)
         return destination
 
 
-LAYERS = ("停机／保障阵位", "甲板轮廓", "舰岛轮廓", "行入口", "通道／回收点", "弹射入口")
+LAYERS = ("停机／保障阵位", "甲板轮廓", "舰岛轮廓", AIRCRAFT_LAYER, "行入口", "通道／回收点", "弹射入口")
 
 
 class NewSlotDialog(simpledialog.Dialog):
@@ -347,6 +454,8 @@ class LayoutEditor(tk.Toplevel):
         self.status = tk.StringVar()
         self.coords = [tk.StringVar() for _ in range(3)]
         self.snap = tk.StringVar(value="0.1")
+        self.aircraft_choice = tk.StringVar(value=self.doc.aircraft_type)
+        self.wing_choice = tk.StringVar(value="折叠")
         self.selected = None
         self.dragging = False
         self.view = None
@@ -368,7 +477,8 @@ class LayoutEditor(tk.Toplevel):
     def _build(self):
         bar = ttk.Frame(self, padding=10)
         bar.pack(fill="x")
-        for label, command in (("打开 YAML", self.open), ("保存", self.save), ("另存为…", lambda: self.save(True)),
+        for label, command in (("打开…", self.open), ("保存", self.save), ("另存为…", lambda: self.save(True)),
+                               ("导出统一 JSON…", self.export_json),
                                ("撤销", lambda: self.history(False)), ("重做", lambda: self.history(True)),
                                ("检查布局", self.check), ("适应窗口", self.fit)):
             ttk.Button(bar, text=label, command=command).pack(side="left", padx=3)
@@ -381,7 +491,18 @@ class LayoutEditor(tk.Toplevel):
         box = ttk.Combobox(left, textvariable=self.layer, values=LAYERS, state="readonly", width=25)
         box.pack(fill="x", pady=(0, 8))
         box.bind("<<ComboboxSelected>>", lambda e: self.change_layer())
+        self.aircraft_controls = ttk.Frame(left)
+        ttk.Label(self.aircraft_controls, text="机型 / 机翼形态").pack(anchor="w")
+        self.aircraft_box = ttk.Combobox(self.aircraft_controls, textvariable=self.aircraft_choice,
+                                        values=list(self.doc.data["aircraft_types"]), state="readonly", width=23)
+        self.aircraft_box.pack(fill="x", pady=3)
+        self.wing_box = ttk.Combobox(self.aircraft_controls, textvariable=self.wing_choice,
+                                    values=("折叠", "展开"), state="readonly", width=23)
+        self.wing_box.pack(fill="x", pady=3)
+        for control in (self.aircraft_box, self.wing_box):
+            control.bind("<<ComboboxSelected>>", lambda e: self.change_aircraft())
         table = ttk.Frame(left)
+        self.object_table = table
         table.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(table, columns=("x", "y"), show="tree headings", height=10, selectmode="browse")
         self.tree.heading("#0", text="对象／顶点")
@@ -394,6 +515,7 @@ class LayoutEditor(tk.Toplevel):
         scrollbar.pack(side="right", fill="y")
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.bind("<<TreeviewSelect>>", self.tree_select)
+        self.coordinate_entries = []
         for label, variable in zip(("X (m)", "Y (m)", "朝向 (°)"), self.coords):
             row = ttk.Frame(left)
             row.pack(fill="x", pady=4)
@@ -401,6 +523,7 @@ class LayoutEditor(tk.Toplevel):
             entry = ttk.Entry(row, textvariable=variable, width=15)
             entry.pack(side="right", fill="x", expand=True)
             entry.bind("<Return>", lambda e: self.apply())
+            self.coordinate_entries.append(entry)
         rotation = ttk.Frame(left)
         rotation.pack(fill="x", pady=3)
         self.rotation_buttons = {}
@@ -412,11 +535,16 @@ class LayoutEditor(tk.Toplevel):
         ttk.Button(left, text="应用坐标／朝向", command=self.apply).pack(fill="x", pady=5)
         slot_actions = ttk.Frame(left)
         slot_actions.pack(fill="x", pady=3)
-        ttk.Button(slot_actions, text="新增阵位…", command=self.new_slot).pack(side="left", fill="x", expand=True, padx=(0, 2))
+        self.new_slot_button = ttk.Button(slot_actions, text="新增阵位…", command=self.new_slot)
+        self.new_slot_button.pack(side="left", fill="x", expand=True, padx=(0, 2))
         self.delete_slot_button = ttk.Button(slot_actions, text="删除阵位", command=self.delete_selected_slot, state="disabled")
         self.delete_slot_button.pack(side="left", fill="x", expand=True, padx=(2, 0))
-        ttk.Button(left, text="在选中顶点后插入中点", command=self.insert).pack(fill="x", pady=3)
-        ttk.Button(left, text="删除选中顶点", command=self.delete).pack(fill="x", pady=3)
+        self.insert_vertex_button = ttk.Button(left, text="在选中顶点后插入中点", command=self.insert)
+        self.insert_vertex_button.pack(fill="x", pady=3)
+        self.delete_vertex_button = ttk.Button(left, text="删除选中顶点", command=self.delete)
+        self.delete_vertex_button.pack(fill="x", pady=3)
+        self.geometry_hint = tk.StringVar()
+        ttk.Label(left, textvariable=self.geometry_hint, foreground="#64748b", wraplength=245).pack(anchor="w", pady=3)
         ttk.Label(left, text="左键拖拽 · 滚轮缩放 · 右键平移\nQ / E：逆／顺时针 5°\nShift + Q / E：微调 1°\n0°向右，90°向上；Esc 取消拖动", foreground="#64748b").pack(anchor="w", pady=10)
         self.canvas = tk.Canvas(body, bg="#f1f5f9", highlightthickness=0)
         body.add(self.canvas, weight=1)
@@ -446,7 +574,16 @@ class LayoutEditor(tk.Toplevel):
         self.draw()
 
     def change_layer(self):
+        self.release()
         self.selected = None
+        self.view = None
+        self.refresh()
+
+    def change_aircraft(self):
+        self.release()
+        self.doc.select_aircraft(self.aircraft_choice.get(), "folded" if self.wing_choice.get() == "折叠" else "unfolded")
+        self.selected = None
+        self.view = None
         self.refresh()
 
     def tree_select(self, _event=None):
@@ -466,7 +603,7 @@ class LayoutEditor(tk.Toplevel):
 
     def projection(self):
         if self.view is None:
-            points = self.doc.data["deck"]["polygon_m"]
+            points = self.doc.aircraft_outline() if self.layer.get() == AIRCRAFT_LAYER else self.doc.data["deck"]["polygon_m"]
             xs, ys = [p[0] for p in points], [p[1] for p in points]
             scale = min(max(1, self.canvas.winfo_width() - 90) / max(1, max(xs) - min(xs)),
                         max(1, self.canvas.winfo_height() - 90) / max(1, max(ys) - min(ys)))
@@ -499,6 +636,10 @@ class LayoutEditor(tk.Toplevel):
         for y in range(math.floor(y0/step)*step, math.ceil(y1/step)*step+1, step):
             _, py = self.screen(0, y)
             self.canvas.create_line(0, py, self.canvas.winfo_width(), py, fill="#e2e8f0")
+        if self.layer.get() == AIRCRAFT_LAYER:
+            self.draw_aircraft()
+            self.update_status()
+            return
         for key, fill, outline in (("polygon_m", "#ffffff", "#e45757"), ("island_m", "#cbd5e1", "#475569")):
             points = [v for p in self.doc.data["deck"][key] for v in self.screen(*p[:2])]
             if len(points) >= 6:
@@ -514,6 +655,10 @@ class LayoutEditor(tk.Toplevel):
             self.canvas.create_line(*self.screen(x,y), *self.screen(x+length/2*math.cos(theta),y+length/2*math.sin(theta)), arrow="last", fill="#2563eb")
             sx, sy = self.screen(x,y)
             self.canvas.create_text(sx, sy+12, text=name, fill="#2563eb", font=("Microsoft YaHei UI",9))
+        self.draw_handles()
+        self.update_status()
+
+    def draw_handles(self):
         for i, (name, pose, _) in enumerate(self.doc.objects(self.layer.get())):
             x, y = self.screen(*pose[:2])
             color = "#f97316" if i == self.selected else "#0f766e"
@@ -521,7 +666,27 @@ class LayoutEditor(tk.Toplevel):
             self.canvas.create_oval(x-r,y-r,x+r,y+r, fill=color, outline="white", width=1)
             if self.layer.get() != "停机／保障阵位":
                 self.canvas.create_text(x+9,y-9,text=name,anchor="w",fill=color)
-        self.status.set(f"{self.layer.get()} · {len(self.doc.objects(self.layer.get()))} 个点 · 坐标单位：米 · {'有未保存修改' if self.doc.dirty else '已载入／已保存'}")
+    def draw_aircraft(self):
+        origin = self.screen(0, 0)
+        self.canvas.create_line(0, origin[1], self.canvas.winfo_width(), origin[1], fill="#94a3b8", dash=(3, 3))
+        self.canvas.create_line(origin[0], 0, origin[0], self.canvas.winfo_height(), fill="#94a3b8", dash=(3, 3))
+        other_form = "unfolded" if self.doc.wing_form == "folded" else "folded"
+        other = [v for p in self.doc.aircraft_outline(form=other_form) for v in self.screen(*p)]
+        if len(other) >= 6:
+            self.canvas.create_polygon(other, fill="", outline="#94a3b8", dash=(5, 4), width=2)
+        points = self.doc.aircraft_outline()
+        vertices = [v for p in points for v in self.screen(*p)]
+        if len(vertices) >= 6:
+            self.canvas.create_polygon(vertices, fill="#dbeafe", outline="#2563eb", width=2)
+        self.canvas.create_text(18, 28, anchor="nw", fill="#334155",
+                                text=f"{self.doc.aircraft_type} · {self.wing_choice.get()} · 机体局部坐标（米）\n+X 向机头，+Y 向左翼；灰色虚线为另一形态")
+        self.draw_handles()
+
+    def update_status(self):
+        layer = self.layer.get()
+        label = f"{layer} · {self.doc.aircraft_type} · {self.wing_choice.get()}" if layer == AIRCRAFT_LAYER else layer
+        self.status.set(f"{label} · {len(self.doc.objects(layer))} 个点 · 坐标单位：米 · {'有未保存修改' if self.doc.dirty else '已载入／已保存'}")
+        self.title(f"甲板布局编辑器{' *' if self.doc.dirty else ''} — {self.doc.destination or self.doc.source}")
 
     def press(self, e):
         self.canvas.focus_set()
@@ -632,7 +797,8 @@ class LayoutEditor(tk.Toplevel):
         if self.selected is None:
             return
         try:
-            values = [float(v.get()) for v in self.coords]
+            values = [float(v.get()) for v in self.coords[:2]]
+            values.append(0.0 if self.layer.get() in (AIRCRAFT_LAYER, "甲板轮廓", "舰岛轮廓") else float(self.coords[2].get()))
             if not all(math.isfinite(v) for v in values):
                 raise ValueError("请输入有限数字")
             self.doc.checkpoint()
@@ -642,8 +808,25 @@ class LayoutEditor(tk.Toplevel):
             messagebox.showerror("坐标错误",str(exc),parent=self)
 
     def update_slot_actions(self):
-        enabled = self.layer.get() == "停机／保障阵位" and self.selected is not None
+        layer = self.layer.get()
+        enabled = layer == "停机／保障阵位" and self.selected is not None and self.doc.unified_payload is None
         self.delete_slot_button.configure(state="normal" if enabled else "disabled")
+        self.new_slot_button.configure(state="normal" if self.doc.unified_payload is None else "disabled")
+        for button in self.rotation_buttons.values():
+            button.configure(state="normal" if layer == "停机／保障阵位" and self.selected is not None else "disabled")
+        outline = layer in (AIRCRAFT_LAYER, "甲板轮廓", "舰岛轮廓")
+        for button in (self.insert_vertex_button, self.delete_vertex_button):
+            button.configure(state="normal" if outline and self.selected is not None else "disabled")
+        self.coordinate_entries[2].configure(state="disabled" if outline else "normal")
+        if layer == AIRCRAFT_LAYER:
+            self.aircraft_controls.pack(fill="x", pady=(0, 5), before=self.object_table)
+            points = self.doc.aircraft_outline()
+            length = max(p[0] for p in points) - min(p[0] for p in points)
+            span = max(p[1] for p in points) - min(p[1] for p in points)
+            self.geometry_hint.set(f"轮廓长 {length:.3f} m，宽 {span:.3f} m。\n所有同机型飞机共用；扩大轮廓时自动扩充声明尺寸。")
+        else:
+            self.aircraft_controls.pack_forget()
+            self.geometry_hint.set("统一 JSON：阵位增删需同步业务定义和资源覆盖。" if self.doc.unified_payload is not None else "")
 
     def delete_slot_key(self, event):
         if event.widget.winfo_class() in _TEXT_WIDGETS or event.state & (0x4 | 0x8 | 0x20000):
@@ -716,16 +899,33 @@ class LayoutEditor(tk.Toplevel):
         errors,warnings = self.doc.validate()
         messagebox.showinfo("布局检查", "\n".join(errors+warnings) if errors else "轮廓检查通过。\n"+"\n".join(warnings), parent=self)
 
-    def save(self, save_as=False):
+    def export_json(self):
+        self.save(True, json_only=True)
+
+    def save(self, save_as=False, *, json_only=False):
         self.release()
         path = self.doc.destination
+        unified = self.doc.unified_payload is not None or json_only
         if save_as or path is None:
-            path = filedialog.asksaveasfilename(parent=self, title="保存独立的 V2 场景配置", initialdir=ROOT/"configs",
-                                                initialfile="edited_layout.yaml", defaultextension=".yaml", filetypes=[("YAML","*.yaml")])
+            path = filedialog.asksaveasfilename(
+                parent=self, title="保存统一 layout JSON" if unified else "保存布局",
+                initialdir=self.doc.source.parent,
+                initialfile="edited_layout.json" if unified else "edited_layout.yaml",
+                defaultextension=".json" if unified else ".yaml",
+                filetypes=[("统一 layout JSON", "*.json")] if unified else [("YAML", "*.yaml *.yml"), ("统一 layout JSON", "*.json")])
         if not path:
             return
+        template_path = None
+        if Path(path).suffix.lower() == ".json" and self.doc.unified_payload is None and self.doc.json_template_path is None:
+            # A YAML geometry file has no authoritative business task catalogue.
+            if not self.doc.data.get("metadata", {}).get("layout_input", {}).get("source_payload"):
+                template_path = filedialog.askopenfilename(
+                    parent=self, title="选择匹配机型与阵位编号的统一 JSON 业务模板",
+                    initialdir=ROOT/".bawooha-docs"/"系统院输入输出", filetypes=[("统一 layout JSON", "*.json")])
+                if not template_path:
+                    return
         try:
-            path = self.doc.save(path)
+            path = self.doc.save(path, template_path=template_path)
         except Exception as exc:
             messagebox.showerror("保存失败",str(exc),parent=self)
             return
@@ -740,7 +940,8 @@ class LayoutEditor(tk.Toplevel):
     def open(self):
         if not self.can_discard():
             return
-        path = filedialog.askopenfilename(parent=self, initialdir=ROOT/"configs", filetypes=[("YAML","*.yaml *.yml")])
+        path = filedialog.askopenfilename(parent=self, initialdir=self.doc.source.parent,
+                                          filetypes=[("布局文件", "*.json *.yaml *.yml"), ("统一 layout JSON", "*.json"), ("YAML", "*.yaml *.yml")])
         if not path:
             return
         try:
@@ -749,6 +950,9 @@ class LayoutEditor(tk.Toplevel):
             messagebox.showerror("打开失败",str(exc),parent=self)
             return
         self.doc = doc
+        self.aircraft_choice.set(doc.aircraft_type)
+        self.wing_choice.set("折叠")
+        self.aircraft_box.configure(values=list(doc.data["aircraft_types"]))
         self.selected = None
         self.view = None
         self.refresh()

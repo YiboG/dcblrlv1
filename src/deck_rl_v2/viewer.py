@@ -91,9 +91,9 @@ def _type_assets(report: ScenarioReport) -> dict[str, dict[str, Any]]:
     images = aircraft_image_manifest()
     assets: dict[str, dict[str, Any]] = {}
     for type_name, aircraft_type in report.scenario.aircraft_types.items():
-        image = images.get(type_name)
-        if image is None:
-            continue
+        image = images.get(type_name) or {
+            'href': '', 'aspect_width_over_height': aircraft_type.width_m / aircraft_type.length_m,
+        }
         height_m, width_m = aircraft_image_box(
             aircraft_type, image, form="folded"
         )
@@ -210,9 +210,9 @@ def write_viewer(
             "takeoff_roll",
             "climb_out",
             "launching",
-        ],
+        ] if scenario.collision_wings == 'unfolded' else [],
         "state_labels": STATE_LABELS,
-        "task_labels": TASK_LABELS,
+        "task_labels": {**TASK_LABELS, **scenario.task_rules.names},
         "frames": frames,
     }
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -312,7 +312,6 @@ for (const id of DATA.aircraft) {
     'stroke': '#fbfbfd', 'stroke-width': '2.4', 'paint-order': 'stroke'
   });
   const title = node('title');
-  group.appendChild(image);
   group.appendChild(tractor);
   group.appendChild(silhouette);
   group.appendChild(dot);
@@ -408,6 +407,8 @@ function render(index) {
       actor.image.setAttribute('opacity', moving ? '0.80' : '0.95');
       actor.silhouette.setAttribute('points', outlinePoints(outline, item.x, item.y, heading));
       actor.silhouette.setAttribute('stroke', color);
+      actor.silhouette.setAttribute('fill', color);
+      actor.silhouette.setAttribute('fill-opacity', '0.8');
       actor.silhouette.setAttribute('stroke-width', moving ? '1.7' : '1.2');
       if (item.state === 'relocating') {
         actor.tractor.setAttribute('d', tractorShape(actor.info, item.x, item.y, heading));
