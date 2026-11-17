@@ -150,16 +150,18 @@ def _flow_label(scenario, plan=None):
 
 
 def _flow_gate_markers(scenario, plan):
+    landing=(('landing_gate_min','全批着舰通道释放','#d97706'),) if plan.batch_context.get('landing_route') else ()
     if _source_scheduling_mode(scenario) == 'staged_batch':
-        return (('recovery_gate_min', '全批回收停妥', '#2563eb'),
+        return landing+(('recovery_gate_min', '全批回收停妥', '#2563eb'),
                 ('readiness_gate_min', '全批待飞就绪', '#16a34a'))
     if plan.batch_context:
-        return (('recovery_gate_min', '全批回收', '#2563eb'),
+        return landing+(('recovery_gate_min', '全批回收', '#2563eb'),
                 ('service_gate_min', '全批保障', '#16a34a'))
     return ()
 
 
 def _flow_gate_value(scenario, plan, key):
+    if key=="landing_gate_min":return plan.batch_context.get("landing_route",{}).get("protected_until_min")
     if _source_scheduling_mode(scenario) == 'staged_batch':
         staged = plan.batch_context.get('staged_flow', {})
         if key in staged:
@@ -2047,6 +2049,19 @@ class DeckDemoGUI:
         self._draw_paths(time_min)
         scenario = self.report.scenario
         projection = self.projection
+        landing=self.report.plan.batch_context.get('landing_route')
+        if landing:
+            until=landing.get('protected_until_min')
+            protected=until is None or time_min<until
+            if protected:
+                for polygon in landing.get('polygons',[]):
+                    coords=[v for x,y in polygon for v in (projection.px(x),projection.py(y))]
+                    self.canvas.create_polygon(coords,fill='#fbbf24',stipple='gray25',outline='#d97706',
+                        dash=(4,2),tags=('dynamic','landing_reservation'))
+            text=('着舰通道保留：禁止停放/保障及无关转场' if protected else '全批已着舰：通道已释放')
+            if until is not None:text+=f'（释放时刻 {until:.2f} 分钟）'
+            self.canvas.create_text(12,30,text=text,anchor='nw',fill='#b45309' if protected else '#15803d',
+                tags=('dynamic','landing_status'))
         if self.report.plan.diagnostic_only:
             self.canvas.create_text(12, 12, text='失败诊断（候选轨迹，未通过认证）：' + '；'.join(self.report.plan.issues),
                 anchor='nw', fill='#b91c1c', tags=('dynamic',))

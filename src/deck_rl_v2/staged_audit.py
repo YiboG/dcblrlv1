@@ -1,6 +1,8 @@
 """Independent four-stage mission audit against the selected JSON source."""
 from __future__ import annotations
 
+from .landing_route import recovery_start_pose,audit_landing_route
+
 import math
 
 from deck_rl.domain import Pose
@@ -129,7 +131,7 @@ def audit_staged_plan(plan):
         support_move=movements['support_transfer'][0];pre_move=movements['prelaunch_transfer'][0];launch_move=movements['launch'][0]
         if any(not m.poses for m in chain):
             issues.append(f'{aid}: movement missing physical poses.');continue
-        entry=next((p.pose for p in scene.keypoints if p.id=='recovery_entry'),None)
+        entry=recovery_start_pose(scene)
         if entry is None or not _same_pose(recovery[0].poses[0],entry) or not _interval(recovery[0],row.recovery_start_min,recovery[0].end_min) or abs(recovery[-1].end_min-row.recovery_end_min)>EPS:
             issues.append(f'{aid}: recovery does not start at the hook-separation pose and stop at the actual recovery completion.')
         if row.recovery_start_min<aircraft.arrival_time_min-EPS:
@@ -230,10 +232,12 @@ def audit_staged_plan(plan):
         issues.append('Mission horizon differs from the final executed departure.')
     mobile=audit_batch_mobile_execution(plan)
     issues.extend(mobile['issues'])
+    landing=audit_landing_route(plan)
+    issues.extend(landing['issues'])
     continuous=audit_batch_aircraft_sweeps(plan)
     issues.extend(continuous['issues'])
     return dict(status='FAIL' if issues else 'PASS',issues=list(dict.fromkeys(issues)),
-        audit_contract_version='four-stage-v1',recovery_gate_min=gate,readiness_gate_min=ready_gate,
+        landing_route=landing,audit_contract_version='four-stage-v1',recovery_gate_min=gate,readiness_gate_min=ready_gate,
         all_service_gate_min=ready_gate,arrival_order=source_order,launch_order=launch_order,
         objective_anchor_min=ordered[0].arrival_time_min,objective_elapsed_min=plan.makespan_min-ordered[0].arrival_time_min,
         support_scheduling_end_min=ready_gate,wing_operations=len(plan.wing_tasks),

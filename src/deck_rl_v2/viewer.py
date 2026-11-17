@@ -30,6 +30,8 @@ _AIRCRAFT_COLORS = [
 
 _MOVING_STATES = {
     "recovering",
+    "landing_approach",
+    "landing_roll",
     "relocating",
     "launch_taxi",
     "takeoff_roll",
@@ -242,6 +244,8 @@ def write_viewer(
         "moving_states": sorted(_MOVING_STATES),
         "unfolded_states": [
             "recovering",
+            "landing_approach",
+            "landing_roll",
             "launch_taxi",
             "runway",
             "takeoff_roll",
@@ -310,6 +314,7 @@ _TEMPLATE = """<!doctype html>
   <span id="state"></span>
   <span id="summary"></span>
 </div>
+<div class="hint" id="landingStatus"></div>
 <div class="stage">
 __SVG__
 </div>
@@ -333,6 +338,18 @@ function node(name, attrs) {
   }
   return element;
 }
+
+const landingReservation=DATA.batch_context.landing_route;
+const landingLayer=node('g',{'data-landing-reservation':'true'});
+if (landingReservation) {
+  for (const polygon of landingReservation.polygons) {
+    landingLayer.appendChild(node('polygon', {
+      points:polygon.map(([x,y])=>`${projectX(x)},${projectY(y)}`).join(' '),
+      fill:'#fbbf24','fill-opacity':'0.22',stroke:'#d97706','stroke-dasharray':'4 2'
+    }));
+  }
+}
+dynamicLayer.appendChild(landingLayer);
 
 for (const id of DATA.aircraft) {
   const typeName = DATA.aircraft_types[id] || '';
@@ -418,6 +435,13 @@ function tractorShape(info, x, y, heading) {
 function render(index) {
   const frame = DATA.frames[index];
   if (!frame) return;
+  if (landingReservation) {
+    const until=landingReservation.protected_until_min;
+    const active=until===null || frame.t<until;
+    landingLayer.style.display=active?'':'none';
+    document.getElementById('landingStatus').textContent=(active?'着舰通道保留：禁止停放/保障及无关转场':'全批已着舰：通道已释放')+(until===null?'':`（释放时刻 ${until.toFixed(2)} 分钟）`);
+  }
+
   timeLabel.textContent = `仿真时间 ${frame.t.toFixed(2)} / ${DATA.makespan_min.toFixed(2)} 分钟`;
   slider.value = String(index);
   stateLabel.textContent = '';

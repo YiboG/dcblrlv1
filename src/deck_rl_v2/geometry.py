@@ -85,6 +85,8 @@ def form_for_state(state: str) -> str:
 
     if state in {
         "recovering",
+        "landing_approach",
+        "landing_roll",
         "launch_taxi",
         "runway",
         "takeoff_roll",
@@ -115,6 +117,8 @@ def collision_form_for_state(
         return "unfolded"
     if collision_wings == "unfolded" and state in {
         "recovering",
+        "landing_approach",
+        "landing_roll",
         "launch_taxi",
         "runway",
         "takeoff_roll",

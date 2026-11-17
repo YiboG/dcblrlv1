@@ -7,6 +7,7 @@ inventing space. Every chosen route is checked against all parked aircraft.
 from __future__ import annotations
 
 from .algorithms import algorithm_entry
+from .landing_route import recovery_forward,route_nodes,parking_allowed,reservation_payload
 
 import time
 from dataclasses import replace
@@ -81,6 +82,7 @@ def _assignment(scene,catalog,seconds,seed,forbidden=()):
         for (kind,sid),paths in catalog.items():
             if kind!=a.type_name or (a.id,sid) in forbidden or sid in scene.deck_slot_ids:continue
             if not scene.task_rules.supports(('W_UNFOLD',),sid):continue
+            if not parking_allowed(scene,a.id,paths[3]):continue
             var=model.NewBoolVar(a.id+'_'+sid);x[a.id,sid]=var
             cost.append(round((paths[0].duration_min+2*paths[1].duration_min+paths[2].duration_min)*1000)*var)
         choices=[v for (aid,sid),v in x.items() if aid==a.id]
@@ -121,7 +123,9 @@ def _replan(scene,assignment,catalog,taxi,tow,emit):
     prior=[]
     for a in fleet:
         slot=scene.slot_by_id[assignment[a.id]]
-        incoming=tow[a.type_name].plan_between(handoff,slot.pose,obstacles=static+tuple(shapes[x] for x in prior))
+        blockers=static+tuple(shapes[x] for x in prior)
+        if recovery_forward(scene,a.type_name,taxi[a.type_name],handoff,blockers) is None:return None,(a.id,slot.id),'landing_route'
+        incoming=tow[a.type_name].plan_between(handoff,slot.pose,obstacles=blockers)
         if incoming is None:return None,(a.id,slot.id),'recovery'
         updated[a.type_name,slot.id]=(incoming,*updated[a.type_name,slot.id][1:]);prior.append(a.id)
     departed=set();track,_=build_takeoff_track(runway)
@@ -173,10 +177,10 @@ def _construct(scene,assignment,catalog,started,emit):
     for a in fleet:
         aid=a.id;sid=assignment[aid];paths=catalog[a.type_name,sid]
         release=max(a.arrival_time_min,clock)
-        forward=taxi[a.type_name].plan_between(entry,handoff)
+        forward=recovery_forward(scene,a.type_name,taxi[a.type_name],handoff)
         end=release+forward.duration_min
         moves['recovery:'+aid]=PlannedMovement(aid,'recovery',release,end,forward.poses,forward.length_m,
-            ('recovery_entry','recovery_handoff'),wing_form='unfolded',motion_model='taxi_forward',engine_on=True)
+            (forward.node_ids if route_nodes(scene) else ('recovery_entry','recovery_handoff')),wing_form='unfolded',motion_model='taxi_forward',engine_on=True)
         _,parked=transfer(aid,'recovery_tow',paths[0],paths[0].poses,end,'recovery_handoff',slot_node(sid))
         rows[aid]=AircraftSchedule(aid,station.id,runway.id,release,parked,{}, {},parked,None,None,None,None,parked,launch_slot_id=sid)
         details[aid]=dict(recovery_slot_id=sid,support_slot_id=station.id,prelaunch_slot_id=sid)
@@ -222,9 +226,11 @@ def _construct(scene,assignment,catalog,started,emit):
         readiness_gate_min=ready_gate,
         objective_start_min=fleet[0].arrival_time_min,objective_elapsed_min=allocation.makespan_min-fleet[0].arrival_time_min,
         staged_flow=dict(schema='four_stage_v1',aircraft=details,recovery_gate_min=gate,readiness_gate_min=ready_gate))
-    return MissionPlan(scene,allocation,allocation,moves,allocation.makespan_min,True,(),1,time.perf_counter()-started,
+    plan=MissionPlan(scene,allocation,allocation,moves,allocation.makespan_min,True,(),1,time.perf_counter()-started,
         wing_tasks=tuple(wings),mobile_tracks=mobile,mobile_initial_positions=initial,
         takeoff_tracks=takeoffs,takeoff_roll_fraction=fractions,batch_context=context)
+    if route_nodes(scene):plan.batch_context['landing_route']=reservation_payload(plan)
+    return plan
 
 
 @algorithm_entry('occupancy_route_cp')

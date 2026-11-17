@@ -6,6 +6,9 @@ for every reversible aircraft movement.
 """
 from __future__ import annotations
 
+from .landing_route import recovery_start_pose,audit_landing_route
+from .parking_heading import allowed as parking_pose_allowed
+
 import math
 from functools import lru_cache
 
@@ -267,7 +270,7 @@ def audit_batch_plan(plan):
             issues.append(f'{aid}/{move.kind}: movement exceeds declared model speed')
         if abs(distance_sum-move.length_m)>.01+distance_sum*.005:
             issues.append(f'{aid}/{move.kind}: reported path length differs from the actual polyline')
-    entry=next((p.pose for p in scene.keypoints if p.id=='recovery_entry'),None)
+    entry=recovery_start_pose(scene)
     for aircraft in scene.fleet:
         aid=aircraft.id;row=rows[aid]
         chain=sorted((m for m in plan.movements.values() if m.aircraft_id==aid and m.poses),key=lambda m:(m.start_min,m.end_min))
@@ -280,7 +283,7 @@ def audit_batch_plan(plan):
                 issues.append(f'{aid}: aircraft movements overlap or teleport between endpoints')
         recovery=[m for m in chain if m.start_min<row.recovery_end_min-EPS]
         if (not recovery or abs(recovery[-1].end_min-row.recovery_end_min)>EPS or row.slot_id not in scene.slot_by_id
-                or not _same_pose(recovery[-1].poses[-1],scene.slot_by_id[row.slot_id].pose)):
+                or not parking_pose_allowed(scene,recovery[-1].poses[-1],scene.slot_by_id[row.slot_id].pose)):
             issues.append(f'{aid}: recovery does not end at its assigned original physical slot/time')
         for move in chain:
             for job,start in row.task_starts.items():
@@ -316,10 +319,12 @@ def audit_batch_plan(plan):
     mobile_execution=audit_batch_mobile_execution(plan)
     issues.extend(mobile_execution['issues'])
     motion_issues = tuple(issues[motion_issue_start:])
+    landing=audit_landing_route(plan)
+    issues.extend(landing['issues'])
     continuous = audit_batch_aircraft_sweeps(plan)
     issues.extend(continuous['issues'])
     return {'status':'FAIL' if issues else 'PASS','issues':list(dict.fromkeys(issues)),
-            'audit_contract_version':'batch-ground-roll-v2',
+            'audit_contract_version':'batch-ground-roll-v2','landing_route':landing,
             'recovery_gate_min':gate,'all_service_gate_min':all_service_end,
             'arrival_order':[a.id for a in ordered],'launch_order':launch_order,
             'objective_elapsed_min':max((row.launch_end_min for row in launch_rows),default=gate)-ordered[0].arrival_time_min,
@@ -425,6 +430,7 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
                 t=row.launch_start_min+duration*portion
                 knots.add(t)
             knots.add(row.launch_start_min+duration*fraction)
+    for times in simulator._landing_times.values():knots.update(times)
     deck,island=Polygon(scene.deck_polygon),Polygon(scene.island_polygon)
     issues=[];checks=0;point_checks=0;pair_minima={};certified_min=math.inf
 
@@ -466,6 +472,8 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
         # A ground roll is still an aircraft on the physical deck. Only the
         # source-defined climb interval may leave it; a replay label alone
         # cannot move the takeoff boundary earlier.
+        if (item is not None and item.state=='landing_approach' and aid in simulator._landing_times
+                and time_min<simulator._landing_times[aid][0]):return True
         row=plan.schedule.schedules.get(aid)
         if item is None or item.state!='climb_out' or row is None or row.launch_start_min is None or row.launch_end_min is None:
             return False

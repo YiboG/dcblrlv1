@@ -106,6 +106,7 @@ class DeckSimulatorV2:
     _document_tracks: dict[int, object] = field(init=False, default_factory=dict)
     _document_mobile_tracks: dict[int, object] = field(init=False, default_factory=dict)
     _document_takeoff_tracks: dict[str, object] = field(init=False, default_factory=dict)
+    _landing_times: dict[str, tuple[float,float]] = field(init=False, default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.plan.scenario.dt_min <= 0.0:
@@ -128,6 +129,10 @@ class DeckSimulatorV2:
             )
             self._tracks[f"{movement.kind}:{movement.aircraft_id}"] = track
             self._batch_tracks[id(movement)] = track
+            if movement.kind=='recovery':
+                from .landing_route import movement_times
+                times=movement_times(self.scenario,movement)
+                if times is not None:self._landing_times[movement.aircraft_id]=times
 
     @property
     def scenario(self) -> ScenarioV2:
@@ -232,6 +237,10 @@ class DeckSimulatorV2:
             if time_min < move.end_min:
                 state = STATE_RELOCATING if move.motion_model in {'tow_reversible','document_articulated_tow'} else (
                     STATE_RECOVERING if move.kind in {'arrival','arrival_taxi','recovery'} else STATE_LAUNCH_TAXI)
+                if move.kind=='recovery' and aid in self._landing_times:
+                    admitted,landed=self._landing_times[aid]
+                    if time_min<admitted:state='landing_approach'
+                    elif time_min<landed:state='landing_roll'
                 wings = move.wing_form or wings
                 break
             state = STATE_PARKED

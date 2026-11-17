@@ -43,6 +43,8 @@ STATE_LABELS = {
     "unfolding": "展开机翼",
     "off_deck": "甲板外",
     "recovering": "回收滑行",
+    "landing_approach": "着舰进场",
+    "landing_roll": "着舰通道滑行",
     "parked": "停放",
     "support": "保障作业",
     "relocating": "调运中",

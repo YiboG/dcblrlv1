@@ -315,7 +315,7 @@ def _frame_gap(
                 ),
             )
         airborne = item.state == 'climb_out' or (scenario.collision_wings != 'stateful' and item.state == 'takeoff_roll')
-        if not airborne and not deck.covers(footprint):
+        if not airborne and item.state!='landing_approach' and not deck.covers(footprint):
             return None, f"{aircraft_id} leaves the deck"
         if (
             not airborne
@@ -394,6 +394,9 @@ def export_report(report: ScenarioReport, output_dir: str | Path, *, dt_min: flo
             report.scenario, report.allocation,
             reason=report.failure.reason if report.failure else '; '.join(report.notes) or '求解失败，未生成轨迹')
 
+    from .landing_route import route_nodes,reservation_payload
+    if report.plan is not None and route_nodes(report.scenario) and 'landing_route' not in report.plan.batch_context:
+        report.plan.batch_context['landing_route']=reservation_payload(report.plan)
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     if report.execution and report.scenario.metadata.get('layout_input',{}).get('source_payload'):

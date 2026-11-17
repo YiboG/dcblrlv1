@@ -74,10 +74,15 @@ def validate_selection(scene,selected):
     geometry=scene.metadata.get('layout_input',{}).get('source_payload',{}).get('baseData',{}).get('geometry',{})
     if geometry.get('staged_flow') and flow!='four_stage':
         raise UnsupportedAlgorithmError(scene,selected,'staged_flow四阶段约束与业务流程标识不一致，不能忽略这些约束')
+    if geometry.get('parking_heading') and selected!='batch_cmax_cp':
+        raise UnsupportedAlgorithmError(scene,selected,'当前仅路径目录Cmax算法接入自由停放朝向搜索，不能静默按固定朝向处理此输入')
     if flow not in ALGORITHMS[selected]['flows']:
         missing=('缺少独立保障站与起飞前停位分配、两次转场、最后保障及阶段门限建模能力'
                  if flow=='four_stage' else '尚未实现该业务的全批/逐机阶段门限、资源与停位占用约束')
         raise UnsupportedAlgorithmError(scene,selected,missing+'；未调用其他求解算法')
+    from .landing_route import route_nodes
+    if route_nodes(scene) and selected not in {'batch_cmax_cp','occupancy_route_cp'}:
+        raise UnsupportedAlgorithmError(scene,selected,'尚未实现着舰必经点路径与全批着舰前的通道保护；不允许忽略或切换算法')
     custom=bool(geometry.get('custom_dynamics') or scene.metadata.get('required_motion_backend')=='document_custom_v1')
     if custom != (selected=='document_control_search'):
         raise UnsupportedAlgorithmError(scene,selected,'输入运动学模型与算法能力不兼容；文档控制搜索要求显式文档参数，其他算法暂不支持该模型')
