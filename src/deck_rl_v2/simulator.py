@@ -42,6 +42,7 @@ class AircraftFrame:
     recovery_slot_id: str | None = None
     launch_slot_id: str | None = None
     wings: str = "folded"
+    wing_progress: float | None = None
 
 
 @dataclass(frozen=True)
@@ -66,8 +67,11 @@ class _MovementTrack:
 
     def pose_at(self, fraction: float) -> Pose:
         fraction = max(0.0, min(1.0, fraction))
-        distance = fraction * self.length_m
         distances = self.distances
+        # Interpolate on the sampled polyline itself. Its chord sum may be a
+        # little shorter than the analytic curve length used for travel time;
+        # using that analytic length here extrapolates past the final pose.
+        distance = fraction * (distances[-1] if distances else 0.0)
         poses = self.movement.poses
         if len(poses) == 1:
             return poses[0]
@@ -98,16 +102,32 @@ class DeckSimulatorV2:
     plan: MissionPlan
     time_min: float = 0.0
     _tracks: dict[str, _MovementTrack] = field(init=False, default_factory=dict)
+    _batch_tracks: dict[int, _MovementTrack] = field(init=False, default_factory=dict)
+    _document_tracks: dict[int, object] = field(init=False, default_factory=dict)
+    _document_mobile_tracks: dict[int, object] = field(init=False, default_factory=dict)
+    _document_takeoff_tracks: dict[str, object] = field(init=False, default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.plan.scenario.dt_min <= 0.0:
             raise ValueError("scenario dt_min must be positive")
+        for aid, packet in self.plan.batch_context.get('takeoff_dynamics_traces', {}).items():
+            from .custom_replay import DocumentPoseTrack
+            self._document_takeoff_tracks[aid] = DocumentPoseTrack.from_packet(packet)
+        for item in self.plan.mobile_tracks:
+            if item.get('dynamics_trace') is not None:
+                from .custom_replay import DocumentPoseTrack
+                self._document_mobile_tracks[id(item)] = DocumentPoseTrack.from_packet(item['dynamics_trace'])
         for movement in self.plan.movements.values():
-            self._tracks[f"{movement.kind}:{movement.aircraft_id}"] = _MovementTrack(
+            if movement.dynamics_trace is not None:
+                from .custom_replay import DocumentPoseTrack
+                self._document_tracks[id(movement)] = DocumentPoseTrack.from_packet(movement.dynamics_trace)
+            track = _MovementTrack(
                 movement=movement,
                 distances=_cumulative_distances(movement.poses),
                 length_m=movement.length_m,
             )
+            self._tracks[f"{movement.kind}:{movement.aircraft_id}"] = track
+            self._batch_tracks[id(movement)] = track
 
     @property
     def scenario(self) -> ScenarioV2:
@@ -140,6 +160,17 @@ class DeckSimulatorV2:
         aircraft: dict[str, AircraftFrame] = {}
         events: list[str] = []
         for definition in self.scenario.fleet:
+            if self.plan.diagnostic_only:
+                aircraft[definition.id] = self._diagnostic_frame(definition.id, min(time_min, self.plan.makespan_min))
+                continue
+            if self.plan.batch_context:
+                frame, aircraft_events = self._batch_aircraft_frame(definition.id, time_min)
+                aircraft[definition.id] = frame
+                if window is not None:
+                    lower, upper = window
+                    events.extend(f'{label}:{definition.id}' for event_time,label in aircraft_events
+                                  if lower + 1e-12 < event_time <= upper + 1e-12)
+                continue
             row = self.plan.schedule.schedules[definition.id]
             frame, aircraft_events = self._aircraft_frame(definition.id, row, time_min)
             aircraft[definition.id] = frame
@@ -169,6 +200,108 @@ class DeckSimulatorV2:
             events=tuple(events),
             min_separation_m=self._min_separation(aircraft),
         )
+
+    def _batch_aircraft_frame(self, aid, time_min):
+        row = self.plan.schedule.schedules.get(aid)
+        context = self.plan.batch_context
+        initial = context.get('initial_wings', {})
+        wings = initial.get(aid, 'unfolded') if isinstance(initial, dict) else initial
+        wing_progress = None
+        active_wing = None
+        events = []
+        for task in sorted((w for w in self.plan.wing_tasks if w.aircraft_id == aid), key=lambda w:w.start_min):
+            events.extend(((task.start_min, 'wing_'+task.operation+'_start'),(task.end_min,'wing_'+task.operation+'_end')))
+            if time_min >= task.end_min:
+                wings = task.to_form
+            elif time_min >= task.start_min:
+                wings = 'transition'
+                wing_progress = _fraction(time_min, task.start_min, task.end_min)
+                active_wing = task
+                break
+        pose, state, slot_id, job = None, STATE_OFF_DECK, None, None
+        moves = sorted((m for m in self.plan.movements.values() if m.aircraft_id == aid),key=lambda m:m.start_min)
+        for move in moves:
+            events.extend(((move.start_min,move.kind+'_start'),(move.end_min,move.kind+'_end')))
+            if time_min < move.start_min:
+                break
+            track = self._batch_tracks[id(move)]
+            if id(move) in self._document_tracks:
+                pose = self._document_tracks[id(move)].pose_at_seconds((time_min-move.start_min)*60.)
+            else:
+                pose = track.pose_at(_fraction(time_min,move.start_min,move.end_min))
+            if time_min < move.end_min:
+                state = STATE_RELOCATING if move.motion_model in {'tow_reversible','document_articulated_tow'} else (
+                    STATE_RECOVERING if move.kind in {'arrival','arrival_taxi','recovery'} else STATE_LAUNCH_TAXI)
+                wings = move.wing_form or wings
+                break
+            state = STATE_PARKED
+        if row is not None:
+            slot_id = row.slot_id
+            if (row.launch_start_min is not None and row.launch_end_min is not None
+                    and time_min >= row.launch_start_min):
+                if time_min >= row.launch_end_min:
+                    pose, state = None, STATE_LAUNCHED
+                else:
+                    track = self.plan.takeoff_tracks.get(aid)
+                    if track:
+                        part = _fraction(time_min,row.launch_start_min,row.launch_end_min)
+                        pose = (self._document_takeoff_tracks[aid].pose_at_seconds((time_min-row.launch_start_min)*60.)
+                                if aid in self._document_takeoff_tracks else _track_pose(track,part))
+                        state = STATE_TAKEOFF_ROLL if part < self.plan.takeoff_roll_fraction.get(aid,.5) else STATE_CLIMB_OUT
+                    else:
+                        state = STATE_LAUNCHING
+                    wings = 'unfolded'
+                slot_id = row.launch_slot_id or row.slot_id
+            elif state == STATE_PARKED:
+                if active_wing is not None:
+                    state = 'folding' if active_wing.operation == 'fold' else 'unfolding'
+                    job = 'wing_'+active_wing.operation
+                else:
+                    state, job = _parked_state(self.scenario,self.scenario.aircraft_by_id[aid],row,time_min)
+            if row.relocation_end_min is not None and time_min >= row.relocation_end_min:
+                slot_id = row.launch_slot_id or row.slot_id
+            staged = context.get('staged_flow', {}).get('aircraft', {}).get(aid)
+            if staged:
+                slot_id = staged['recovery_slot_id']
+                if time_min >= staged['support_move_end_min']:
+                    slot_id = staged['support_slot_id']
+                if time_min >= staged['prelaunch_move_end_min']:
+                    slot_id = staged['prelaunch_slot_id']
+                if row.launch_move_end_min is not None and time_min >= row.launch_move_end_min:
+                    slot_id = row.runway_id
+        return AircraftFrame(aid,state,None if pose is None else pose.x,None if pose is None else pose.y,
+            None if pose is None else pose.heading_deg,slot_id,None if row is None else row.runway_id,
+            task=job,recovery_slot_id=(context.get('staged_flow', {}).get('aircraft', {}).get(aid, {}).get('recovery_slot_id',row.slot_id) if row else None),
+            launch_slot_id=None if row is None else row.launch_slot_id,wings=wings,wing_progress=wing_progress),events
+
+    def _diagnostic_frame(self, aid, time_min):
+        if self.plan.batch_context:
+            return self._batch_aircraft_frame(aid,time_min)[0]
+        row = self.plan.schedule.schedules.get(aid)
+        if (row is not None and aid in self.plan.takeoff_tracks
+                and f'recovery:{aid}' in self._tracks and f'launch:{aid}' in self._tracks
+                and (row.relocation_start_min is None or f'relocate:{aid}' in self._tracks)):
+            # A fully generated earlier packet can depart in a later-failed
+            # rolling attempt; missing later packets still stay unplaced.
+            return self._aircraft_frame(aid,row,time_min)[0]
+        # Missing paths stay unplaced; a completed prefix holds its last pose.
+        tracks = sorted((t for t in self._tracks.values() if t.movement.aircraft_id == aid),
+                        key=lambda t: t.movement.start_min)
+        pose, state, task, last_kind = None, STATE_OFF_DECK, None, None
+        for track in tracks:
+            move = track.movement
+            if time_min < move.start_min:
+                break
+            pose = track.pose_at(_fraction(time_min, move.start_min, move.end_min))
+            last_kind = move.kind
+            state = {'recovery': STATE_RECOVERING, 'relocate': STATE_RELOCATING,
+                     'launch': STATE_LAUNCH_TAXI}[move.kind] if time_min < move.end_min else STATE_PARKED
+        row = self.plan.schedule.schedules.get(aid)
+        if state == STATE_PARKED and last_kind == 'recovery' and row is not None:
+            state, task = _parked_state(self.scenario, self.scenario.aircraft_by_id[aid], row, time_min)
+        return AircraftFrame(aid, state, None if pose is None else pose.x,
+            None if pose is None else pose.y, None if pose is None else pose.heading_deg,
+            None, None, task=task)
 
     def _aircraft_frame(self, aircraft_id: str, row, time_min: float) -> tuple[AircraftFrame, list[tuple[float, str]]]:
         definition = self.scenario.aircraft_by_id[aircraft_id]

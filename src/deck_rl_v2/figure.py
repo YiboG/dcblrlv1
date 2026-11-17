@@ -307,6 +307,8 @@ def write_layout_svg(
     # Parked footprints, aircraft pictures and movement paths.
     if plan is not None:
         for aircraft in scenario.fleet:
+            if plan.diagnostic_only:
+                continue
             schedule_row = plan.schedule.schedules[aircraft.id]
             slot = scenario.slot_by_id[schedule_row.launch_slot_id or schedule_row.slot_id]
             footprint = aircraft_polygon(
@@ -322,6 +324,8 @@ def write_layout_svg(
 
         images = aircraft_image_manifest() if include_images else {}
         for aircraft in scenario.fleet:
+            if plan.diagnostic_only:
+                continue
             schedule_row = plan.schedule.schedules[aircraft.id]
             slot = scenario.slot_by_id[schedule_row.launch_slot_id or schedule_row.slot_id]
             image = images.get(aircraft.type_name)
@@ -454,7 +458,7 @@ def write_layout_svg(
 
     if plan is not None:
         ordered = sorted(
-            scenario.fleet,
+            () if plan.diagnostic_only else scenario.fleet,
             key=lambda aircraft: (
                 plan.schedule.schedules[aircraft.id].recovery_start_min,
                 aircraft.id,

@@ -1,6 +1,8 @@
 """Read an audited V2 result bundle for replay, without invoking a solver."""
 from __future__ import annotations
 
+from .algorithms import restore_execution
+
 import json
 import math
 from dataclasses import fields, replace
@@ -10,7 +12,7 @@ from deck_rl.domain import Pose
 
 from .allocator import AircraftSchedule, AllocationResult, TravelOption
 from .clearance import ClearanceReport, PairClearance
-from .mission import MissionPlan, PlannedMovement
+from .mission import MissionPlan, PlannedMovement, WingTask
 from .path_network import build_takeoff_track
 from .pipeline import FrameAudit, ScenarioReport
 from .scenario import load_scenario_v2
@@ -18,6 +20,84 @@ from .scenario import load_scenario_v2
 
 class SavedReportError(ValueError):
     """A saved bundle is incomplete, inconsistent, or not a passed replay."""
+
+
+def _wing_tasks(raw: dict) -> tuple[WingTask, ...]:
+    tasks = []
+    for item in raw.get('wing_tasks', ()):
+        data = dict(item)
+        data['pose'] = Pose(*data['pose'])
+        data['resource_ids'] = tuple(data.get('resource_ids', ()))
+        data['predecessors'] = tuple(data.get('predecessors', ()))
+        if not all(math.isfinite(v) for v in (data['start_min'], data['end_min'],
+                data['pose'].x, data['pose'].y, data['pose'].heading_deg)) or data['end_min'] < data['start_min']:
+            raise SavedReportError('保存的折叠/展开任务时间或位置无效')
+        tasks.append(WingTask(**data))
+    return tuple(tasks)
+
+
+def _movement_state(raw: dict) -> dict:
+    return {key: raw.get(key) for key in ('wing_form', 'motion_model', 'engine_on', 'tractor_id', 'dynamics_trace')}
+
+
+def _load_diagnostic_report(path: Path) -> ScenarioReport:
+    from .layout_input import compile_layout_input
+    from .execution_input import prepare_execution_scenario
+    from .mission import PlanBuildFailure
+
+    data = _read(path)
+    scene = compile_layout_input(data['input'],batch_id=data['batch_id'],layout_id=data['layout_id'])
+    if data.get('motion_backend') == 'document_custom_v1':
+        from .custom_config import prepare_custom_scenario
+        scene=prepare_custom_scenario(scene)
+    scene=prepare_execution_scenario(scene)
+    scene.metadata['layout_input']['source_path'] = data.get('source_path') or str(path)
+    if data.get('execution',{}).get('schema') == 'deck.algorithm-execution.v1':
+        scene.metadata['layout_input']['source_sha256']=data['execution']['source_sha256']
+    raw, plan_raw = data['allocation'], data['plan']
+    if not plan_raw.get('diagnostic_only') or plan_raw.get('feasible'):
+        raise SavedReportError('不是失败诊断回放快照')
+    stop = float(plan_raw['makespan_min'])
+    if not math.isfinite(stop) or stop < 0:
+        raise SavedReportError('诊断停止时间无效')
+    allocation = AllocationResult(status=raw['status'], assignments=raw['assignments'],
+        schedules={aid: _schedule(row) for aid,row in raw['schedules'].items()},
+        makespan_min=raw.get('makespan_min'), objective=None,best_bound=None,
+        solver=raw['solver'],wall_seconds=raw.get('wall_seconds',0),travel={},
+        launch_assignments=raw.get('launch_assignments',{}))
+    schedule = replace(allocation, schedules={aid:_schedule(row) for aid,row in plan_raw['schedule'].items()})
+    movements = {}
+    for key, item in plan_raw['movements'].items():
+        poses = tuple(Pose(*p) for p in item['poses'])
+        numbers = [item['start_min'], item['end_min'], item['length_m'],
+                   *(v for p in poses for v in (p.x,p.y,p.heading_deg))]
+        if (item['aircraft_id'] not in scene.aircraft_by_id or not poses
+                or not all(math.isfinite(v) for v in numbers)
+                or item['start_min'] < 0 or item['end_min'] < item['start_min'] or item['length_m'] < 0
+                or item['kind'] not in {'recovery','recovery_tow','relocate','launch','support_transfer','prelaunch_transfer'}):
+            raise SavedReportError(f'诊断轨迹 {key} 无效')
+        movements[key] = PlannedMovement(item['aircraft_id'],item['kind'],item['start_min'],
+            item['end_min'],poses,item['length_m'],tuple(item['node_ids']),item.get('runway_id'),
+            **_movement_state(item))
+    tracks, fractions = {}, {}
+    for aid in plan_raw.get('known_takeoff_aircraft', []):
+        row = schedule.schedules[aid]
+        runway = next(r for r in scene.runways if r.id == row.runway_id)
+        tracks[aid], fractions[aid] = build_takeoff_track(runway)
+    if plan_raw.get('takeoff_tracks'):
+        tracks = {aid:tuple(Pose(*p) for p in poses) for aid,poses in plan_raw['takeoff_tracks'].items()}
+        fractions = dict(plan_raw['takeoff_roll_fraction'])
+    plan = MissionPlan(scene,allocation,schedule,movements,stop,False,
+        tuple(plan_raw.get('issues',())),0,0,diagnostic_only=True,
+        takeoff_tracks=tracks,takeoff_roll_fraction=fractions,
+        mobile_tracks=plan_raw.get('mobile_tracks', []),
+        wing_tasks=_wing_tasks(plan_raw),batch_context=plan_raw.get('batch_context', {}))
+    failure_raw = plan_raw.get('failure')
+    failure = None if not failure_raw else PlanBuildFailure(
+        tuple(tuple(p) for p in failure_raw['forbidden']), failure_raw['reason'],failure_raw['stage'])
+    return ScenarioReport(str(path),scene,allocation,plan,failure,None,None,(),1,0,
+        notes=tuple(data.get('notes',()))+('已加载失败诊断；未通过认证，未重新求解。',),
+        candidate_source='saved-diagnostic',execution=restore_execution(scene,data,raw,plan_raw))
 
 
 def _read(path: Path) -> dict:
@@ -47,13 +127,15 @@ def _schedule(raw: dict) -> AircraftSchedule:
     return row
 
 
-def load_saved_report(run_dir: str | Path) -> ScenarioReport:
+def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> ScenarioReport:
     """Restore real movement samples and *actual* schedule from a saved bundle.
 
     A geometric pass is not upgraded to a full BaseData resource pass. Vehicle
     limitations remain in metadata and the original attempt document.
     """
     run_dir = Path(run_dir).resolve()
+    if allow_failed and (run_dir / 'diagnostic_replay.json').exists():
+        return _load_diagnostic_report(run_dir / 'diagnostic_replay.json')
     attempt = _read(run_dir / 'attempt.json')
     if not attempt.get('geometric_plan_feasible'):
         raise SavedReportError('该任务没有通过飞机轨迹验证的已保存方案，请查看失败诊断。')
@@ -66,6 +148,7 @@ def load_saved_report(run_dir: str | Path) -> ScenarioReport:
     allocation_raw = _read(run_dir / f'{stem}_allocation.json')
     plan_raw = _read(run_dir / f'{stem}_plan.json')
     summary = _read(run_dir / f'{stem}_summary.json')
+    execution = restore_execution(scene,allocation_raw,plan_raw,summary)
     clearance_raw = _read(run_dir / f'{stem}_clearance.json')
     if not all(item.get('scenario') == stem for item in (allocation_raw, plan_raw, summary)):
         raise SavedReportError('保存文件的场景名称不一致')
@@ -124,15 +207,36 @@ def load_saved_report(run_dir: str | Path) -> ScenarioReport:
             aircraft_id=raw['aircraft_id'], kind=raw['kind'], start_min=raw['start_min'],
             end_min=raw['end_min'], poses=poses, length_m=raw['length_m'],
             node_ids=tuple(raw['node_ids']), runway_id=raw.get('runway_id'),
+            **_movement_state(raw),
         )
     tracks, fractions = {}, {}
     for aircraft in scene.fleet:
         if aircraft.launch_required:
             tracks[aircraft.id], fractions[aircraft.id] = build_takeoff_track(runways[actual[aircraft.id].runway_id])
+    if plan_raw.get('takeoff_tracks'):
+        tracks = {aid:tuple(Pose(*p) for p in poses) for aid,poses in plan_raw['takeoff_tracks'].items()}
+        fractions = dict(plan_raw['takeoff_roll_fraction'])
     plan = MissionPlan(scene, allocation, schedule, movements, makespan, True,
                        tuple(plan_raw.get('issues', ())), int(plan_raw.get('iterations', 0)),
                        float(summary.get('wall_seconds', 0)),
-                       takeoff_tracks=tracks, takeoff_roll_fraction=fractions)
+                       takeoff_tracks=tracks, takeoff_roll_fraction=fractions,
+                       mobile_tracks=plan_raw.get('mobile_tracks', []),
+                       wing_tasks=_wing_tasks(plan_raw),batch_context=plan_raw.get('batch_context', {}))
+    batch_mode = scene.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode') in {'batch','staged_batch'}
+    if batch_mode and not plan.batch_context:
+        raise SavedReportError('保存的整批计划缺少阶段与翼状态上下文')
+    if plan.batch_context or batch_mode:
+        if scene.metadata.get('motion_backend') == 'document_custom_v1':
+            from .custom_audit import audit_custom_execution
+            current = audit_custom_execution(plan)
+        elif scene.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode') == 'staged_batch':
+            from .staged_audit import audit_staged_plan
+            current = audit_staged_plan(plan)
+        else:
+            from .batch_audit import audit_batch_plan
+            current = audit_batch_plan(plan)
+        if current['status'] != 'PASS':
+            raise SavedReportError('保存批次未通过当前整批执行检查：' + '；'.join(current['issues'][:5]))
     audit_raw = summary['audit']
     audit = FrameAudit(**{f.name: (tuple(audit_raw[f.name]) if f.name == 'issues' else audit_raw[f.name])
                           for f in fields(FrameAudit) if f.name in audit_raw})
@@ -149,5 +253,5 @@ def load_saved_report(run_dir: str | Path) -> ScenarioReport:
         audit=audit, clearance=clearance, forbidden=tuple(tuple(p) for p in summary.get('forbidden', ())),
         attempts=int(summary['attempts']), wall_seconds=float(summary['wall_seconds']),
         notes=notes + ('已加载保存的审计结果，未重新求解；车辆调配认证状态见本次结果总览。',),
-        candidate_source='saved-result',
+        candidate_source='saved-result',execution=execution,
     )

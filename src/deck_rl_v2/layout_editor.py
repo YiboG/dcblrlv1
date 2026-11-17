@@ -16,6 +16,7 @@ from shapely.validation import explain_validity
 
 from .scenario import _parse_aircraft_types, load_scenario_v2
 from .layout_editor_io import build_unified_output, load_editor_document
+from .layout_input import DEFAULT_LAYOUT_INPUT
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT = ROOT / "configs" / "deck_v2_4ac.yaml"
@@ -24,7 +25,7 @@ OUTLINE_FIELDS = {"folded": "outline_points_m", "unfolded": "unfolded_outline_po
 
 
 class LayoutDocument:
-    """Edits a fully resolved scenario; source files remain untouched until save."""
+    """Edit geometry while retaining the source's complete business document."""
 
     def __init__(self, path):
         self.source = Path(path).resolve()
@@ -36,6 +37,10 @@ class LayoutDocument:
         self.json_template_path = None
         self.aircraft_type = next(iter(self.data["aircraft_types"]))
         self.wing_form = "folded"
+        self._initial_outlines = {
+            name: {field: copy.deepcopy(definition.get(field)) for field in OUTLINE_FIELDS.values()}
+            for name, definition in self.data["aircraft_types"].items()
+        }
 
     def select_aircraft(self, type_name, form="folded"):
         if type_name not in self.data["aircraft_types"] or form not in OUTLINE_FIELDS:
@@ -48,15 +53,22 @@ class LayoutDocument:
         Missing legacy outlines preview the same rectangle used by geometry;
         merely viewing the preview never changes the document.
         """
-        definition = self.data["aircraft_types"][type_name or self.aircraft_type]
+        type_name = type_name or self.aircraft_type
+        definition = self.data["aircraft_types"][type_name]
         form = form or self.wing_form
-        raw = definition.get(OUTLINE_FIELDS[form])
+        field = OUTLINE_FIELDS[form]
+        raw = definition.get(field)
         if not raw and form == "unfolded":
+            field = OUTLINE_FIELDS["folded"]
             raw = definition.get("outline_points_m")
         if not raw:
             length = definition["length_m"]
             width = (definition.get("unfolded_span_m") or definition["width_m"]) if form == "unfolded" else definition["width_m"]
             raw = [[-length/2, -width/2], [length/2, -width/2], [length/2, width/2], [-length/2, width/2]]
+        if raw != self._initial_outlines[type_name][field]:
+            # Preserve indices while a drag temporarily overlaps two vertices.
+            # Only legacy source closures/duplicates are hidden from editing.
+            return [list(p[:2]) for p in raw]
         points = []
         for point in raw:
             xy = list(point[:2])
@@ -189,6 +201,63 @@ class LayoutDocument:
             slots[str(member)]["index"] = index
         return len(self.data["slots"]) - 1
 
+    def add_keypoint(self, point_id, kind, corridor, pose):
+        """Add a routing point while keeping its semantic metadata explicit."""
+        point_id = str(point_id).strip()
+        kind = str(kind).strip()
+        corridor = str(corridor).strip()
+        if not point_id:
+            raise ValueError("通道／回收点编号不能为空")
+        if any(str(item["id"]) == point_id for item in self.data.get("keypoints", ())):
+            raise ValueError(f"通道／回收点编号 {point_id} 已存在")
+        if kind not in ("corridor_vertex", "recovery_entry", "recovery_route_node"):
+            raise ValueError("点类型只能是 corridor_vertex、recovery_entry 或 recovery_route_node")
+        if kind in ("corridor_vertex", "recovery_route_node") and not corridor:
+            raise ValueError("通道顶点和回收航路线节点需要填写所属通道")
+        if kind == "recovery_entry" and point_id != "recovery_entry":
+            raise ValueError("回收入口的编号必须为 recovery_entry，以便算法识别")
+        if kind == "recovery_entry" and any(item.get("kind") == "recovery_entry" for item in self.data["keypoints"]):
+            raise ValueError("每个布局只能有一个回收入口；请编辑现有 recovery_entry")
+        try:
+            values = [float(value) for value in pose]
+        except (TypeError, ValueError):
+            raise ValueError("坐标和朝向必须是数字") from None
+        if len(values) != 3 or not all(math.isfinite(value) for value in values):
+            raise ValueError("请输入有限的 X、Y 和朝向")
+        point = {"id": point_id, "kind": kind, "pose": [round(values[0], 4), round(values[1], 4), values[2] % 360]}
+        if corridor:
+            point["corridor"] = corridor
+        self.checkpoint()
+        self.data["keypoints"].append(point)
+        return len(self.data["keypoints"]) - 1
+
+    def add_runway(self, runway_id, pose=None):
+        """Add a launch point; unified inputs bind it to an existing site."""
+        runway_id = str(runway_id).strip()
+        if not runway_id:
+            raise ValueError("起飞点编号不能为空")
+        if any(str(item["id"]) == runway_id for item in self.data.get("runways", ())):
+            raise ValueError(f"起飞点 {runway_id} 已存在")
+        template = copy.deepcopy(next(iter(self.data.get("runways", ())), {}))
+        if not template:
+            template = {"launch_duration_min": 1.0, "width_m": 6.0, "takeoff_roll_m": 100.0, "climb_out_m": 100.0}
+        if self.unified_payload is not None:
+            slot = next((item for item in self.data["slots"] if str(item["id"]) == runway_id), None)
+            if slot is None:
+                raise ValueError("统一 JSON 的起飞点必须选择已有停机／保障阵位")
+            values = list(slot["pose"])
+        else:
+            try:
+                values = [float(value) for value in pose]
+            except (TypeError, ValueError):
+                raise ValueError("坐标和朝向必须是数字") from None
+            if len(values) != 3 or not all(math.isfinite(value) for value in values):
+                raise ValueError("请输入有限的 X、Y 和朝向")
+        template.update(id=runway_id, entry_pose=[round(values[0], 4), round(values[1], 4), values[2] % 360], heading_deg=values[2] % 360)
+        self.checkpoint()
+        self.data.setdefault("runways", []).append(template)
+        return len(self.data["runways"]) - 1
+
     def delete_slot(self, slot_id):
         if self.unified_payload is not None:
             raise ValueError("统一 JSON 的删除阵位需同步资源和所有批次引用，请先在原 JSON 中调整后重新打开。")
@@ -253,6 +322,8 @@ class LayoutDocument:
         for name, definition in self.data["aircraft_types"].items():
             for form, field in OUTLINE_FIELDS.items():
                 if not definition.get(field):
+                    if self.unified_payload is not None:
+                        errors.append(f"{name} {'折叠' if form == 'folded' else '展开'}飞机轮廓缺失；统一 JSON 需要完整的两种形态轮廓")
                     continue
                 label = f"{name} {'折叠' if form == 'folded' else '展开'}"
                 try:
@@ -327,6 +398,7 @@ class LayoutDocument:
 
 
 LAYERS = ("停机／保障阵位", "甲板轮廓", "舰岛轮廓", AIRCRAFT_LAYER, "行入口", "通道／回收点", "弹射入口")
+POSE_LAYERS = ("停机／保障阵位", "行入口", "通道／回收点", "弹射入口")
 
 
 class NewSlotDialog(simpledialog.Dialog):
@@ -393,6 +465,159 @@ class NewSlotDialog(simpledialog.Dialog):
             self.doc.prepare_slot(*self.pending)
         except (ValueError, TypeError) as exc:
             messagebox.showerror("无法新增阵位", str(exc), parent=self)
+            return False
+        return True
+
+    def apply(self):
+        self.result = self.pending
+
+
+class EditPointDialog(simpledialog.Dialog):
+    """Edit one named pose without making the point identity ambiguous."""
+
+    def __init__(self, parent, layer, name, pose):
+        self.layer = layer
+        self.name = name
+        self.pose = pose
+        self.fields = {}
+        self.result = None
+        super().__init__(parent, title=f"编辑{layer}")
+
+    def body(self, master):
+        ttk.Label(master, text=f"{self.layer}：{self.name}").grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=8, pady=(8, 5)
+        )
+        for row, (key, label, value) in enumerate(
+            zip(("x", "y", "heading"), ("X (m)", "Y (m)", "朝向 (°)"), list(self.pose[:3])), start=1
+        ):
+            ttk.Label(master, text=label).grid(row=row, column=0, sticky="w", padx=8, pady=5)
+            variable = self.fields[key] = tk.StringVar(value=f"{value:.4f}")
+            entry = ttk.Entry(master, textvariable=variable, width=25)
+            entry.grid(row=row, column=1, sticky="ew", padx=8, pady=5)
+            if row == 1:
+                first = entry
+        ttk.Label(
+            master, text="编号及业务属性保持不变；朝向会规范化到 0°–360°。",
+            foreground="#64748b", wraplength=330,
+        ).grid(row=4, column=0, columnspan=2, sticky="w", padx=8, pady=(4, 10))
+        return first
+
+    def validate(self):
+        try:
+            values = [float(self.fields[key].get()) for key in ("x", "y", "heading")]
+        except ValueError:
+            messagebox.showerror("坐标错误", "请输入 X、Y 和朝向的有限数字", parent=self)
+            return False
+        if not all(math.isfinite(value) for value in values):
+            messagebox.showerror("坐标错误", "请输入 X、Y 和朝向的有限数字", parent=self)
+            return False
+        self.result = values
+        return True
+
+
+class NewKeypointDialog(simpledialog.Dialog):
+    """Collect the routing metadata that makes a new deck point usable."""
+
+    def __init__(self, parent, doc):
+        self.doc = doc
+        self.fields = {}
+        self.result = None
+        super().__init__(parent, title="新增通道／回收点")
+
+    def body(self, master):
+        defaults = {"id": "K_NEW", "kind": "corridor_vertex", "corridor": "new_lane", "x": "0", "y": "0", "heading": "0"}
+        labels = (("id", "点编号"), ("kind", "点类型"), ("corridor", "所属通道"),
+                  ("x", "X (m)"), ("y", "Y (m)"), ("heading", "朝向 (°)"))
+        first = None
+        for row, (key, label) in enumerate(labels):
+            ttk.Label(master, text=label).grid(row=row, column=0, sticky="w", padx=8, pady=5)
+            variable = self.fields[key] = tk.StringVar(value=defaults[key])
+            if key == "kind":
+                widget = ttk.Combobox(master, textvariable=variable,
+                                      values=("corridor_vertex", "recovery_route_node", "recovery_entry"), state="readonly", width=23)
+            else:
+                widget = ttk.Entry(master, textvariable=variable, width=25)
+            widget.grid(row=row, column=1, sticky="ew", padx=8, pady=5)
+            if first is None:
+                first = widget
+        ttk.Label(master, text="通道顶点和回收航路线节点必须指定所属通道；回收入口每个布局只能有一个。",
+                  foreground="#64748b", wraplength=340).grid(row=len(labels), column=0, columnspan=2,
+                                                                padx=8, pady=(4, 10), sticky="w")
+        return first
+
+    def validate(self):
+        try:
+            self.pending = (
+                self.fields["id"].get(), self.fields["kind"].get(), self.fields["corridor"].get(),
+                [float(self.fields[key].get()) for key in ("x", "y", "heading")],
+            )
+            # Validate without changing the document.
+            point_id, kind, corridor, pose = self.pending
+            if not point_id.strip() or kind not in ("corridor_vertex", "recovery_entry", "recovery_route_node"):
+                raise ValueError("请填写唯一编号并选择点类型")
+            if kind in ("corridor_vertex", "recovery_route_node") and not corridor.strip():
+                raise ValueError("通道顶点和回收航路线节点需要填写所属通道")
+            if kind == "recovery_entry" and point_id != "recovery_entry":
+                raise ValueError("回收入口编号必须为 recovery_entry")
+            if not all(math.isfinite(value) for value in pose):
+                raise ValueError("请输入有限的 X、Y 和朝向")
+        except ValueError as exc:
+            messagebox.showerror("无法新增通道／回收点", str(exc), parent=self)
+            return False
+        return True
+
+    def apply(self):
+        self.result = self.pending
+
+
+class NewRunwayDialog(simpledialog.Dialog):
+    """Create a launch point without breaking unified site/resource links."""
+
+    def __init__(self, parent, doc):
+        self.doc = doc
+        self.fields = {}
+        self.result = None
+        super().__init__(parent, title="新增起飞点")
+
+    def body(self, master):
+        existing = {str(item["id"]) for item in self.doc.data.get("runways", ())}
+        candidates = [str(item["id"]) for item in self.doc.data["slots"] if str(item["id"]) not in existing]
+        if self.doc.unified_payload is not None:
+            ttk.Label(master, text="选择已有阵位").grid(row=0, column=0, sticky="w", padx=8, pady=5)
+            self.fields["id"] = tk.StringVar(value=candidates[0] if candidates else "")
+            box = ttk.Combobox(master, textvariable=self.fields["id"], values=candidates, state="readonly", width=25)
+            box.grid(row=0, column=1, sticky="ew", padx=8, pady=5)
+            ttk.Label(master, text="统一 JSON 会把该阵位设为起飞点，并按现有 R_TO 资源模板新增一项起飞资源。\n位置和朝向与阵位共用；请先在“停机／保障阵位”中调整位置。若任务已限制可选起飞点，仍需在业务输入中把该阵位加入对应 aircrafts.eligibleFlightSites。",
+                      foreground="#64748b", wraplength=360).grid(row=1, column=0, columnspan=2, padx=8, pady=(4, 10), sticky="w")
+            self.candidates = candidates
+            return box
+        defaults = {"id": "CAT_NEW", "x": "0", "y": "0", "heading": "0"}
+        first = None
+        for row, (key, label) in enumerate((("id", "起飞点编号"), ("x", "X (m)"), ("y", "Y (m)"), ("heading", "朝向 (°)"))):
+            ttk.Label(master, text=label).grid(row=row, column=0, sticky="w", padx=8, pady=5)
+            self.fields[key] = tk.StringVar(value=defaults[key])
+            entry = ttk.Entry(master, textvariable=self.fields[key], width=25)
+            entry.grid(row=row, column=1, sticky="ew", padx=8, pady=5)
+            if first is None:
+                first = entry
+        return first
+
+    def validate(self):
+        try:
+            point_id = self.fields["id"].get().strip()
+            if not point_id:
+                raise ValueError("起飞点编号不能为空")
+            if self.doc.unified_payload is not None:
+                if point_id not in self.candidates:
+                    raise ValueError("请选择未作为起飞点的已有阵位")
+                self.pending = (point_id, None)
+            else:
+                pose = [float(self.fields[key].get()) for key in ("x", "y", "heading")]
+                if not all(math.isfinite(value) for value in pose):
+                    raise ValueError("请输入有限的 X、Y 和朝向")
+                self.pending = (point_id, pose)
+        except ValueError as exc:
+            messagebox.showerror("无法新增起飞点", str(exc), parent=self)
             return False
         return True
 
@@ -477,13 +702,20 @@ class LayoutEditor(tk.Toplevel):
     def _build(self):
         bar = ttk.Frame(self, padding=10)
         bar.pack(fill="x")
+        actions = ttk.Frame(bar)
+        actions.pack(fill="x")
         for label, command in (("打开…", self.open), ("保存", self.save), ("另存为…", lambda: self.save(True)),
                                ("导出统一 JSON…", self.export_json),
                                ("撤销", lambda: self.history(False)), ("重做", lambda: self.history(True)),
                                ("检查布局", self.check), ("适应窗口", self.fit)):
-            ttk.Button(bar, text=label, command=command).pack(side="left", padx=3)
-        ttk.Label(bar, text="吸附步长(m)").pack(side="left", padx=(18, 4))
-        ttk.Combobox(bar, textvariable=self.snap, values=("0", "0.1", "0.5", "1"), width=6).pack(side="left")
+            ttk.Button(actions, text=label, command=command).pack(side="left", padx=3)
+        options = ttk.Frame(bar)
+        options.pack(fill="x", pady=(5, 0))
+        ttk.Label(options, text="吸附步长(m)").pack(side="left", padx=(3, 4))
+        self.snap_box = ttk.Combobox(options, textvariable=self.snap, values=("0", "0.1", "0.5", "1"), width=6)
+        self.snap_box.pack(side="left")
+        self.status_label = ttk.Label(self, textvariable=self.status, padding=10, anchor="w")
+        self.status_label.pack(side="bottom", fill="x")
         body = ttk.Panedwindow(self, orient="horizontal")
         body.pack(fill="both", expand=True, padx=10)
         left = ttk.Frame(body, padding=6)
@@ -493,28 +725,31 @@ class LayoutEditor(tk.Toplevel):
         box.bind("<<ComboboxSelected>>", lambda e: self.change_layer())
         self.aircraft_controls = ttk.Frame(left)
         ttk.Label(self.aircraft_controls, text="机型 / 机翼形态").pack(anchor="w")
-        self.aircraft_box = ttk.Combobox(self.aircraft_controls, textvariable=self.aircraft_choice,
-                                        values=list(self.doc.data["aircraft_types"]), state="readonly", width=23)
-        self.aircraft_box.pack(fill="x", pady=3)
-        self.wing_box = ttk.Combobox(self.aircraft_controls, textvariable=self.wing_choice,
-                                    values=("折叠", "展开"), state="readonly", width=23)
-        self.wing_box.pack(fill="x", pady=3)
+        aircraft_row = ttk.Frame(self.aircraft_controls)
+        aircraft_row.pack(fill="x", pady=3)
+        self.aircraft_box = ttk.Combobox(aircraft_row, textvariable=self.aircraft_choice,
+                                        values=list(self.doc.data["aircraft_types"]), state="readonly", width=15)
+        self.aircraft_box.pack(side="left", fill="x", expand=True, padx=(0, 3))
+        self.wing_box = ttk.Combobox(aircraft_row, textvariable=self.wing_choice,
+                                    values=("折叠", "展开"), state="readonly", width=6)
+        self.wing_box.pack(side="left")
         for control in (self.aircraft_box, self.wing_box):
             control.bind("<<ComboboxSelected>>", lambda e: self.change_aircraft())
         table = ttk.Frame(left)
         self.object_table = table
         table.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(table, columns=("x", "y"), show="tree headings", height=10, selectmode="browse")
+        self.tree = ttk.Treeview(table, columns=("x", "y", "heading"), show="tree headings", height=2, selectmode="browse")
         self.tree.heading("#0", text="对象／顶点")
         self.tree.column("#0", width=98)
-        for key in ("x", "y"):
-            self.tree.heading(key, text=f"{key.upper()} (m)")
+        for key, label in (("x", "X (m)"), ("y", "Y (m)"), ("heading", "朝向 (°)")):
+            self.tree.heading(key, text=label)
             self.tree.column(key, width=67, anchor="e")
         self.tree.pack(side="left", fill="both", expand=True)
         scrollbar = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
         scrollbar.pack(side="right", fill="y")
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.bind("<<TreeviewSelect>>", self.tree_select)
+        self.tree.bind("<Double-1>", self.open_point_editor)
         self.coordinate_entries = []
         for label, variable in zip(("X (m)", "Y (m)", "朝向 (°)"), self.coords):
             row = ttk.Frame(left)
@@ -533,19 +768,30 @@ class LayoutEditor(tk.Toplevel):
             button.pack(side="left", fill="x", expand=True, padx=1)
             self.rotation_buttons[degrees] = button
         ttk.Button(left, text="应用坐标／朝向", command=self.apply).pack(fill="x", pady=5)
+        self.edit_point_button = ttk.Button(left, text="编辑选中点…", command=self.open_point_editor, state="disabled")
+        self.edit_point_button.pack(fill="x", pady=(0, 3))
+        point_actions = ttk.Frame(left)
+        point_actions.pack(fill="x", pady=3)
+        self.new_keypoint_button = ttk.Button(point_actions, text="新增通道／回收点…", command=self.new_keypoint)
+        self.new_keypoint_button.pack(side="left", fill="x", expand=True, padx=(0, 2))
+        self.new_runway_button = ttk.Button(point_actions, text="新增起飞点…", command=self.new_runway)
+        self.new_runway_button.pack(side="left", fill="x", expand=True, padx=(2, 0))
         slot_actions = ttk.Frame(left)
         slot_actions.pack(fill="x", pady=3)
         self.new_slot_button = ttk.Button(slot_actions, text="新增阵位…", command=self.new_slot)
         self.new_slot_button.pack(side="left", fill="x", expand=True, padx=(0, 2))
         self.delete_slot_button = ttk.Button(slot_actions, text="删除阵位", command=self.delete_selected_slot, state="disabled")
         self.delete_slot_button.pack(side="left", fill="x", expand=True, padx=(2, 0))
-        self.insert_vertex_button = ttk.Button(left, text="在选中顶点后插入中点", command=self.insert)
-        self.insert_vertex_button.pack(fill="x", pady=3)
-        self.delete_vertex_button = ttk.Button(left, text="删除选中顶点", command=self.delete)
-        self.delete_vertex_button.pack(fill="x", pady=3)
+        vertex_actions = ttk.Frame(left)
+        vertex_actions.pack(fill="x", pady=3)
+        self.insert_vertex_button = ttk.Button(vertex_actions, text="插入中点", command=self.insert)
+        self.insert_vertex_button.pack(side="left", fill="x", expand=True, padx=(0, 2))
+        self.delete_vertex_button = ttk.Button(vertex_actions, text="删除顶点", command=self.delete)
+        self.delete_vertex_button.pack(side="left", fill="x", expand=True, padx=(2, 0))
         self.geometry_hint = tk.StringVar()
         ttk.Label(left, textvariable=self.geometry_hint, foreground="#64748b", wraplength=245).pack(anchor="w", pady=3)
-        ttk.Label(left, text="左键拖拽 · 滚轮缩放 · 右键平移\nQ / E：逆／顺时针 5°\nShift + Q / E：微调 1°\n0°向右，90°向上；Esc 取消拖动", foreground="#64748b").pack(anchor="w", pady=10)
+        self.interaction_hint = ttk.Label(left, foreground="#64748b")
+        self.interaction_hint.pack(anchor="w", pady=3)
         self.canvas = tk.Canvas(body, bg="#f1f5f9", highlightthickness=0)
         body.add(self.canvas, weight=1)
         self.canvas.bind("<Configure>", lambda e: self.draw())
@@ -555,13 +801,15 @@ class LayoutEditor(tk.Toplevel):
         self.canvas.bind("<MouseWheel>", self.zoom)
         self.canvas.bind("<Button-3>", lambda e: setattr(self, "pan", (e.x, e.y)))
         self.canvas.bind("<B3-Motion>", self.pan_view)
-        ttk.Label(self, textvariable=self.status, padding=10, anchor="w").pack(fill="x")
 
     def refresh(self):
         selected = self.selected
         self.tree.delete(*self.tree.get_children())
         for i, (name, pose, _) in enumerate(self.doc.objects(self.layer.get())):
-            self.tree.insert("", "end", iid=str(i), text=name, values=(f"{pose[0]:.3f}", f"{pose[1]:.3f}"))
+            heading = pose[2] if len(pose) > 2 else None
+            self.tree.insert("", "end", iid=str(i), text=name, values=(
+                f"{pose[0]:.3f}", f"{pose[1]:.3f}", "" if heading is None else f"{heading:.1f}",
+            ))
         if selected is not None and self.tree.exists(str(selected)):
             self.tree.selection_set(str(selected))
             self.tree.see(str(selected))
@@ -604,6 +852,9 @@ class LayoutEditor(tk.Toplevel):
     def projection(self):
         if self.view is None:
             points = self.doc.aircraft_outline() if self.layer.get() == AIRCRAFT_LAYER else self.doc.data["deck"]["polygon_m"]
+            if self.layer.get() == AIRCRAFT_LAYER:
+                other = "unfolded" if self.doc.wing_form == "folded" else "folded"
+                points += self.doc.aircraft_outline(form=other)
             xs, ys = [p[0] for p in points], [p[1] for p in points]
             scale = min(max(1, self.canvas.winfo_width() - 90) / max(1, max(xs) - min(xs)),
                         max(1, self.canvas.winfo_height() - 90) / max(1, max(ys) - min(ys)))
@@ -778,7 +1029,8 @@ class LayoutEditor(tk.Toplevel):
         return None
 
     def rotate_slot(self, degrees):
-        if self.layer.get() != "停机／保障阵位" or self.selected is None:
+        """Rotate any selected, orientable point (kept name for button callbacks)."""
+        if self.layer.get() not in POSE_LAYERS or self.selected is None:
             return False
         self.release()
         objects = self.doc.objects(self.layer.get())
@@ -790,7 +1042,10 @@ class LayoutEditor(tk.Toplevel):
         self.doc.set_pose(self.layer.get(), self.selected, [pose[0], pose[1], angle])
         self.refresh()
         self.tree_select()
-        self.status.set(f"阵位 {objects[self.selected][0]} 朝向 {angle:.1f}°；Q/E 旋转 5°，Shift+Q/E 微调 1°。")
+        self.status.set(
+            f"{self.layer.get()} {objects[self.selected][0]} 朝向 {angle:.1f}°；"
+            "Q/E 旋转 5°，Shift+Q/E 微调 1°。"
+        )
         return True
 
     def apply(self):
@@ -807,23 +1062,88 @@ class LayoutEditor(tk.Toplevel):
         except ValueError as exc:
             messagebox.showerror("坐标错误",str(exc),parent=self)
 
+    def open_point_editor(self, _event=None):
+        """Open an explicit editor for an existing named point.
+
+        Outline vertices continue to use the coordinate controls because they
+        have no heading.  Existing point IDs stay immutable here: row IDs,
+        corridor IDs, and runway IDs are referenced elsewhere in a layout.
+        """
+        if self.layer.get() not in POSE_LAYERS or self.selected is None:
+            return "break" if _event is not None else None
+        self.release()
+        name, pose, _ = self.doc.objects(self.layer.get())[self.selected]
+        dialog = EditPointDialog(self, self.layer.get(), name, pose)
+        if dialog.result is None:
+            return "break" if _event is not None else None
+        self.doc.checkpoint()
+        self.doc.set_pose(self.layer.get(), self.selected, dialog.result)
+        self.refresh()
+        self.tree_select()
+        self.status.set(f"已编辑{self.layer.get()} {name}；Ctrl+Z 可撤销。")
+        return "break" if _event is not None else None
+
+    def new_keypoint(self):
+        self.release()
+        dialog = NewKeypointDialog(self, self.doc)
+        if dialog.result is None:
+            return
+        try:
+            self.selected = self.doc.add_keypoint(*dialog.result)
+        except ValueError as exc:
+            messagebox.showerror("无法新增通道／回收点", str(exc), parent=self)
+            return
+        self.layer.set("通道／回收点")
+        self.refresh()
+        self.tree_select()
+        self.status.set("已新增通道／回收点；可拖拽或编辑坐标，保存后请重新运行路径检查。")
+
+    def new_runway(self):
+        self.release()
+        dialog = NewRunwayDialog(self, self.doc)
+        if dialog.result is None:
+            return
+        try:
+            self.selected = self.doc.add_runway(*dialog.result)
+        except ValueError as exc:
+            messagebox.showerror("无法新增起飞点", str(exc), parent=self)
+            return
+        self.layer.set("弹射入口")
+        self.refresh()
+        self.tree_select()
+        self.status.set("已新增起飞点；统一 JSON 会同时写入该阵位和 R_TO 起飞资源。若任务限制可选起飞点，请同步更新 eligibleFlightSites 后重新运行算法检查。")
+
     def update_slot_actions(self):
         layer = self.layer.get()
+        orientable = layer in POSE_LAYERS and self.selected is not None
         enabled = layer == "停机／保障阵位" and self.selected is not None and self.doc.unified_payload is None
         self.delete_slot_button.configure(state="normal" if enabled else "disabled")
         self.new_slot_button.configure(state="normal" if self.doc.unified_payload is None else "disabled")
+        self.new_keypoint_button.configure(state="normal" if layer == "通道／回收点" else "disabled")
+        has_new_runway_candidate = any(
+            str(slot["id"]) not in {str(runway["id"]) for runway in self.doc.data.get("runways", ())}
+            for slot in self.doc.data["slots"]
+        )
+        self.new_runway_button.configure(
+            state="normal" if layer == "弹射入口" and (self.doc.unified_payload is None or has_new_runway_candidate) else "disabled"
+        )
+        self.edit_point_button.configure(state="normal" if orientable else "disabled")
         for button in self.rotation_buttons.values():
-            button.configure(state="normal" if layer == "停机／保障阵位" and self.selected is not None else "disabled")
+            button.configure(state="normal" if orientable else "disabled")
         outline = layer in (AIRCRAFT_LAYER, "甲板轮廓", "舰岛轮廓")
         for button in (self.insert_vertex_button, self.delete_vertex_button):
             button.configure(state="normal" if outline and self.selected is not None else "disabled")
         self.coordinate_entries[2].configure(state="disabled" if outline else "normal")
+        if layer in POSE_LAYERS:
+            self.interaction_hint.configure(text="左键拖拽 · 滚轮缩放 · 右键平移\nQ / E：逆／顺时针 5°\nShift + Q / E：微调 1°\n0°向右，90°向上；Esc 取消拖动")
+        else:
+            self.interaction_hint.configure(text="左键拖拽顶点 · 滚轮缩放\n右键平移 · Esc 取消拖动" if outline else "左键拖拽 · 滚轮缩放\n右键平移 · Esc 取消拖动")
         if layer == AIRCRAFT_LAYER:
             self.aircraft_controls.pack(fill="x", pady=(0, 5), before=self.object_table)
             points = self.doc.aircraft_outline()
             length = max(p[0] for p in points) - min(p[0] for p in points)
             span = max(p[1] for p in points) - min(p[1] for p in points)
-            self.geometry_hint.set(f"轮廓长 {length:.3f} m，宽 {span:.3f} m。\n所有同机型飞机共用；扩大轮廓时自动扩充声明尺寸。")
+            self.geometry_hint.set(f"轮廓长 {length:.3f} m，宽 {span:.3f} m\n同机型共用；扩大时同步声明尺寸")
         else:
             self.aircraft_controls.pack_forget()
             self.geometry_hint.set("统一 JSON：阵位增删需同步业务定义和资源覆盖。" if self.doc.unified_payload is not None else "")
@@ -968,7 +1288,7 @@ def main():
     root = tk.Tk()
     root.withdraw()
     try:
-        editor = LayoutEditor(root, sys.argv[1] if len(sys.argv)>1 else DEFAULT)
+        editor = LayoutEditor(root, sys.argv[1] if len(sys.argv)>1 else DEFAULT_LAYOUT_INPUT)
     except Exception as exc:
         messagebox.showerror("布局编辑器", str(exc), parent=root)
         root.destroy()

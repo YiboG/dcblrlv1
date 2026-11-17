@@ -39,12 +39,35 @@ class ProgramOptions:
     include_images: bool = True
     write_viewer: bool = True
     write_figure: bool = True
-    two_phase: bool = True
+    two_phase: bool | None = None
+    algorithm: str | None = None
     rl_policy_path: str | None = None
     rl_candidate: bool = False
     rl_device: str = "cpu"
     rl_launch_actions: bool = False
     rl_dispatch_actions: bool = False
+    motion_backend: str = "legacy"
+
+    def __post_init__(self) -> None:
+        from .algorithms import algorithm_id
+        if self.motion_backend not in {'legacy','document_custom_v1'}:
+            raise ValueError('motion_backend must be legacy or document_custom_v1')
+        selected=algorithm_id(self.algorithm) if self.algorithm is not None else (
+            'document_control_search' if self.motion_backend=='document_custom_v1' else
+            'two_phase_cp' if self.two_phase is not False else 'single_phase_hybrid')
+        if self.algorithm is not None and self.two_phase is not None and bool(self.two_phase)!=(selected!='single_phase_hybrid'):
+            raise ValueError('algorithm与旧two_phase参数矛盾；请仅指定algorithm')
+        if self.motion_backend=='document_custom_v1' and self.two_phase is False:
+            raise ValueError('document_custom_v1 requires a compatible algorithm; two_phase=False矛盾')
+        if self.algorithm is not None and self.motion_backend=='document_custom_v1' and selected!='document_control_search':
+            raise ValueError('algorithm与motion_backend参数矛盾')
+        object.__setattr__(self,'algorithm',selected)
+        object.__setattr__(self,'motion_backend','document_custom_v1' if selected=='document_control_search' else 'legacy')
+        object.__setattr__(self,'two_phase',selected!='single_phase_hybrid')
+        if self.motion_backend not in {"legacy", "document_custom_v1"}:
+            raise ValueError("motion_backend must be legacy or document_custom_v1")
+        if self.motion_backend == "document_custom_v1" and not self.two_phase:
+            raise ValueError("document_custom_v1 requires the complete two-phase/batch workflow")
 
 
 @dataclass(frozen=True)
@@ -88,7 +111,8 @@ class ProgramRequest:
             include_images=bool(raw_options.get("include_images", True)),
             write_viewer=bool(raw_options.get("write_viewer", True)),
             write_figure=bool(raw_options.get("write_figure", True)),
-            two_phase=bool(raw_options.get("two_phase", True)),
+            two_phase=bool(raw_options['two_phase']) if 'two_phase' in raw_options else None,
+            algorithm=raw_options.get("algorithm"),
             rl_policy_path=(
                 None
                 if raw_options.get("rl_policy_path") is None
@@ -102,6 +126,7 @@ class ProgramRequest:
             rl_dispatch_actions=bool(
                 raw_options.get("rl_dispatch_actions", False)
             ),
+            motion_backend=str(raw_options.get("motion_backend", "legacy")),
         )
         relocations = payload.get("relocations") or ()
         if not isinstance(relocations, (list, tuple)):
@@ -149,11 +174,13 @@ class ProgramRequest:
                 "write_viewer": self.options.write_viewer,
                 "write_figure": self.options.write_figure,
                 "two_phase": self.options.two_phase,
+                "algorithm": self.options.algorithm,
                 "rl_policy_path": self.options.rl_policy_path,
                 "rl_candidate": self.options.rl_candidate,
                 "rl_device": self.options.rl_device,
                 "rl_launch_actions": self.options.rl_launch_actions,
                 "rl_dispatch_actions": self.options.rl_dispatch_actions,
+                "motion_backend": self.options.motion_backend,
             },
             "output_dir": self.output_dir,
             "relocations": list(self.relocations),
@@ -206,7 +233,9 @@ class ProgramResult:
         source = report.scenario.metadata.get("layout_input", {})
         return {
             "schema": self.schema,
+            "execution": __import__("deck_rl_v2.algorithms",fromlist=["execution_record"]).execution_record(report),
             "scenario": report.scenario.name,
+            "motion_backend": report.scenario.metadata.get("motion_backend", "legacy"),
             "input": {key: source[key] for key in ("source_path", "source_sha256", "batch_id", "layout_id") if key in source},
             "feasible": report.feasible,
             "geometric_plan_feasible": report.feasible,
@@ -225,7 +254,10 @@ class ProgramResult:
             if plan is None
             else {
                 "valid": plan.valid,
+                "diagnostic_only": getattr(plan, 'diagnostic_only', False),
                 "makespan_min": plan.makespan_min,
+                "batch_context": plan.batch_context,
+                "wing_operation_count": len(plan.wing_tasks),
                 "iterations": plan.iterations,
                 "issues": list(plan.issues),
             },
@@ -235,6 +267,7 @@ class ProgramResult:
                 sorted(report.allocation.launch_assignments.items())
             ),
             "parking_mode": (
+                "batch" if plan is not None and plan.batch_context else
                 "two-phase"
                 if any(
                     schedule.launch_slot_id is not None
@@ -260,9 +293,8 @@ class DeckProgram:
         self.scenario = scenario
         self.scenario_path = scenario_path
         self.options = options or ProgramOptions()
-        self.output_dir = Path(
-            output_dir or f"output/v2/{scenario.name}"
-        )
+        from datetime import datetime
+        self.output_dir = Path(output_dir or f"output/v2/{scenario.name}_{self.options.algorithm}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}")
         self.report: ScenarioReport | None = None
         self.result: ProgramResult | None = None
         self.contingency_notes: tuple[str, ...] = ()
@@ -319,112 +351,27 @@ class DeckProgram:
     def run(self) -> ProgramResult:
         from .execution_input import prepare_execution_scenario
 
-        self.scenario = prepare_execution_scenario(self.scenario)
-        if self.contingency_entries:
-            if not self.options.two_phase:
-                raise ValueError(
-                    "contingencies are supported in two-phase mode only"
-                )
-            from .contingencies import solve_with_contingencies
-
-            baseline, notes = solve_with_contingencies(
-                self.scenario,
-                self.contingency_entries,
-                scenario_path=self.scenario_path,
-                time_limit_seconds=self.options.time_limit_seconds,
-                seed=self.options.seed,
-            )
-            self.contingency_notes = tuple(notes)
-            self.scenario = baseline.scenario
-            self.report = baseline
-            paths = export_report(
-                self.report,
-                self.output_dir,
-                dt_min=self.options.dt_min,
-            )
-            if self.options.write_figure:
-                paths["figure"] = write_layout_svg(
-                    self.report,
-                    self.output_dir / f"{self.scenario.name}_layout.svg",
-                    include_images=self.options.include_images,
-                )
-            if self.options.write_viewer and self.report.plan is not None:
-                paths["viewer"] = write_viewer(
-                    self.report,
-                    self.output_dir / f"{self.scenario.name}_viewer.html",
-                    svg_path=paths.get("figure"),
-                    dt_min=self.options.dt_min,
-                )
-            paths["result"] = self.output_dir / f"{self.scenario.name}_program.json"
-            self.result = ProgramResult(self.report, paths)
-            paths["result"].write_text(
-                json.dumps(self.result.to_dict(), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            if self.report.plan is not None:
-                self._simulator = DeckSimulatorV2(self.report.plan)
-            return self.result
-        if self.options.two_phase:
-            baseline = solve_two_phase_scenario(
-                self.scenario,
-                scenario_path=self.scenario_path,
-                time_limit_seconds=self.options.time_limit_seconds,
-                seed=self.options.seed,
-            )
-            if self.options.rl_candidate:
-                if not self.options.rl_policy_path:
-                    raise ValueError(
-                        "rl_candidate requires options.rl_policy_path"
-                    )
-                if (
-                    self.options.rl_dispatch_actions
-                    and self.options.rl_launch_actions
-                ):
-                    raise ValueError(
-                        "rl_dispatch_actions and rl_launch_actions are exclusive"
-                    )
-                if self.options.rl_dispatch_actions:
-                    from .rl.dispatch import load_policy as load_dispatch_policy
-                    from .rl.integration import solve_with_dispatch_candidate
-
-                    policy, _ = load_dispatch_policy(
-                        self.options.rl_policy_path,
-                        device=self.options.rl_device,
-                    )
-                    baseline = solve_with_dispatch_candidate(
-                        self.scenario,
-                        baseline,
-                        policy,
-                        scenario_path=self.scenario_path,
-                        device=self.options.rl_device,
-                    )
-                else:
-                    from .rl.integration import solve_with_rl_candidate
-                    from .rl.policy import load_policy
-
-                    policy, _ = load_policy(
-                        self.options.rl_policy_path,
-                        device=self.options.rl_device,
-                    )
-                    baseline = solve_with_rl_candidate(
-                        self.scenario,
-                        baseline,
-                        policy,
-                        scenario_path=self.scenario_path,
-                        device=self.options.rl_device,
-                        launch_actions=self.options.rl_launch_actions,
-                    )
-            self.report = baseline
-        else:
-            if self.options.rl_candidate:
-                raise ValueError("rl_candidate is only available in two-phase mode")
-            self.report = solve_scenario(
-                self.scenario,
-                scenario_path=self.scenario_path,
-                time_limit_seconds=self.options.time_limit_seconds,
-                seed=self.options.seed,
-                max_repairs=self.options.max_repairs,
-            )
+        from .algorithms import solve_with_algorithm,validate_selection,UnsupportedAlgorithmError,export_rejection
+        try:
+            validate_selection(self.scenario,self.options.algorithm)
+            if self.contingency_entries or self.options.rl_candidate or self.options.rl_dispatch_actions or self.options.rl_launch_actions:
+                raise UnsupportedAlgorithmError(self.scenario,self.options.algorithm,
+                    '特情/RL会改变所选搜索策略，尚未注册为独立算法；请清除这些覆盖项')
+            if self.options.algorithm=='document_control_search':
+                from .custom_config import prepare_custom_scenario
+                self.scenario=prepare_custom_scenario(self.scenario)
+            self.scenario=prepare_execution_scenario(self.scenario)
+            algorithm_options={}
+            if self.options.algorithm=='single_phase_hybrid':
+                algorithm_options['max_repairs']=self.options.max_repairs
+            elif self.options.max_repairs!=3:
+                raise UnsupportedAlgorithmError(self.scenario,self.options.algorithm,
+                    '旧max_repairs选项仅适用于单阶段混合搜索，不能覆盖当前算法的内部策略')
+            self.report=solve_with_algorithm(self.scenario,algorithm=self.options.algorithm,
+                scenario_path=self.scenario_path,time_limit_seconds=self.options.time_limit_seconds,seed=self.options.seed,**algorithm_options)
+        except UnsupportedAlgorithmError as error:
+            export_rejection(error,self.output_dir)
+            raise
         if self.contingency_notes:
             # Surface the applied contingencies in the same diagnostics list
             # integrators already read, so the result explains itself.

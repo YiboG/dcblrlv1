@@ -42,6 +42,8 @@ def audit_support_jobs(plan) -> dict[str, Any]:
     unspecified-resource assumption. Fixed-resource reservations use instance
     IDs, never a global pooled DEV capacity.
     """
+    from .staged_audit import is_staged
+    staged = is_staged(plan)
     base = _base(plan)
     jobs = {str(job['id']): job for job in base['job']}
     resources = {str(r['id']): r for r in base['fixres']}
@@ -100,6 +102,8 @@ def audit_support_jobs(plan) -> dict[str, Any]:
                 start, end, site = row.launch_start_min, row.launch_end_min, row.runway_id
             else:
                 start, end, site = row.task_starts.get(jid), row.task_ends.get(jid), row.slot_id
+                if staged and jid == 'W_UNFOLD':
+                    site = row.launch_slot_id
             if start is None or end is None:
                 issues.append(f'{aircraft.id}/{jid}: missing actual times')
                 continue
@@ -109,18 +113,22 @@ def audit_support_jobs(plan) -> dict[str, Any]:
                 continue
             if abs(end - start - float(job['mtime'])) > EPS:
                 issues.append(f'{aircraft.id}/{jid}: duration {end-start} differs from mtime={job["mtime"]}')
-            if not launch and start < row.recovery_end_min - EPS:
+            arrival = row.recovery_end_min
+            if staged and not launch:
+                movement = plan.movement(aircraft.id, 'prelaunch_transfer' if jid == 'W_UNFOLD' else 'support_transfer')
+                arrival = movement.end_min if movement else math.inf
+            if not launch and start < arrival - EPS:
                 issues.append(f'{aircraft.id}/{jid}: starts before support-site arrival')
             if not launch:
-                departure = getattr(row, 'relocation_start_min', None)
+                departure = row.launch_move_start_min if staged and jid == 'W_UNFOLD' else getattr(row, 'relocation_start_min', None)
                 if departure is None:
                     departure = getattr(row, 'launch_move_start_min', None)
                 if departure is not None and end > departure + EPS:
                     issues.append(f'{aircraft.id}/{jid}: support continues after departing its resource site')
-            if launch and getattr(row, 'launch_slot_id', None) not in (None, site):
+            if launch and not staged and getattr(row, 'launch_slot_id', None) not in (None, site):
                 issues.append(f'{aircraft.id}/{jid}: launch resource site differs from actual launch staging site')
             requirements = [str(v) for v in job['vneedResTypes'] if v]
-            if not requirements:
+            if not requirements and not (plan.batch_context and jid in {'W_FOLD', 'W_UNFOLD'}):
                 assumption = f'{jid}: BaseData leaves resource requirements unspecified; reserve no additional resource.'
                 if assumption not in assumptions:
                     assumptions.append(assumption)
@@ -229,84 +237,16 @@ def audit_mobile_resources(plan, mobile_tracks: list[dict] | None = None) -> dic
     initial = {rid: dict(siteID=r['cspos'], location=sites[r['cspos']]['location'])
                for rid, r in vehicles.items()}
     relocations = [m for m in plan.movements.values() if m.kind == 'relocate']
-    if not relocations:
-        return dict(status='PASS', issues=[], initial_positions=initial,
-                    tracks=[], note='No aircraft relocation requires a tractor in this actual plan.')
     if mobile_tracks is None:
         mobile_tracks = getattr(plan, 'mobile_tracks', None)
-    if not mobile_tracks:
+    if not mobile_tracks and relocations:
         return dict(status='NOT_IMPLEMENTED', initial_positions=initial, tracks=[],
                     issues=['Actual aircraft relocation exists, but no explicit tractor empty/tow trajectories were planned. Initial locations and empty-travel availability are unverified.'])
-    issues, coverage = [], {}
-    radius = plan.scenario.tow_collision_radius_m
-    if radius <= 0:
-        return dict(status='NOT_IMPLEMENTED', issues=['No positive tractor footprint radius configured.'], initial_positions=initial, tracks=mobile_tracks)
-    deck = Polygon(plan.scenario.deck_polygon)
-    island = Polygon(plan.scenario.island_polygon)
-    simulator = DeckSimulatorV2(plan)
-    for rid, resource in vehicles.items():
-        location = initial[rid]['location']
-        previous = Pose(location['x'], location['y'], location['angle'])
-        free = 0.0
-        for track in sorted((t for t in mobile_tracks if str(t['resourceID']) == rid), key=lambda t: t['startMin']):
-            poses = [Pose(*p) for p in track.get('poses', ())]
-            start, end = float(track['startMin']), float(track['endMin'])
-            if not poses or end < start or start < free - EPS:
-                issues.append(f'{rid}: invalid or overlapping vehicle track')
-                continue
-            if math.hypot(poses[0].x - previous.x, poses[0].y - previous.y) > EPS:
-                issues.append(f'{rid}: vehicle teleports before track at {start}')
-            length = sum(math.hypot(b.x-a.x, b.y-a.y) for a,b in zip(poses,poses[1:]))
-            speed = float(resource.get('speed', 0))
-            if speed <= 0 or length > speed * (end-start) * 60 + EPS:
-                issues.append(f'{rid}: track exceeds declared speed (explicit m/s interpretation)')
-            own = track.get('aircraftID') if track['kind'] == 'tow' else None
-            if own:
-                actual = next((m for m in relocations if m.aircraft_id == own), None)
-                if actual is None or abs(actual.start_min-start)>EPS or abs(actual.end_min-end)>EPS:
-                    issues.append(f'{rid}/{own}: tow times do not match actual relocation')
-                else:
-                    definition = plan.scenario.aircraft_types[plan.scenario.aircraft_by_id[own].type_name]
-                    offset = .5 * definition.outline_length_m
-                    expected = [(p.x+offset*math.cos(math.radians(p.heading_deg)),
-                                 p.y+offset*math.sin(math.radians(p.heading_deg))) for p in actual.poses]
-                    if len(expected)!=len(poses) or any(math.hypot(x-p.x,y-p.y)>EPS for (x,y),p in zip(expected,poses)):
-                        issues.append(f'{rid}/{own}: tow trajectory does not follow the aircraft nose')
-                    coverage[own] = coverage.get(own,0)+1
-            elif track['kind'] != 'empty':
-                issues.append(f'{rid}: unknown vehicle track kind')
-            for index, pose in enumerate(poses):
-                footprint = (Polygon([(pose.x-radius,pose.y-radius),(pose.x+radius,pose.y-radius),
-                                      (pose.x+radius,pose.y+radius),(pose.x-radius,pose.y+radius)])
-                             if plan.scenario.tow_collision_shape == 'square'
-                             else Point(pose.x,pose.y).buffer(radius))
-                if not deck.covers(footprint.buffer(plan.scenario.clearance_m*.5)) or footprint.distance(island)<plan.scenario.clearance_m-EPS:
-                    issues.append(f'{rid}: footprint violates deck/island clearance')
-                    break
-                time = start+(end-start)*index/max(1,len(poses)-1)
-                frame = simulator.frame_at(time)
-                for aid,item in frame.aircraft.items():
-                    if aid==own or item.x is None:
-                        continue
-                    kind = plan.scenario.type_name_for(aid)
-                    shape = aircraft_polygon(plan.scenario.aircraft_types[kind], Pose(item.x,item.y,item.heading_deg or 0),
-                                             form=collision_form_for_state(item.state,plan.scenario.collision_wings,wings=item.wings))
-                    if footprint.distance(shape)<plan.scenario.clearance_m-EPS:
-                        issues.append(f'{rid}: collides with {aid} at {time}')
-                        break
-            previous, free = poses[-1], end
-    unknown = {str(t['resourceID']) for t in mobile_tracks} - set(vehicles)
-    if unknown:
-        issues.append(f'Unknown mobile resource IDs: {sorted(unknown)}')
-    for movement in relocations:
-        if coverage.get(movement.aircraft_id,0)!=1:
-            issues.append(f'{movement.aircraft_id}: relocation must have exactly one tractor')
-    # Discrete tracks alone cannot certify the inter-sample swept footprint or
-    # cross-tractor dynamic clearance. Keep this separate from proved failure.
-    return dict(status='FAIL' if issues else 'NOT_IMPLEMENTED', issues=issues,
-                initial_positions=initial, tracks=mobile_tracks,
-                assumptions=['BaseData moveres.speed is interpreted as m/s for this audit.'],
-                limitations=['Continuous swept clearance and pairwise tractor-track collision audit are not implemented; sampled-only success is not a full execution PASS.'])
+    from .mobile_dispatch import audit_mobile_dispatch
+    result = audit_mobile_dispatch(plan, mobile_tracks or [])
+    result['initial_positions'] = initial
+    return result
+
 
 
 def audit_site_interference(plan) -> dict[str, Any]:
@@ -319,6 +259,8 @@ def audit_site_interference(plan) -> dict[str, Any]:
 
 def audit_site_occupancy(plan) -> dict[str, Any]:
     """Check actual same-site occupancy, independent of declared exclusions."""
+    from .staged_audit import is_staged
+    staged = is_staged(plan)
     scene = plan.scenario
     if 'layout_input' not in scene.metadata:
         return dict(status='PASS', issues=[], occupancy=[], conflicts=[],
@@ -344,6 +286,23 @@ def audit_site_occupancy(plan) -> dict[str, Any]:
         row = plan.schedule.schedules.get(aircraft.id)
         if row is None:
             issues.append(f'{aircraft.id}: no actual schedule for site-occupancy audit')
+            continue
+        if staged:
+            support_move = plan.movement(aircraft.id, 'support_transfer')
+            pre_move = plan.movement(aircraft.id, 'prelaunch_transfer')
+            final_move = plan.movement(aircraft.id, 'launch')
+            if not support_move or not pre_move or not final_move:
+                issues.append(f'{aircraft.id}: missing actual stage transfers for site occupancy')
+                continue
+            # Derive the recovery site from its actual physical endpoint. A
+            # replay-context claim alone is not occupancy evidence.
+            recovery = sorted((m for m in plan.movements.values() if m.aircraft_id == aircraft.id and m.kind in {'recovery','recovery_tow'}), key=lambda m:m.end_min)
+            recovery_site = next((s.id for s in scene.slots if recovery and recovery[-1].poses
+                and math.hypot(s.pose.x-recovery[-1].poses[-1].x,s.pose.y-recovery[-1].poses[-1].y)<1e-5), None)
+            occupy(aircraft.id,recovery_site,'recovery_parking',row.recovery_end_min,support_move.start_min)
+            occupy(aircraft.id,row.slot_id,'support',support_move.end_min,pre_move.start_min)
+            occupy(aircraft.id,row.launch_slot_id,'prelaunch_parking',pre_move.end_min,final_move.start_min)
+            occupy(aircraft.id,row.runway_id,'takeoff',final_move.end_min,row.launch_end_min)
             continue
         support_end = makespan
         if aircraft.launch_required:
@@ -418,15 +377,33 @@ def audit_recovery_intervals(plan) -> dict[str, Any]:
 
 
 def audit_basedata_plan(scenario, plan, mobile_tracks=None) -> dict[str, Any]:
+    if getattr(plan, 'diagnostic_only', False):
+        return {'status': 'NOT_RUN', 'issues': ['失败诊断轨迹不作为完整执行审计结果']}
+    if scenario.metadata.get('motion_backend') == 'document_custom_v1':
+        from .custom_audit import audit_custom_business
+        return audit_custom_business(plan)
     if scenario.metadata.get('basedata') != plan.scenario.metadata.get('basedata'):
         raise ValueError('Audit scenario and plan do not reference the same BaseData')
     support = audit_support_jobs(plan)
-    mobile = audit_mobile_resources(plan, mobile_tracks)
+    batch = None
+    batch_mode = scenario.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode') == 'batch'
+    from .staged_audit import is_staged
+    if plan.batch_context or batch_mode or is_staged(plan):
+        if is_staged(plan):
+            from .staged_audit import audit_staged_plan
+            batch = audit_staged_plan(plan)
+        else:
+            from .batch_audit import audit_batch_plan
+            batch = audit_batch_plan(plan)
+        mobile = batch.get('mobile_execution', {
+            'status': 'NOT_IMPLEMENTED', 'issues': ['Batch tractor continuity audit is unavailable.']})
+    else:
+        mobile = audit_mobile_resources(plan, mobile_tracks)
     sites = audit_site_occupancy(plan)
     declarations = audit_site_interference(plan)
     recoveries = audit_recovery_intervals(plan)
-    statuses = (support['status'], mobile['status'], sites['status'], recoveries['status'])
+    statuses = (support['status'], mobile['status'], sites['status'], recoveries['status']) + ((batch['status'],) if batch else ())
     status = ('FAIL' if 'FAIL' in statuses else
               'PASS' if all(value == 'PASS' for value in statuses) else 'NOT_IMPLEMENTED')
     return dict(status=status, jobs=support, mobile=mobile, sites=sites,
-                site_interference=declarations, recoveries=recoveries)
+                site_interference=declarations, recoveries=recoveries, batch=batch)

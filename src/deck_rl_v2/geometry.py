@@ -59,6 +59,12 @@ def aircraft_polygon(
     *,
     form: str = "folded",
 ) -> Polygon:
+    if form == 'transition':
+        # Any planar projection during a hinge fold is conservatively enclosed
+        # by the convex envelope of both declared end-state silhouettes.
+        polygon = aircraft_polygon(aircraft_type, pose, form='folded').union(
+            aircraft_polygon(aircraft_type, pose, form='unfolded')).convex_hull
+        return polygon.buffer(margin_m, join_style='round', cap_style='round') if margin_m > 0 else polygon
     points_source = aircraft_type.outline_points(form)
     if points_source:
         points = _rotated_outline(points_source, pose)
@@ -101,6 +107,10 @@ def collision_form_for_state(
     *,
     wings: str | None = None,
 ) -> str:
+    if collision_wings == 'stateful':
+        if wings not in {'folded', 'unfolded', 'transition'}:
+            raise ValueError('stateful collision requires explicit folded/unfolded/transition wings')
+        return wings
     if wings == "unfolded" and state in {"parked", "support", "static"}:
         return "unfolded"
     if collision_wings == "unfolded" and state in {

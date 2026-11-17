@@ -17,7 +17,7 @@ try {
         $moduleArgs = @('-m', $module)
         if ($Scene) {
             $scenePath = (Resolve-Path -LiteralPath $Scene -ErrorAction Stop).Path
-            if (-not (Test-Path -LiteralPath $scenePath -PathType Leaf)) { throw 'Scene must be a YAML file.' }
+            if (-not (Test-Path -LiteralPath $scenePath -PathType Leaf)) { throw 'Scene must be a layout JSON or YAML file.' }
             $moduleArgs += $scenePath
         }
     } else {

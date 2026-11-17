@@ -55,11 +55,14 @@ def test_applied_deck_aircraft_appear_on_the_deck_immediately(monkeypatch) -> No
     """Applying the dialog must redraw the deck, not wait for a solve."""
 
     tk = pytest.importorskip("tkinter")
-    from deck_rl_v2.gui import DeckDemoGUI
+    from deck_rl_v2.gui import DeckDemoGUI, HISTORICAL_SCENARIOS, SCENARIOS
     from tkinter import messagebox
     def unexpected_error(title, message, **kwargs):
         pytest.fail(f"unexpected GUI error: {title}: {message}")
     monkeypatch.setattr(messagebox, "showerror", unexpected_error)
+    # Directory discovery exposes only that directory's inputs. Register the
+    # legacy fixture explicitly so this test exercises the historical dialog.
+    legacy_label = "历史 YAML · 4 机（4ac）"
 
     try:
         root = tk.Tk()
@@ -68,9 +71,10 @@ def test_applied_deck_aircraft_appear_on_the_deck_immediately(monkeypatch) -> No
     root.withdraw()
     try:
         app = DeckDemoGUI(root)
+        monkeypatch.setitem(SCENARIOS, legacy_label, HISTORICAL_SCENARIOS[legacy_label])
         # This regression exercises the historical dialog's R105 slot. New
         # sessions default to the unified 29-slot input instead of this YAML.
-        app.scenario_var.set("历史 YAML · 4 机（4ac）")
+        app.scenario_var.set(legacy_label)
         root.update()
         app._preview()
         root.update()

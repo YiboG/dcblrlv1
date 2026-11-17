@@ -14,10 +14,13 @@ import json
 from pathlib import Path
 from typing import Any
 
+from deck_rl.domain import Pose
+
 from .figure import aircraft_image_box, aircraft_image_manifest, write_layout_svg
 from .labels import STATE_LABELS, TASK_LABELS
 from .pipeline import ScenarioReport
 from .simulator import DeckSimulatorV2
+from .geometry import aircraft_polygon
 
 _AIRCRAFT_COLORS = [
     "#dc2626", "#2563eb", "#16a34a", "#ea580c", "#7c3aed",
@@ -34,20 +37,40 @@ _MOVING_STATES = {
 }
 
 
+def _has_mobile_display(plan):
+    if plan is None:
+        return False
+    mode = plan.scenario.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode')
+    return bool(plan.mobile_tracks or mode == 'rolling_serial')
+
+
 def _frames(report: ScenarioReport, dt_min: float | None) -> tuple[list[dict], float]:
     plan = report.plan
     if plan is None:
         return [], 0.0
     scenario = report.scenario
     step = scenario.dt_min if dt_min is None else dt_min
+    if dt_min is None and _has_mobile_display(plan) and not plan.mobile_tracks:
+        # Long serial missions need a compact display timeline. Certification
+        # and exported physical frames retain their own original resolution.
+        step = max(step, .25)
     simulator = DeckSimulatorV2(plan)
     frames: list[dict] = []
 
     def append_frame(time_min: float) -> None:
         frame = simulator.frame_at(time_min)
+        mobile = {}
+        if _has_mobile_display(plan):
+            from .mobile_dispatch import mobile_resource_states, mobile_resource_footprint
+            for rid,state in mobile_resource_states(plan,time_min,simulator=simulator).items():
+                pose=state['pose']
+                mobile[rid]={'x':pose.x,'y':pose.y,'h':pose.heading_deg,
+                    'kind':state['kind'],'aircraftID':state['aircraftID'],
+                    'outline':[[round(x,5),round(y,5)] for x,y in mobile_resource_footprint(scenario,pose).exterior.coords[:-1]]}
         frames.append(
             {
                 "t": round(time_min, 4),
+                "mobile": mobile,
                 "aircraft": {
                     aircraft_id: {
                         "state": item.state,
@@ -57,6 +80,8 @@ def _frames(report: ScenarioReport, dt_min: float | None) -> tuple[list[dict], f
                         "slot": item.slot_id,
                         "runway": item.runway_id,
                         "task": item.task,
+                        "wings": item.wings,
+                        "wing_progress": getattr(item, 'wing_progress', None),
                     }
                     for aircraft_id, item in frame.aircraft.items()
                 },
@@ -172,7 +197,16 @@ def write_viewer(
         aircraft_id: _AIRCRAFT_COLORS[index % len(_AIRCRAFT_COLORS)]
         for index, aircraft_id in enumerate(aircraft_ids)
     }
+    from .algorithms import execution_record, execution_label
     payload = {
+        "execution": execution_record(report),
+        "execution_label": execution_label(report),
+        "stateful_wings": scenario.collision_wings == 'stateful',
+        "transition_outlines": {
+            name: [[x, y] for x, y in aircraft_polygon(kind, Pose(0, 0, 0), form='transition').exterior.coords[:-1]]
+            for name, kind in scenario.aircraft_types.items()
+        } if scenario.collision_wings == 'stateful' else {},
+        "batch_context": report.plan.batch_context if report.plan else {},
         "scenario": scenario.name,
         "makespan_min": makespan,
         "minx": minx,
@@ -202,6 +236,9 @@ def write_viewer(
         "types": _type_assets(report),
         "tow_radius_m": scenario.tow_collision_radius_m,
         "tow_shape": scenario.tow_collision_shape,
+        "mobile_dispatch": _has_mobile_display(report.plan),
+        "mobile_resources": [str(r['id']) for r in scenario.metadata.get('basedata',{}).get('moveres',[])
+                             if r['type']=='R015'] if _has_mobile_display(report.plan) else [],
         "moving_states": sorted(_MOVING_STATES),
         "unfolded_states": [
             "recovering",
@@ -220,7 +257,8 @@ def write_viewer(
     template = _TEMPLATE
     html = (
         template.replace("__TITLE__", f"{scenario.name} 回放")
-        .replace("__NAME__", scenario.name)
+        .replace("__NAME__", ('【失败诊断：未通过认证】' if not report.feasible else '') + scenario.name
+                 + (' — ' + '；'.join(report.plan.issues) if report.plan and report.plan.diagnostic_only else ''))
         .replace("__SLIDER_MAX__", str(max(0, len(frames) - 1)))
         .replace("__SVG__", svg_text)
         .replace("__DATA__", data)
@@ -258,10 +296,11 @@ _TEMPLATE = """<!doctype html>
 <body>
 <header>
   <h1>__NAME__：最终布局与固定步长回放</h1>
-  <div class="hint">背景是最终计划（阵位、轨迹、甘特图）。播放层按帧绘制飞机图片、折叠轮廓与牵引车：
-  图片机身长度按真实折叠轮廓定标，机翼是展开示意，碰撞以折叠轮廓为准。
-  最后时刻只保留仍在甲板上的飞机图片，已放飞飞机不显示。</div>
+  <div class="hint">背景是最终计划（阵位、轨迹、甘特图）。飞机按碰撞使用的折叠/展开轮廓绘制。
+  有独立车辆调度时，所有牵引车（含空闲车辆）按真实位置、占用轮廓和空驶/接驳/牵引/脱离状态回放；
+  历史结果无车辆轨迹时仅保留机鼻牵引占用示意。已放飞飞机不显示。</div>
 </header>
+<div class="hint" id="algorithmExecution"></div>
 <div class="controls">
   <button id="play">播放</button>
   <button id="first">初始</button>
@@ -281,9 +320,11 @@ const slider = document.getElementById('slider');
 const timeLabel = document.getElementById('time');
 const stateLabel = document.getElementById('state');
 const summaryLabel = document.getElementById('summary');
+document.getElementById('algorithmExecution').textContent=DATA.execution_label;
 const playButton = document.getElementById('play');
 const dynamicLayer = document.getElementById('dynamic-layer');
 const actors = {};
+const mobileActors = {};
 
 function node(name, attrs) {
   const element = document.createElementNS(SVGNS, name);
@@ -319,6 +360,22 @@ for (const id of DATA.aircraft) {
   group.appendChild(title);
   dynamicLayer.appendChild(group);
   actors[id] = {group, image, silhouette, tractor, dot, label, title, info, typeName};
+}
+
+if (DATA.mobile_dispatch) {
+  document.querySelectorAll('[data-resource-initial], [data-mobile-initial], [data-mobile-resource-initial]')
+    .forEach(element => { element.style.display = 'none'; });
+  for (const rid of DATA.mobile_resources) {
+    const group = node('g', {'data-dynamic-mobile-resource': rid});
+    const body = node('polygon', {'fill': '#f59e0b', 'fill-opacity': '0.9',
+      'stroke': '#92400e', 'stroke-width': '1'});
+    const label = node('text', {'font-size': '6', 'fill': '#92400e',
+      'stroke': '#fff', 'stroke-width': '1.5', 'paint-order': 'stroke'});
+    const title = node('title');
+    group.appendChild(body); group.appendChild(label); group.appendChild(title);
+    dynamicLayer.appendChild(group);
+    mobileActors[rid] = {group, body, label, title};
+  }
 }
 
 function projectX(x) { return DATA.margin + (x - DATA.minx) * DATA.scale; }
@@ -385,7 +442,7 @@ function render(index) {
     const heading = item.h || 0.0;
     const moving = DATA.moving_states.indexOf(item.state) >= 0;
     const staticForm = DATA.static_forms[id];
-    const unfolded = staticForm
+    const unfolded = DATA.stateful_wings ? item.wings !== 'folded' : staticForm
       ? staticForm === 'unfolded'
       : DATA.unfolded_states.indexOf(item.state) >= 0;
     const px = projectX(item.x), py = projectY(item.y);
@@ -394,7 +451,9 @@ function render(index) {
       const width = (
         unfolded ? actor.info.width_unfolded_m : actor.info.width_m
       ) * DATA.scale;
-      const outline = unfolded ? actor.info.outline_unfolded : actor.info.outline_folded;
+      const outline = item.wings === 'transition' && DATA.stateful_wings
+        ? DATA.transition_outlines[actor.typeName]
+        : unfolded ? actor.info.outline_unfolded : actor.info.outline_folded;
       actor.image.setAttribute(
         'href', unfolded ? actor.info.href_unfolded : actor.info.href_folded
       );
@@ -410,7 +469,7 @@ function render(index) {
       actor.silhouette.setAttribute('fill', color);
       actor.silhouette.setAttribute('fill-opacity', '0.8');
       actor.silhouette.setAttribute('stroke-width', moving ? '1.7' : '1.2');
-      if (item.state === 'relocating') {
+      if (item.state === 'relocating' && !DATA.mobile_dispatch) {
         actor.tractor.setAttribute('d', tractorShape(actor.info, item.x, item.y, heading));
         actor.tractor.style.display = '';
       } else {
@@ -428,6 +487,21 @@ function render(index) {
     const stateText = DATA.state_labels[item.state] || item.state;
     actor.title.textContent = `${id} ${stateText}${task ? ' ' + task : ''} ${item.slot || ''}`;
     if (moving) stateLabel.textContent = `${id} ${stateText}${task ? ' ' + task : ''}`;
+  }
+  const operationLabels = {idle: '空闲', empty: '空驶', couple: '接驳', tow: '牵引', uncouple: '脱离'};
+  for (const rid of DATA.mobile_resources) {
+    const actor = mobileActors[rid];
+    const item = (frame.mobile || {})[rid];
+    if (!item) { actor.group.style.display = 'none'; continue; }
+    actor.group.style.display = '';
+    actor.body.setAttribute('points', item.outline.map(([x,y]) =>
+      `${projectX(x).toFixed(2)},${projectY(y).toFixed(2)}`).join(' '));
+    actor.label.setAttribute('x', (projectX(item.x) + 5).toFixed(2));
+    actor.label.setAttribute('y', (projectY(item.y) + 8).toFixed(2));
+    const operation = operationLabels[item.kind] || item.kind;
+    actor.label.textContent = `${rid} ${operation}`;
+    actor.title.textContent = `牵引车 ${rid} ${operation}${item.aircraftID ? ' ' + item.aircraftID : ''}`;
+    if (item.kind !== 'idle') stateLabel.textContent += `；${rid} ${operation}`;
   }
 }
 

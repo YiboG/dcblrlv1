@@ -10,11 +10,13 @@ build only for the candidate that is actually returned.
 
 from __future__ import annotations
 
+from .algorithms import algorithm_entry, execution_record
+
 import csv
 import json
 import math
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -71,6 +73,7 @@ class ScenarioReport:
     #: Deadline attainment of the final plan; ``None`` when no aircraft carries
     #: a launch deadline.
     deadlines: Any = None
+    execution: dict[str, Any] = field(default_factory=dict)
 
     @property
     def feasible(self) -> bool:
@@ -88,6 +91,7 @@ class ScenarioReport:
         return None if self.plan is None else self.plan.makespan_min
 
 
+@algorithm_entry('single_phase_hybrid')
 def solve_scenario(
     scenario: ScenarioV2,
     *,
@@ -96,6 +100,7 @@ def solve_scenario(
     seed: int = 7,
     max_repairs: int = 3,
     progress: Callable[[str], None] | None = None,
+    algorithm: str = 'single_phase_hybrid',
 ) -> ScenarioReport:
     """Solve one scenario and audit the replayed trajectory."""
 
@@ -155,7 +160,7 @@ def solve_scenario(
         scenario_path=scenario_path,
         scenario=scenario,
         allocation=allocation,
-        plan=plan if isinstance(plan, MissionPlan) else None,
+        plan=plan if isinstance(plan, MissionPlan) else plan.partial_plan if isinstance(plan, PlanBuildFailure) else None,
         failure=plan if isinstance(plan, PlanBuildFailure) else None,
         audit=audit,
         clearance=clearance,
@@ -189,6 +194,9 @@ def audit_plan(
     on-deck aircraft and every footprint against the deck and island.
     """
 
+    if scenario.metadata.get('motion_backend') == 'document_custom_v1':
+        from .custom_audit import audit_custom_frames
+        return audit_custom_frames(plan, dt_min=dt_min)
     issues = list(plan.issues)
     _check_movement_endpoints(scenario, plan, issues)
     for aircraft in scenario.fleet:
@@ -222,7 +230,7 @@ def audit_plan(
         frames += 1
         final_states = {key: item.state for key, item in frame.aircraft.items()}
         key = tuple(
-            (aircraft_id, item.x, item.y, item.heading_deg)
+            (aircraft_id, item.x, item.y, item.heading_deg, item.state, item.wings)
             for aircraft_id, item in sorted(frame.aircraft.items())
         )
         if key == previous_key:
@@ -254,6 +262,17 @@ def audit_plan(
         if state != expected:
             issues.append(f"{aircraft.id}: final state {state!r}, expected {expected!r}")
 
+    batch_mode = scenario.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode') in {'batch','staged_batch'}
+    if (plan.batch_context or batch_mode) and not plan.diagnostic_only:
+        mode = scenario.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode')
+        if mode == 'staged_batch':
+            from .staged_audit import audit_staged_plan
+            batch = audit_staged_plan(plan)
+        else:
+            from .batch_audit import audit_batch_plan
+            batch = audit_batch_plan(plan)
+        issues.extend(batch['issues'])
+
     return FrameAudit(
         frames=frames,
         moved_frames=moved_frames,
@@ -278,7 +297,7 @@ def _frame_gap(
             continue
         type_name = scenario.type_name_for(aircraft_id)
         pose = Pose(item.x, item.y, item.heading_deg or 0.0)
-        if item.state == "relocating":
+        if item.state == "relocating" and not scenario.collision_wings == 'stateful':
             footprint = tow_footprint(
                 scenario.aircraft_types[type_name],
                 pose,
@@ -295,10 +314,11 @@ def _frame_gap(
                     wings=item.wings,
                 ),
             )
-        if item.state not in {"takeoff_roll", "climb_out"} and not deck.covers(footprint):
+        airborne = item.state == 'climb_out' or (scenario.collision_wings != 'stateful' and item.state == 'takeoff_roll')
+        if not airborne and not deck.covers(footprint):
             return None, f"{aircraft_id} leaves the deck"
         if (
-            item.state not in {"takeoff_roll", "climb_out"}
+            not airborne
             and island.distance(footprint) < clearance - 1e-6
         ):
             return None, f"{aircraft_id} is closer than {clearance:g} m to the island"
@@ -319,6 +339,10 @@ def _check_movement_endpoints(
     plan: MissionPlan,
     issues: list[str],
 ) -> None:
+    if plan.batch_context:
+        # Batch recovery may contain taxi and attached-tow legs. The independent
+        # batch audit checks the whole physical chain against source endpoints.
+        return
     node_poses: dict[str, Pose] = {"recovery_entry": _recovery_entry_pose(scenario)}
     for slot in scenario.slots:
         node_poses[f"slot:{slot.id}"] = slot.pose
@@ -327,6 +351,9 @@ def _check_movement_endpoints(
     for movement in plan.movements.values():
         if not movement.poses:
             issues.append(f"{movement.kind}:{movement.aircraft_id}: empty path")
+            continue
+        if not movement.node_ids or any(n not in node_poses for n in (movement.node_ids[0], movement.node_ids[-1])):
+            issues.append(f"{movement.kind}:{movement.aircraft_id}: unknown path endpoint node")
             continue
         start_node = movement.node_ids[0]
         goal_node = movement.node_ids[-1]
@@ -360,10 +387,28 @@ def _heading_delta(left: float, right: float) -> float:
 
 
 def export_report(report: ScenarioReport, output_dir: str | Path, *, dt_min: float | None = None) -> dict[str, Path]:
-    """Write allocation, plan, frames CSV, clearance JSON and summary JSON."""
+    """Write allocation, candidate/diagnostic plan, frames and audit summaries."""
+    if report.plan is None:
+        from .mission import diagnostic_plan
+        report.plan = (report.failure.partial_plan if report.failure else None) or diagnostic_plan(
+            report.scenario, report.allocation,
+            reason=report.failure.reason if report.failure else '; '.join(report.notes) or '求解失败，未生成轨迹')
 
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
+    if report.execution and report.scenario.metadata.get('layout_input',{}).get('source_payload'):
+        from .basedata_benchmark import _write_execution_snapshot
+        from .layout_input import layout_to_scenario_dict
+        selected=report.scenario.metadata['layout_input']
+        snapshot=out/'execution_scenario.yaml'
+        if not snapshot.exists():
+            _write_execution_snapshot(report.scenario,layout_to_scenario_dict(selected['source_payload'],
+                batch_id=selected['batch_id'],layout_id=selected['layout_id']),snapshot)
+        attempt=out/'attempt.json'
+        if not attempt.exists():
+            _write_json(attempt,dict(geometric_plan_feasible=report.feasible,
+                source_sha256=selected['source_sha256'],execution=execution_record(report),
+                status='GEOMETRIC_PLAN_PASSED' if report.feasible else 'PLAN_FAILED'))
     stem = report.scenario.name
     paths = {
         "allocation": out / f"{stem}_allocation.json",
@@ -379,6 +424,17 @@ def export_report(report: ScenarioReport, output_dir: str | Path, *, dt_min: flo
     _write_json(paths["summary"], _summary_payload(report, paths))
     if report.plan is not None:
         write_frames_csv(paths["frames"], report, dt_min=dt_min)
+        source = report.scenario.metadata.get('layout_input', {})
+        if report.plan.diagnostic_only and source.get('source_payload'):
+            paths['diagnostic'] = out / 'diagnostic_replay.json'
+            _write_json(paths['diagnostic'], {
+                'execution': execution_record(report),
+                'input': source['source_payload'], 'batch_id': source['batch_id'],
+                'motion_backend': report.scenario.metadata.get('motion_backend', 'legacy'),
+                'layout_id': source['layout_id'], 'source_path': source.get('source_path'),
+                'allocation': _allocation_payload(report), 'plan': _plan_payload(report),
+                'notes': list(report.notes),
+            })
     return paths
 
 
@@ -407,6 +463,8 @@ def write_frames_csv(
                 "slot_id",
                 "runway_id",
                 "task",
+                "wings",
+                "wing_progress",
                 "min_separation_m",
             ]
         )
@@ -431,6 +489,8 @@ def write_frames_csv(
                         item.slot_id or "",
                         item.runway_id or "",
                         item.task or "",
+                        item.wings,
+                        "" if getattr(item, 'wing_progress', None) is None else item.wing_progress,
                         "" if frame.min_separation_m is None else f"{frame.min_separation_m:.4f}",
                     ]
                 )
@@ -439,6 +499,7 @@ def write_frames_csv(
 def _allocation_payload(report: ScenarioReport) -> dict[str, Any]:
     allocation = report.allocation
     return {
+        "execution": execution_record(report),
         "scenario": report.scenario.name,
         "scenario_path": report.scenario_path,
         "status": allocation.status,
@@ -496,6 +557,7 @@ def _plan_payload(report: ScenarioReport) -> dict[str, Any]:
     plan = report.plan
     if plan is None:
         return {
+            "execution": execution_record(report),
             "scenario": report.scenario.name,
             "feasible": False,
             "failure": {
@@ -510,8 +572,28 @@ def _plan_payload(report: ScenarioReport) -> dict[str, Any]:
             "notes": list(report.notes),
         }
     return {
+        "execution": execution_record(report),
         "scenario": report.scenario.name,
         "feasible": plan.valid,
+        "diagnostic_only": plan.diagnostic_only,
+        "mobile_tracks": plan.mobile_tracks,
+        "batch_context": plan.batch_context,
+        "wing_tasks": [
+            {"aircraft_id": task.aircraft_id, "operation": task.operation,
+             "start_min": task.start_min, "end_min": task.end_min,
+             "pose": [task.pose.x, task.pose.y, task.pose.heading_deg],
+             "from_form": task.from_form, "to_form": task.to_form,
+             "resource_ids": list(task.resource_ids), "predecessors": list(task.predecessors),
+             "task_id": task.task_id, "job_id": task.job_id}
+            for task in plan.wing_tasks
+        ],
+        "known_takeoff_aircraft": list(plan.takeoff_tracks),
+        "takeoff_tracks": {aid:[[p.x,p.y,p.heading_deg] for p in poses] for aid,poses in plan.takeoff_tracks.items()},
+        "takeoff_roll_fraction": dict(plan.takeoff_roll_fraction),
+        "failure": None if report.failure is None else {
+            'stage': report.failure.stage, 'reason': report.failure.reason,
+            'forbidden': [list(pair) for pair in report.failure.forbidden],
+        },
         "makespan_min": plan.makespan_min,
         "iterations": plan.iterations,
         "issues": list(plan.issues),
@@ -539,6 +621,11 @@ def _movement_payload(movement: PlannedMovement) -> dict[str, Any]:
         "length_m": movement.length_m,
         "node_ids": list(movement.node_ids),
         "runway_id": movement.runway_id,
+        "wing_form": movement.wing_form,
+        "motion_model": movement.motion_model,
+        "engine_on": movement.engine_on,
+        "tractor_id": movement.tractor_id,
+        "dynamics_trace": movement.dynamics_trace,
         "poses": [[pose.x, pose.y, pose.heading_deg] for pose in movement.poses],
     }
 
@@ -547,6 +634,7 @@ def _summary_payload(report: ScenarioReport, paths: dict[str, Path]) -> dict[str
     audit = report.audit
     plan = report.plan
     return {
+        "execution": execution_record(report),
         "scenario": report.scenario.name,
         "scenario_path": report.scenario_path,
         "aircraft_count": len(report.scenario.fleet),
@@ -571,6 +659,7 @@ def _summary_payload(report: ScenarioReport, paths: dict[str, Path]) -> dict[str
         else {
             "valid": plan.valid,
             "makespan_min": plan.makespan_min,
+            "batch_context": plan.batch_context,
             "iterations": plan.iterations,
             "issues": list(plan.issues),
         },

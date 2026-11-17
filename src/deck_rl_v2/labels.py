@@ -11,12 +11,18 @@ from __future__ import annotations
 # Canonical task keys: fuel / disarm / arm / ins.  ``inspection`` is accepted
 # only as a legacy alias by the scenario loader; it is never emitted.
 TASK_LABELS = {
+    "W_FOLD": "折叠机翼",
+    "W_UNFOLD": "展开机翼",
+    "wing_fold": "折叠机翼",
+    "wing_unfold": "展开机翼",
     "fuel": "加油",
     "disarm": "卸弹",
     "arm": "挂弹",
     "ins": "惯导对准",
 }
 TASK_SHORT_LABELS = {
+    "W_FOLD": "折叠",
+    "W_UNFOLD": "展开",
     "fuel": "加油",
     "disarm": "卸弹",
     "arm": "挂弹",
@@ -24,6 +30,8 @@ TASK_SHORT_LABELS = {
 }
 TASK_ORDER = ("fuel", "disarm", "arm", "ins")
 TASK_COLORS = {
+    "W_FOLD": "#a78bfa",
+    "W_UNFOLD": "#34d399",
     "fuel": "#fbbf24",
     "disarm": "#f87171",
     "arm": "#fb923c",
@@ -31,6 +39,8 @@ TASK_COLORS = {
 }
 
 STATE_LABELS = {
+    "folding": "折叠机翼",
+    "unfolding": "展开机翼",
     "off_deck": "甲板外",
     "recovering": "回收滑行",
     "parked": "停放",
@@ -96,6 +106,7 @@ STATUS_LABELS = {
     "not_feasible": "不可行",
 }
 SOLVER_LABELS = {
+    "batch-route-cp": "整批回收／保障／顺序放飞",
     "cp-sat-two-phase:OPTIMAL": "CP-SAT 两阶段（最优）",
     "cp-sat-two-phase:FEASIBLE": "CP-SAT 两阶段（可行）",
     "cp-sat-two-phase:INFEASIBLE": "CP-SAT 两阶段（不可行）",

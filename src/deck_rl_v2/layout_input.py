@@ -227,9 +227,15 @@ class _Catalogue:
                         _error(f"{prefix}.{field}", f"unknown job {other!r}")
                     if other == jid:
                         _error(f"{prefix}.{field}", "a job cannot reference itself")
-        self.unavailable_sites = {self.site(v, "unAaliSiteID") for v in
-                                  _strings(payload.get("unAaliSiteID", []), "unAaliSiteID")}
-        self.unavailable_resources = set(_strings(payload.get("unAaliResID", []), "unAaliResID"))
+        # Outages refer to concrete catalogue entities. Unlike the legacy
+        # location fields, site outages must use ssitesID, never a name/alias.
+        self.unavailable_sites = set(_strings(
+            payload.get("unAaliSiteID", []), "unAaliSiteID", allow_empty=False))
+        unknown_sites = self.unavailable_sites - set(self.sites)
+        if unknown_sites:
+            _error("unAaliSiteID", f"expected baseData.cursite.ssitesID; unknown site IDs {sorted(unknown_sites)}")
+        self.unavailable_resources = set(_strings(
+            payload.get("unAaliResID", []), "unAaliResID", allow_empty=False))
         unknown = self.unavailable_resources - (set(self.fixed) | set(self.mobile))
         if unknown:
             _error("unAaliResID", f"unknown resource IDs {sorted(unknown)}")
@@ -471,11 +477,32 @@ def layout_to_scenario_dict(
     geom = _object(base.get("geometry"), "baseData.geometry")
     for field in ("kinematics", "tow", "simulation"):
         _object(geom.get(field), f"baseData.geometry.{field}")
+    mode = geom['simulation'].get('scheduling_mode', 'two_phase')
+    if mode not in ('two_phase', 'rolling_serial', 'batch', 'staged_batch'):
+        _error('baseData.geometry.simulation.scheduling_mode', 'expected two_phase, rolling_serial, batch or staged_batch')
+    batch_mode = mode in ('batch', 'staged_batch')
+    staged_flow = None
+    if mode == 'staged_batch':
+        staged_flow = _object(geom.get('staged_flow'), 'baseData.geometry.staged_flow')
+        if staged_flow.get('schema') != 'four_stage_v1':
+            _error('baseData.geometry.staged_flow.schema', 'expected four_stage_v1')
+        for field in ('recovery_slot_ids', 'support_slot_ids', 'prelaunch_slot_ids'):
+            ids = _strings(staged_flow.get(field), f'baseData.geometry.staged_flow.{field}')
+            if not ids or len(ids) != len(set(ids)):
+                _error(f'baseData.geometry.staged_flow.{field}', 'expected nonempty distinct site IDs')
+            for sid in ids:
+                cat.site(sid, f'baseData.geometry.staged_flow.{field}')
+                if sid in cat.unavailable_sites:
+                    _error(f'baseData.geometry.staged_flow.{field}', f'site {sid} is unavailable')
+        final_jobs = _strings(staged_flow.get('final_support_jobs'), 'baseData.geometry.staged_flow.final_support_jobs')
+        if not final_jobs or len(final_jobs) != len(set(final_jobs)) or set(final_jobs) - set(cat.jobs):
+            _error('baseData.geometry.staged_flow.final_support_jobs', 'expected nonempty distinct known job IDs')
+        _flag(staged_flow.get('reuse_recovery_for_prelaunch'), 'baseData.geometry.staged_flow.reuse_recovery_for_prelaunch')
     for field in ("keypoints", "rows"):
         _array(geom.get(field), f"baseData.geometry.{field}")
     _require_zero(payload, (
         "timeIntervalLayout", "timeIntervalTransport", "timeIntervalDeparture",
-        "timeSpanEwingDeploy", "timeSpanEwingRetract", "timeSpanArrival",
+        *(('timeSpanEwingDeploy', 'timeSpanEwingRetract') if not batch_mode else ()), "timeSpanArrival",
         "timeSpanHelDeparture", "timeSpanHelArrival", "curTime", "sceEndTime",
     ), "")
     _require_zero(layout, ("time",), lp)
@@ -515,6 +542,8 @@ def layout_to_scenario_dict(
         resource["cspos"] = cat.site(resource["cspos"], "baseData.moveres.cspos")
     fixed = [{"id": str(r["id"]), "type": str(r["type"]), "slot_ids": r["zwids"]}
              for r in effective["fixres"]]
+    one_stop = geom.get('simulation', {}).get('one_stop_all_sites', False)
+    _flag(one_stop, 'baseData.geometry.simulation.one_stop_all_sites')
     slots = []
     support_ids, launch_ids = [], []
     for sid, site in cat.sites.items():
@@ -527,12 +556,23 @@ def layout_to_scenario_dict(
         actual_launch = bool(site.get("bIsToSite")) and any(r["type"] == "R_TO" and sid in r["slot_ids"] for r in fixed)
         roles = ["launch_staging"] if site.get("bIsToSite") else (
             ["recovery_slot", "support_slot"] if actual_support else ["relocation_target"])
+        if one_stop and actual_support:
+            roles = list(dict.fromkeys(roles + ['recovery_slot', 'support_slot']))
+        if staged_flow is not None:
+            roles = (["launch_staging"] if actual_launch else [])
+            for field, role in (('recovery_slot_ids', 'recovery_slot'),
+                                ('support_slot_ids', 'support_slot'),
+                                ('prelaunch_slot_ids', 'prelaunch_slot')):
+                if sid in staged_flow[field]:
+                    roles.append(role)
         if sid in cat.unavailable_sites:
             roles = ["unavailable"]
-        elif actual_launch:
-            launch_ids.append(sid)
-        elif actual_support:
-            support_ids.append(sid)
+        else:
+            if actual_launch:
+                launch_ids.append(sid)
+            if actual_support and (one_stop or not actual_launch or
+                                   (staged_flow is not None and sid in staged_flow['support_slot_ids'])):
+                support_ids.append(sid)
         slots.append({
             "id": sid, "pose": _location(site["location"], f"baseData.cursite[{sid}].location"),
             "zone": _identity(sg.get("zone"), f"baseData.cursite[{sid}].geometry.zone"),
@@ -555,6 +595,14 @@ def layout_to_scenario_dict(
             _points(tg.get(field), f"baseData.aircraft[{kind}].geometry.{field}")
         types[kind] = copy.deepcopy(tg)
     simulation = copy.deepcopy(geom["simulation"])
+    if simulation.get('collision_wings') == 'stateful' and not batch_mode:
+        _error('baseData.geometry.simulation.collision_wings','stateful requires batch scheduling')
+    if batch_mode and simulation.get('collision_wings') != 'stateful':
+        _error('baseData.geometry.simulation.collision_wings', 'batch scheduling requires explicit stateful wing geometry')
+    if 'ignore_tractor_collision' in simulation:
+        _flag(simulation['ignore_tractor_collision'],'baseData.geometry.simulation.ignore_tractor_collision')
+    if 'mobile_dispatch' in simulation:
+        _flag(simulation['mobile_dispatch'], 'baseData.geometry.simulation.mobile_dispatch')
     if "timeIntervalArrival" in payload:
         simulation["recovery_interval_min"] = _number(payload["timeIntervalArrival"], "timeIntervalArrival")
     start = _number(simulation.get("recovery_start_min", 0), "baseData.geometry.simulation.recovery_start_min")
@@ -596,7 +644,7 @@ def layout_to_scenario_dict(
     for ai, aircraft in enumerate(aircrafts):
         ap = f"{lp}.aircrafts[{ai}]"
         aid, kind = str(aircraft["sid"]), str(aircraft["stype"])
-        _require_zero(aircraft, ("vusableTimeIntervals", "postOrder"), ap)
+        _require_zero(aircraft, ("vusableTimeIntervals",) + (() if batch_mode else ('postOrder',)), ap)
         if aircraft.get("launchDeadlineMin") is not None:
             _unsupported(f"{ap}.launchDeadlineMin", "a hard takeoff deadline is not implemented consistently across V2 routes")
         selected = set(selected_jobs[aid])
@@ -680,7 +728,7 @@ def layout_to_scenario_dict(
         if aircraft.get("scurSite") not in (None, "") or aircraft.get("location") is not None:
             _error(f"{ap}.pointType", "pointType=0 is unplaced; a supplied current site/location would otherwise be lost")
         inbound_form = {"展开": "unfolded", "折叠": "folded", "unfolded": "unfolded", "folded": "folded", "": None}[aircraft.get("ewingStatus", "")]
-        if inbound_form is not None and inbound_form != simulation.get("collision_wings"):
+        if not batch_mode and inbound_form is not None and inbound_form != simulation.get("collision_wings"):
             _unsupported(f"{ap}.ewingStatus", f"the inbound wing form {inbound_form!r} differs from baseData.geometry.simulation.collision_wings={simulation.get('collision_wings')!r}; V2 uses a single movement collision form")
         order = int(aircraft.get("preOrder") or aircraft.get("recoveryOrder") or ai + 1)
         if aircraft.get("preOrder") and aircraft.get("recoveryOrder") and aircraft["preOrder"] != aircraft["recoveryOrder"]:
@@ -729,9 +777,47 @@ def layout_to_scenario_dict(
         fleet.append({"id": aid, "type": kind, "tasks": support, "recovery_order": order,
                       "arrival_time_min": arrival, "launch_required": launch_required,
                       "takeoff_time_min": takeoff, "launch_deadline_min": aircraft.get("launchDeadlineMin"),
-                      "priority": aircraft.get("priority", 0)})
+                      "priority": aircraft.get("priority", 0),
+                      "launch_order": _integer(aircraft.get('postOrder'),f'{ap}.postOrder',minimum=1) if batch_mode and launch_required else None})
     if not fleet:
         _unsupported(f"{lp}.aircrafts", "a static-only layout is preserved by the reader but V2 requires at least one active inbound aircraft")
+    if batch_mode:
+        launch_order = [a['launch_order'] for a in fleet if a['launch_required']]
+        if len(launch_order) != len(set(launch_order)):
+            _error(f'{lp}.aircrafts.postOrder','launch orders must be distinct')
+        if not all(a['launch_required'] for a in fleet):
+            _unsupported(f'{lp}.aircrafts.launchRequired', 'batch flow currently requires the complete batch to depart')
+        settings = _object(geom.get('batch'), 'baseData.geometry.batch')
+        if simulation.get('ignore_tractor_collision') is not True and not geom.get('custom_dynamics'):
+            _unsupported('baseData.geometry.simulation.ignore_tractor_collision', 'batch flow currently uses the explicitly requested zero-volume tractor model')
+        barriers = _object(settings.get('barriers'), 'baseData.geometry.batch.barriers')
+        for barrier in ('all_recovered_before_support', 'all_support_complete_before_launch'):
+            if barriers.get(barrier) is not True:
+                _error(f'baseData.geometry.batch.barriers.{barrier}', 'batch flow requires this stage barrier')
+        for field in ('tow_radius_m', 'tow_speed_mps'):
+            if field in settings:
+                _number(settings[field], f'baseData.geometry.batch.{field}', minimum=1e-9)
+        expected_order = [a['id'] for a in sorted(fleet, key=lambda a: a['launch_order'])]
+        if settings.get('launch_order', expected_order) != expected_order:
+            _error('baseData.geometry.batch.launch_order', 'conflicts with aircraft postOrder')
+        for jid in ('W_FOLD','W_UNFOLD'):
+            if jid not in cat.jobs or rules['required_resource_types'][jid] or rules['precedence'][jid]:
+                _error('baseData.job',f'batch requires resource-free, predecessor-free {jid}')
+            if any(jid not in a['tasks'] for a in fleet):
+                _error(f'{lp}.aircrafts.tasks', f'every batch aircraft requires explicit {jid}')
+        if staged_flow is not None:
+            for jid in staged_flow['final_support_jobs']:
+                if cat.jobs[jid].get('bifOccupy', False) or any(jid not in a['tasks'] for a in fleet):
+                    _error('baseData.geometry.staged_flow.final_support_jobs', 'final jobs must be selected support jobs for every active aircraft')
+            if simulation.get('one_stop_all_sites') is not False:
+                _error('baseData.geometry.simulation.one_stop_all_sites', 'staged_batch requires explicit separate stage sites')
+        for field, job, duration_field in (('timeSpanEwingRetract', 'W_FOLD', 'fold_duration_min'),
+                                           ('timeSpanEwingDeploy', 'W_UNFOLD', 'unfold_duration_min')):
+            duration = _number(cat.jobs[job]['mtime'], f'baseData.job[{job}].mtime', minimum=1e-9)
+            for container, key, prefix in ((payload, field, ''), (settings, duration_field, 'baseData.geometry.batch.')):
+                value = container.get(key)
+                if value not in (None, '', 0, '0') and abs(_number(value, prefix+key) - duration) > 1e-9:
+                    _error(prefix+key, f'conflicts with {job} mtime')
     if len({a["recovery_order"] for a in fleet}) != len(fleet):
         _error(f"{lp}.aircrafts.preOrder", "active inbound aircraft must have distinct recovery orders")
     if len(launch_durations) > 1:
@@ -768,7 +854,11 @@ def layout_to_scenario_dict(
         "min_turn_radius_m": geom.get("min_turn_radius_m"), "taxi_speed_mps": geom.get("taxi_speed_mps"),
         "task_rules": rules, "fleet": fleet, "deck_aircraft": static,
         "metadata": {
-            "slot_catalogue_mode": "alternatives", "two_phase_slots": {"recovery": support_ids, "launch": launch_ids},
+            "batch": copy.deepcopy(geom.get('batch', {})),
+            "staged_flow": copy.deepcopy(staged_flow),
+            "custom_dynamics": copy.deepcopy(geom.get('custom_dynamics')),
+            "required_motion_backend": 'document_custom_v1' if geom.get('custom_dynamics') else None,
+            "slot_catalogue_mode": "alternatives", "two_phase_slots": {"recovery": list(staged_flow['recovery_slot_ids']) if staged_flow is not None else support_ids, "launch": launch_ids},
             "basedata": effective, "resource_distribution": distribution,
             "layout_input": {
                 "source_path": source_path, "source_sha256": source_sha256,
@@ -786,8 +876,8 @@ def layout_to_scenario_dict(
                     "inbound_recovery": True, "static_site_occupants": True, "static_free_points": True,
                     "active_on_deck_tasks": False, "in_progress_tasks": False,
                     "cross_aircraft_dependencies": False, "time_windows": False,
-                    "explicit_mobile_dispatch": False,
-                    "wing_changes": "instantaneous only; parking and towing use folded outlines, inbound/launch movements use simulation.collision_wings",
+                    "explicit_mobile_dispatch": simulation.get('mobile_dispatch', False),
+                    "wing_changes": 'explicit resource-free operations and stateful geometry' if batch_mode else "instantaneous only; parking and towing use folded outlines, inbound/launch movements use simulation.collision_wings",
                     "engine_state": "takeoff inherently runs with engines on; independent engine-state transitions and electrical flags are unsupported",
                 },
             },

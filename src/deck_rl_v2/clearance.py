@@ -60,6 +60,11 @@ def build_clearance_report(
     clearance_m: float | None = None,
 ) -> ClearanceReport:
     required = scenario.clearance_m if clearance_m is None else clearance_m
+    if scenario.metadata.get('motion_backend') == 'document_custom_v1':
+        from .custom_audit import custom_clearance_report
+        return custom_clearance_report(plan, required)
+    if plan.batch_context:
+        return _batch_clearance_report(scenario,plan,required)
     violations: list[str] = []
     final_pairs = _final_pairs(scenario, plan, required, violations)
     path_pairs, checked_path_poses = _path_pairs(
@@ -82,6 +87,30 @@ def build_clearance_report(
     )
 
 
+def _batch_clearance_report(scenario,plan,required):
+    """Use actual replay wing states and simultaneous aircraft occupancy."""
+    from deck_rl.domain import Pose
+    from .batch_audit import audit_batch_aircraft_sweeps
+    from .simulator import DeckSimulatorV2
+
+    certificate=audit_batch_aircraft_sweeps(plan,clearance_m=required)
+    violations=list(certificate['issues'])
+    if plan.diagnostic_only:
+        violations.append('Partial diagnostic replay cannot certify complete-batch clearance')
+    path_pairs=tuple(PairClearance(item['aircraft_a'],item['aircraft_b'],item['distance_m'],item['context'])
+                     for item in certificate['pair_minima'])
+    simulator=DeckSimulatorV2(plan);frame=simulator.frame_at(plan.makespan_min)
+    shapes={aid:aircraft_polygon(scenario.aircraft_type(aid),Pose(item.x,item.y,item.heading_deg or 0.),form=item.wings)
+            for aid,item in frame.aircraft.items() if item.x is not None}
+    names=sorted(shapes);final_pairs=[]
+    for i,left in enumerate(names):
+        for right in names[i+1:]:
+            final_pairs.append(PairClearance(left,right,shapes[left].distance(shapes[right]),'batch final actual state'))
+    final_pairs.sort(key=lambda item:item.distance_m)
+    return ClearanceReport(required,min((item.distance_m for item in final_pairs),default=None),tuple(final_pairs),
+        certificate['sampled_min_separation_m'],path_pairs,len(plan.schedule.schedules),
+        certificate['continuous_intervals_checked']+certificate['exact_event_states_checked'],
+        tuple(dict.fromkeys(violations)),tuple(layout_warnings(scenario)))
 def _final_pairs(
     scenario: ScenarioV2,
     plan: MissionPlan,

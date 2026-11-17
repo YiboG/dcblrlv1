@@ -13,6 +13,8 @@ a global recovery barrier cannot reuse a support site within that batch.
 
 from __future__ import annotations
 
+from .algorithms import algorithm_entry
+
 import math
 import time
 from dataclasses import dataclass, field, replace
@@ -119,6 +121,55 @@ def launch_slot_ids(scenario: ScenarioV2) -> tuple[str, ...]:
     return explicit or tuple(slot.id for slot in scenario.slots)
 
 
+def recovery_entry_blockers(scenario: ScenarioV2) -> dict[str, frozenset[str]]:
+    """Sites whose parked footprint blocks a later actual recovery aircraft.
+
+    Under the BaseData batch barrier, recovered aircraft cannot move out until
+    every recovery finishes. Protect the physical entry and its mandatory
+    straight segment, independent of site labels or grouping rows.
+    """
+    if not scenario.metadata.get('basedata'):
+        return {}
+    from deck_rl.domain import Pose
+    from .geometry import aircraft_polygon, collision_form_for_movement
+    from .mission import SWEEP_MARGIN_M
+    from shapely.ops import unary_union
+
+    entry = next(p.pose for p in scenario.keypoints if p.id == 'recovery_entry')
+    length = scenario.recovery_initial_straight_m
+    steps = max(1, int(math.ceil(length / .25)))
+    theta = math.radians(entry.heading_deg)
+    poses = [Pose(entry.x + length*i/steps*math.cos(theta),
+                  entry.y + length*i/steps*math.sin(theta), entry.heading_deg)
+             for i in range(steps+1)]
+    # Translation sweeps of every outline edge are exact for a straight leg.
+    from shapely.geometry import Polygon
+    form = collision_form_for_movement('recovery', scenario.collision_wings)
+    entry_shapes = {}
+    for kind in {a.type_name for a in scenario.fleet}:
+        first = aircraft_polygon(scenario.aircraft_types[kind], poses[0], form=form)
+        last = aircraft_polygon(scenario.aircraft_types[kind], poses[-1], form=form)
+        edges = [first, last]
+        a, b = list(first.exterior.coords), list(last.exterior.coords)
+        for i in range(len(a)-1):
+            quad = Polygon([a[i], a[i+1], b[i+1], b[i]])
+            if quad.area > 1e-12:
+                edges.append(quad)
+        entry_shapes[kind] = unary_union(edges)
+    order = sorted(scenario.fleet, key=lambda a: (a.recovery_order, a.id))
+    result = {}
+    for index, aircraft in enumerate(order):
+        later_types = {a.type_name for a in order[index+1:]}
+        blocked = set()
+        for sid in recovery_slot_ids(scenario):
+            parked = aircraft_polygon(scenario.aircraft_types[aircraft.type_name], scenario.slot_by_id[sid].pose)
+            if any(parked.distance(entry_shapes[kind]) < scenario.clearance_m + SWEEP_MARGIN_M - 1e-6
+                   for kind in later_types):
+                blocked.add(sid)
+        result[aircraft.id] = frozenset(blocked)
+    return result
+
+
 def _load_travel(scenario: ScenarioV2) -> TwoPhaseTravel:
     from .geometry import aircraft_polygon
     from .mission import SWEEP_MARGIN_M
@@ -145,10 +196,13 @@ def _load_travel(scenario: ScenarioV2) -> TwoPhaseTravel:
     relocation: dict[tuple[str, str], float] = {}
     recovery_ids = recovery_slot_ids(scenario)
     launch_ids = launch_slot_ids(scenario)
+    entry_protected = recovery_entry_blockers(scenario)
     for aircraft in scenario.fleet:
         network = taxi[aircraft.type_name]
         recovery[aircraft.id] = {}
         for slot_id in recovery_ids:
+            if slot_id in entry_protected.get(aircraft.id, ()):
+                continue
             if any(scenario.sites_conflict(slot_id, occupied) for occupied in scenario.deck_slot_ids):
                 continue
             slot = scenario.slot_by_id[slot_id]
@@ -226,6 +280,8 @@ def allocate_two_phase(
     seed: int = 7,
     forbidden: tuple[tuple[str, str], ...] = (),
 ) -> AllocationResult:
+    from .algorithms import validate_selection
+    validate_selection(scenario,'two_phase_cp')
     started = time.perf_counter()
     travel = _load_travel(scenario)
     # A forbidden pair must also be absent from the deterministic fallback.
@@ -393,6 +449,27 @@ def allocate_two_phase(
             model.Add(x[(aircraft_id, slot_id)] == 0)
         if (aircraft_id, slot_id) in y:
             model.Add(y[(aircraft_id, slot_id)] == 0)
+
+    if scenario.metadata.get('basedata'):
+        from .geometry import aircraft_polygon, collision_form_for_movement
+        from .mission import SWEEP_MARGIN_M
+        ordered = sorted(aircraft_list, key=lambda a: (a.recovery_order, a.id))
+        parked_shapes, arriving_shapes = {}, {}
+        form = collision_form_for_movement('recovery', scenario.collision_wings)
+        for aircraft in ordered:
+            for sid in travel.recovery[aircraft.id]:
+                key = (aircraft.type_name, sid)
+                if key not in parked_shapes:
+                    parked_shapes[key] = aircraft_polygon(scenario.aircraft_types[aircraft.type_name], scenario.slot_by_id[sid].pose)
+                    arriving_shapes[key] = aircraft_polygon(scenario.aircraft_types[aircraft.type_name], scenario.slot_by_id[sid].pose, form=form)
+        for index, earlier in enumerate(ordered):
+            for later in ordered[index+1:]:
+                for left in travel.recovery[earlier.id]:
+                    for right in travel.recovery[later.id]:
+                        if parked_shapes[earlier.type_name, left].distance(arriving_shapes[later.type_name, right]) < scenario.clearance_m + SWEEP_MARGIN_M - 1e-6:
+                            # Every earlier recovered aircraft is still parked
+                            # when this later aircraft arrives with wings open.
+                            model.Add(x[earlier.id, left] + x[later.id, right] <= 1)
 
     recovery_start: dict[str, cp_model.IntVar] = {}
     recovery_duration: dict[str, cp_model.IntVar] = {}
@@ -573,6 +650,7 @@ def allocate_two_phase(
     # Recovery-slot occupancy: recovery end -> relocation start (or support end
     # for a non-launch aircraft).  A slot can be reused after the tow starts.
     recovery_slot_intervals: dict[str, list[cp_model.IntervalVar]] = {}
+    typed_site_intervals: dict[tuple[str, str], list[cp_model.IntervalVar]] = {}
     for aircraft in aircraft_list:
         for recovery_id in travel.recovery[aircraft.id]:
             size = model.NewIntVar(0, horizon, f"ps_{aircraft.id}_{recovery_id}")
@@ -585,6 +663,7 @@ def allocate_two_phase(
                 f"park_{aircraft.id}_{recovery_id}",
             )
             recovery_slot_intervals.setdefault(recovery_id, []).append(interval)
+            typed_site_intervals.setdefault((recovery_id, aircraft.type_name), []).append(interval)
     for intervals in recovery_slot_intervals.values():
         model.AddNoOverlap(intervals)
 
@@ -607,6 +686,7 @@ def allocate_two_phase(
                 f"hold_{aircraft.id}_{launch_id}",
             )
             launch_slot_intervals.setdefault(launch_id, []).append(interval)
+            typed_site_intervals.setdefault((launch_id, aircraft.type_name), []).append(interval)
     for slot_id in set(recovery_slot_intervals) | set(launch_slot_intervals):
         # A shared physical slot has one occupancy calendar across both phases.
         model.AddNoOverlap(recovery_slot_intervals.get(slot_id, [])
@@ -617,17 +697,24 @@ def allocate_two_phase(
     # simultaneously. This constraint follows geometry, not row membership.
     from .geometry import aircraft_polygon
     occupied_slots = sorted(set(recovery_slot_intervals) | set(launch_slot_intervals))
+    footprints = {(sid, kind): aircraft_polygon(scenario.aircraft_types[kind], scenario.slot_by_id[sid].pose)
+                  for sid, kind in typed_site_intervals}
     for index, left_id in enumerate(occupied_slots):
         left = scenario.slot_by_id[left_id]
         for right_id in occupied_slots[index + 1:]:
             right = scenario.slot_by_id[right_id]
-            if any(aircraft_polygon(scenario.aircraft_types[a], left.pose).distance(
-                    aircraft_polygon(scenario.aircraft_types[b], right.pose)) < scenario.clearance_m - 1e-6
-                   for a in left.supported_types for b in right.supported_types):
-                model.AddNoOverlap(recovery_slot_intervals.get(left_id, [])
-                                   + launch_slot_intervals.get(left_id, [])
-                                   + recovery_slot_intervals.get(right_id, [])
-                                   + launch_slot_intervals.get(right_id, []))
+            for left_type in left.supported_types:
+                left_intervals = typed_site_intervals.get((left_id, left_type), [])
+                if not left_intervals:
+                    continue
+                for right_type in right.supported_types:
+                    right_intervals = typed_site_intervals.get((right_id, right_type), [])
+                    if (right_intervals and footprints[left_id, left_type].distance(
+                            footprints[right_id, right_type]) < scenario.clearance_m - 1e-6):
+                        # The optional intervals already encode the aircraft
+                        # assignment. A wider *unused* compatible type must not
+                        # forbid two actually smaller parked aircraft.
+                        model.AddNoOverlap(left_intervals + right_intervals)
 
     # One movement lane: recovery, relocation and launch taxi cannot overlap.
     movement_intervals = [
@@ -729,7 +816,7 @@ def allocate_two_phase(
     model.Minimize(sum(objective_terms))
 
     # Warm start from the deterministic list schedule so a time-limited search
-    # never returns a worse incumbent than the greedy plan it replaces.
+    # Greedy schedules seed CP hints only; they are never returned as CP results.
     if greedy.feasible:
         for aircraft in aircraft_list:
             greedy_row = greedy.schedules.get(aircraft.id)
@@ -763,11 +850,6 @@ def allocate_two_phase(
     wall = time.perf_counter() - started
     status_name = solver.StatusName(status)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        if greedy.feasible:
-            return replace(
-                greedy,
-                notes=greedy.notes + (f"CP-SAT status {status_name}; greedy fallback",),
-            )
         return AllocationResult(
             status=(
                 "model_infeasible"
@@ -924,23 +1006,7 @@ def allocate_two_phase(
         travel=travel_payload,
         launch_assignments=launch_assignments,
     )
-    candidates = [result, greedy]
-    candidates = [item for item in candidates if item.feasible]
-    if not candidates:
-        return result
-    best = min(
-        candidates,
-        key=lambda item: (
-            item.makespan_min if item.makespan_min is not None else math.inf,
-            0 if item.status == "optimal" else 1,
-        ),
-    )
-    if best is greedy and result.feasible:
-        return replace(
-            greedy,
-            notes=greedy.notes + (f"CP-SAT makespan {result.makespan_min:.2f}; greedy preferred",),
-        )
-    return best
+    return result
 
 
 def assign_two_phase_slots(scenario: ScenarioV2, travel: TwoPhaseTravel | None = None) -> dict[str, str] | None:
@@ -2075,8 +2141,16 @@ def build_two_phase_mission(
     launch_paths: dict[str, object] = {}
     repair_notes: list[str] = []
     iterations = 0
+    def failed_route(aid, slot_id, stage, time_min):
+        from .mission import diagnostic_plan
+        reason = f'{aid}: no {stage} route at {time_min:.2f} min'
+        partial = diagnostic_plan(scenario, allocation, schedule,
+            {'recovery': recovery_paths, 'relocate': relocation_paths, 'launch': launch_paths},
+            reason=reason, stop_min=time_min)
+        return PlanBuildFailure(((aid, slot_id),), reason, stage, partial)
     for iteration in range(max_iterations):
         iterations = iteration + 1
+        recovery_paths, relocation_paths, launch_paths = {}, {}, {}
         recovery = {}
         for aircraft in sorted(
             scenario.fleet,
@@ -2136,11 +2210,7 @@ def build_two_phase_mission(
                     )
                     break
             if path is None:
-                return PlanBuildFailure(
-                    ((aircraft.id, slot_id),),
-                    f"{aircraft.id}: no recovery route at {time_min:.2f} min",
-                    "recovery",
-                )
+                return failed_route(aircraft.id, slot_id, 'recovery', time_min)
             recovery_paths[aircraft.id] = path
             recovery[aircraft.id] = path.duration_min
 
@@ -2182,11 +2252,7 @@ def build_two_phase_mission(
                         launch_assignment[aircraft.id] = alternative
                         break
             if path is None:
-                return PlanBuildFailure(
-                    ((aircraft.id, assignment[aircraft.id]),),
-                    f"{aircraft.id}: no relocation route at {time_min:.2f} min",
-                    "relocate",
-                )
+                return failed_route(aircraft.id, assignment[aircraft.id], 'relocate', time_min)
             relocation_paths[aircraft.id] = path
             relocation[aircraft.id] = path.duration_min
 
@@ -2219,11 +2285,7 @@ def build_two_phase_mission(
                 if path is not None:
                     per_runway[runway.id] = path
             if not per_runway:
-                return PlanBuildFailure(
-                    ((aircraft.id, launch_assignment[aircraft.id]),),
-                    f"{aircraft.id}: no launch route at {time_min:.2f} min",
-                    "launch",
-                )
+                return failed_route(aircraft.id, launch_assignment[aircraft.id], 'launch', time_min)
             launch_bank[aircraft.id] = per_runway
             runway_id, best = min(
                 per_runway.items(), key=lambda item: (item[1].duration_min, item[0])
@@ -2279,11 +2341,8 @@ def build_two_phase_mission(
         if path is None:
             path = launch_paths.get(aircraft.id)
         if path is None:
-            return PlanBuildFailure(
-                ((aircraft.id, launch_assignment[aircraft.id]),),
-                f"{aircraft.id}: final launch route blocked",
-                "launch",
-            )
+            return failed_route(aircraft.id, launch_assignment[aircraft.id], 'launch',
+                                schedule.schedules[aircraft.id].launch_move_start_min or 0.0)
         final_launch[aircraft.id] = path
         runway_used = scheduled_runway or final_launch_paths.get(
             aircraft.id, (None, None)
@@ -2365,6 +2424,20 @@ def build_two_phase_mission(
     )
 
 
+def complete_mobile_dispatch(plan, *, progress=None):
+    """Apply the explicitly requested physical vehicle model once per plan."""
+    requested = plan.scenario.metadata.get('layout_input', {}).get('source_payload', {}).get(
+        'baseData', {}).get('geometry', {}).get('simulation', {}).get('mobile_dispatch', False)
+    if not requested or plan.mobile_tracks or plan.diagnostic_only or not plan.valid:
+        return plan
+    from .mobile_dispatch import dispatch_mobile_resources, MobileDispatchFailure
+    dispatched = dispatch_mobile_resources(plan, progress=progress)
+    if isinstance(dispatched, MobileDispatchFailure):
+        return replace(plan, valid=False, issues=plan.issues + (f'独立牵引车调度失败：{dispatched.reason}',))
+    return dispatched
+
+
+@algorithm_entry('two_phase_cp')
 def solve_two_phase_scenario(
     scenario: ScenarioV2,
     *,
@@ -2372,6 +2445,7 @@ def solve_two_phase_scenario(
     time_limit_seconds: float = 60.0,
     seed: int = 7,
     progress=None,
+    algorithm: str = 'two_phase_cp',
 ):
     from .clearance import build_clearance_report
     from .mission import PlanBuildFailure
@@ -2381,7 +2455,7 @@ def solve_two_phase_scenario(
         if progress is not None:
             progress(message)
 
-    emit("阶段 1/3：两阶段布局分配（回收位/起飞位）")
+    emit("两阶段算法·第一阶段：CP-SAT停位分配与作业排程")
     attempts = 1
     allocation = allocate_two_phase(
         scenario, max_time_seconds=time_limit_seconds, seed=seed
@@ -2401,60 +2475,21 @@ def solve_two_phase_scenario(
             notes=allocation.notes,
         )
     emit(f"分配结果：{allocation.status}，makespan {allocation.makespan_min}")
-    emit("阶段 2/3：回收/拖运/放飞路径与重排")
+    emit("两阶段算法·第二阶段：真实路径构造与按实际耗时重排")
     plan = build_two_phase_mission(scenario, allocation)
     selection_notes: list[str] = []
     if isinstance(plan, PlanBuildFailure):
-        greedy = greedy_two_phase(scenario)
-        greedy_plan = (
-            build_two_phase_mission(scenario, greedy) if greedy.feasible else None
-        )
-        if greedy_plan is not None and not isinstance(greedy_plan, PlanBuildFailure):
-            emit(
-                f"CP-SAT 计划未通过路径复原（{plan.reason}），"
-                "回退到确定性两阶段调度"
-            )
-            selection_notes.append(
-                f"CP-SAT path replay failed: {plan.reason}; greedy fallback"
-            )
-            allocation = greedy
-            plan = greedy_plan
-        else:
-            return ScenarioReport(
-                scenario_path=scenario_path,
-                scenario=scenario,
-                allocation=allocation,
-                plan=None,
-                failure=plan,
-                audit=None,
-                clearance=None,
-                forbidden=plan.forbidden,
-                attempts=attempts,
-                wall_seconds=allocation.wall_seconds,
-                notes=(plan.reason,),
-            )
-    if allocation.solver.startswith("cp-sat"):
-        greedy = greedy_two_phase(scenario)
-        greedy_plan = (
-            build_two_phase_mission(scenario, greedy) if greedy.feasible else None
-        )
-        if greedy_plan is not None and not isinstance(greedy_plan, PlanBuildFailure):
-            if greedy_plan.valid and (
-                not plan.valid
-                or greedy_plan.makespan_min < plan.makespan_min - 1e-6
-            ):
-                selection_notes.append(
-                    f"CP-SAT replay {plan.makespan_min:.2f} min; "
-                    f"greedy replay {greedy_plan.makespan_min:.2f} min; "
-                    "greedy selected"
-                )
-                allocation = greedy
-                plan = greedy_plan
-            else:
-                selection_notes.append(
-                    f"CP-SAT replay {plan.makespan_min:.2f} min selected"
-                )
-    emit("阶段 3/3：逐帧审计与逐对间距检查")
+        return ScenarioReport(scenario_path,scenario,allocation,plan.partial_plan,plan,None,None,
+            plan.forbidden,attempts,allocation.wall_seconds,notes=(plan.reason,))
+    mobile_requested = scenario.metadata.get('layout_input', {}).get('source_payload', {}).get(
+        'baseData', {}).get('geometry', {}).get('simulation', {}).get('mobile_dispatch', False)
+    if mobile_requested:
+        emit('规划独立牵引车：初始避让、空驶、接驳、牵引与脱离')
+        plan = complete_mobile_dispatch(plan, progress=emit)
+        scenario = plan.scenario
+        if plan.mobile_tracks:
+            selection_notes.append('独立牵引车轨迹已生成并通过连续扫掠认证。')
+    emit("验收：逐帧审计与连续净空检查")
     audit = audit_plan(scenario, plan, dt_min=scenario.dt_min)
     clearance = build_clearance_report(scenario, plan)
     notes = (
@@ -2464,6 +2499,7 @@ def solve_two_phase_scenario(
     )
     if (
         scenario.max_concurrent_movements > 1
+        and not mobile_requested
         and (not audit.ok or not clearance.ok)
     ):
         emit("并发计划未通过最终逐帧审计，回退串行移动通道")

@@ -50,10 +50,33 @@ class PlannedMovement:
     length_m: float
     node_ids: tuple[str, ...]
     runway_id: str | None = None
+    #: Explicit batch kinematics; legacy plans leave these unset.
+    wing_form: str | None = None
+    motion_model: str | None = None
+    engine_on: bool | None = None
+    tractor_id: str | None = None
+    #: Exact time/control/state history for the document model; legacy unset.
+    dynamics_trace: dict[str, Any] | None = None
 
     @property
     def duration_min(self) -> float:
         return self.end_min - self.start_min
+
+
+@dataclass(frozen=True)
+class WingTask:
+    """A stationary, resource-free folding/unfolding operation."""
+    aircraft_id: str
+    operation: str
+    start_min: float
+    end_min: float
+    pose: Pose
+    from_form: str
+    to_form: str
+    resource_ids: tuple[str, ...] = ()
+    predecessors: tuple[str, ...] = ()
+    task_id: str | None = None
+    job_id: str | None = None
 
 
 @dataclass
@@ -72,6 +95,11 @@ class MissionPlan:
     #: Deadline attainment of this schedule; ``None`` when no aircraft carries
     #: a launch deadline.
     deadlines: Any = None
+    diagnostic_only: bool = False
+    mobile_tracks: list[dict] = field(default_factory=list)
+    mobile_initial_positions: dict[str, Pose] = field(default_factory=dict)
+    wing_tasks: tuple[WingTask, ...] = ()
+    batch_context: dict[str, Any] = field(default_factory=dict)
 
     def movement(self, aircraft_id: str, kind: str) -> PlannedMovement | None:
         return self.movements.get(f"{kind}:{aircraft_id}")
@@ -94,6 +122,26 @@ class PlanBuildFailure:
     forbidden: tuple[tuple[str, str], ...]
     reason: str
     stage: str
+    partial_plan: MissionPlan | None = None
+
+
+def diagnostic_plan(scenario, allocation, schedule=None, paths=None, *, reason, stop_min=0.0):
+    """Retain generated candidate paths, never manufacture missing movements."""
+    schedule = schedule or allocation
+    movements = {}
+    for kind, bank in (paths or {}).items():
+        for aid, path in bank.items():
+            row = schedule.schedules.get(aid)
+            if row is None:
+                continue
+            start = {'recovery': row.recovery_start_min, 'relocate': row.relocation_start_min,
+                     'launch': row.launch_move_start_min}[kind]
+            if start is None or start > stop_min:
+                continue
+            movements[f'{kind}:{aid}'] = PlannedMovement(aid, kind, start, start + path.duration_min,
+                tuple(path.poses), path.length_m, tuple(path.node_ids), row.runway_id)
+    return MissionPlan(scenario, allocation, schedule, movements, max(0.0, stop_min),
+                       False, (reason,), 0, 0.0, diagnostic_only=True)
 
 
 def build_mission_plan(
@@ -132,9 +180,15 @@ def build_mission_plan(
     recovery_paths: dict[str, PathResult] = {}
     launch_paths: dict[str, PathResult] = {}
     iterations = 0
+    def failed_route(aid, slot_id, stage, time_min):
+        reason = f'{aid}: no {stage} route at {time_min:.2f} min'
+        return PlanBuildFailure(((aid, slot_id),), reason, stage,
+            diagnostic_plan(scenario, allocation, schedule,
+                {'recovery': recovery_paths, 'launch': launch_paths}, reason=reason, stop_min=time_min))
     for iteration in range(max_iterations):
         iterations = iteration + 1
         recovery_paths = {}
+        launch_paths = {}
         for aircraft in _recovery_order(scenario, allocation.assignments):
             movement_time = schedule.schedules[aircraft.id].recovery_start_min
             obstacles = _parked_obstacles(scenario, schedule, movement_time, exclude=aircraft.id)
@@ -148,11 +202,7 @@ def build_mission_plan(
                 goal_id=slot_node(slot_id),
             )
             if path is None:
-                return PlanBuildFailure(
-                    ((aircraft.id, slot_id),),
-                    f"{aircraft.id}: no recovery route at {movement_time:.2f} min",
-                    "recovery",
-                )
+                return failed_route(aircraft.id, slot_id, 'recovery', movement_time)
             recovery_paths[aircraft.id] = path
 
         launch_paths = {}
@@ -169,11 +219,7 @@ def build_mission_plan(
                 aircraft_id=aircraft.id,
             )
             if path is None:
-                return PlanBuildFailure(
-                    ((aircraft.id, allocation.assignments[aircraft.id]),),
-                    f"{aircraft.id}: no launch route at {movement_time:.2f} min",
-                    "launch",
-                )
+                return failed_route(aircraft.id, allocation.assignments[aircraft.id], 'launch', movement_time)
             launch_paths[aircraft.id] = path
             travel[aircraft.id][allocation.assignments[aircraft.id]] = TravelOption(
                 slot_id=allocation.assignments[aircraft.id],
@@ -215,11 +261,7 @@ def build_mission_plan(
             goal_id=slot_node(slot_id),
         )
         if path is None:
-            return PlanBuildFailure(
-                ((aircraft.id, slot_id),),
-                f"{aircraft.id}: final recovery route is blocked",
-                "recovery",
-            )
+            return failed_route(aircraft.id, slot_id, 'recovery', movement_time)
         final_recovery[aircraft.id] = path
 
     final_launch: dict[str, PathResult] = {}
@@ -238,11 +280,7 @@ def build_mission_plan(
             aircraft_id=aircraft.id,
         )
         if path is None:
-            return PlanBuildFailure(
-                ((aircraft.id, slot_id),),
-                f"{aircraft.id}: final launch route is blocked",
-                "launch",
-            )
+            return failed_route(aircraft.id, slot_id, 'launch', movement_time)
         final_launch[aircraft.id] = path
         final_launch_runway[aircraft.id] = runway_id or ""
 

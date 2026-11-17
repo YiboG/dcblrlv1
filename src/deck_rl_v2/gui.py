@@ -11,6 +11,8 @@ and replays the fixed-step simulator with a time slider.
 
 from __future__ import annotations
 
+from .algorithms import ALGORITHMS, execution_text, algorithm_id, solve_with_algorithm, validate_selection, execution_label, execution_record, UnsupportedAlgorithmError, export_rejection
+
 import math
 import json
 import os
@@ -127,6 +129,60 @@ def load_gui_scenario(path: Path, *, batch_id=None, layout_id=None):
 refresh_scenario_choices()
 
 
+STAGED_FLOW_LABEL = '回收布列→保障站→起飞前停机展翼→滑行放飞'
+
+
+def _source_scheduling_mode(scenario):
+    """Presentation follows the selected input, including partial replay plans."""
+    return scenario.metadata.get('layout_input', {}).get('source_payload', {}).get(
+        'baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode')
+
+
+def _flow_label(scenario, plan=None):
+    mode = _source_scheduling_mode(scenario)
+    if mode == 'staged_batch':
+        return STAGED_FLOW_LABEL
+    if mode == 'batch' or (mode is None and plan is not None and plan.batch_context):
+        return '整批回收→整批保障→顺序放飞'
+    if mode == 'rolling_serial':
+        return '原位滚动一站式'
+    return ''
+
+
+def _flow_gate_markers(scenario, plan):
+    if _source_scheduling_mode(scenario) == 'staged_batch':
+        return (('recovery_gate_min', '全批回收停妥', '#2563eb'),
+                ('readiness_gate_min', '全批待飞就绪', '#16a34a'))
+    if plan.batch_context:
+        return (('recovery_gate_min', '全批回收', '#2563eb'),
+                ('service_gate_min', '全批保障', '#16a34a'))
+    return ()
+
+
+def _flow_gate_value(scenario, plan, key):
+    if _source_scheduling_mode(scenario) == 'staged_batch':
+        staged = plan.batch_context.get('staged_flow', {})
+        if key in staged:
+            return staged[key]
+    return plan.batch_context.get(key)
+
+
+def _flow_summary(scenario, plan):
+    ctx = plan.batch_context
+    def minute(key):
+        value = _flow_gate_value(scenario, plan, key)
+        return '未完成' if value is None else f'{value:.2f} 分钟'
+    if _source_scheduling_mode(scenario) == 'staged_batch':
+        return (f'{STAGED_FLOW_LABEL}：全批回收停妥 {minute("recovery_gate_min")}，'
+                f'全批起飞前保障完成并待飞 {minute("readiness_gate_min")}；'
+                f'首架计划抵达至末架放飞 {minute("objective_elapsed_min")}。'
+                f'放飞次序：{"→".join(ctx.get("launch_order", ()))}')
+    return (f'整批流程：回收完成 {minute("recovery_gate_min")}，'
+            f'保障完成 {minute("service_gate_min")}；'
+            f'首架计划抵达至末架放飞 {minute("objective_elapsed_min")}。'
+            f'放飞次序：{"→".join(ctx.get("launch_order", ()))}')
+
+
 class ScenarioPathTooltip:
     """Path tooltip for both the selected value and open dropdown rows."""
 
@@ -225,6 +281,18 @@ def projection_for_bounds(bounds, width: int, height: int, margin: int = 18) -> 
         offset_x=(width - used_w) / 2.0,
         offset_y=(height - used_h) / 2.0,
     )
+
+
+def _display_aircraft(canvas, scenario, polygon, pose, projection, tag):
+    coords = _polygon_coords(polygon, projection)
+    payload = scenario.metadata.get("layout_input", {}).get("source_payload", {})
+    scale = payload.get("display", {}).get("aircraft_outline_scale", 1)
+    if isinstance(scale, (int, float)) and 0 < scale < 1:
+        canvas.create_polygon(coords, fill="", outline="#64748b", width=1,
+                              dash=(3, 2), tags=(tag,))
+        centre = (projection.px(pose.x), projection.py(pose.y))
+        return [centre[i % 2] + scale * (v - centre[i % 2]) for i, v in enumerate(coords)]
+    return coords
 
 
 def _polygon_coords(polygon, projection: Projection) -> list[float]:
@@ -728,7 +796,7 @@ class DeckDemoGUI:
 
         refresh_scenario_choices()
         self.scenario_var = tk.StringVar(value=list(SCENARIOS)[0])
-        self.mode_var = tk.StringVar(value="两阶段（回收位→起飞位）")
+        self.mode_var = tk.StringVar(value=ALGORITHMS["two_phase_cp"]["label"])
         self.time_limit_var = tk.StringVar(value="20")
         self.seed_var = tk.StringVar(value="7")
         self.status_var = tk.StringVar(value="就绪")
@@ -740,6 +808,7 @@ class DeckDemoGUI:
         self.runway_failures: set[str] = set()
         self.urgent_tasks: list[dict[str, object]] = []
         self.contingency_dialog = None
+        self.replay_contingency_dialog = None
         self.route_window = None
         self.route_demo = None
         self.metrics_vars = {
@@ -789,7 +858,7 @@ class DeckDemoGUI:
         menu.add_cascade(label="演示", menu=self.demo_menu)
         self.root.configure(menu=menu)
         self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(3, weight=1)
+        self.root.rowconfigure(4, weight=1)
 
         top = ttk.Frame(self.root, padding=(10, 8))
         top.grid(row=0, column=0, sticky="ew")
@@ -806,14 +875,18 @@ class DeckDemoGUI:
         scenario_box.configure(postcommand=self._refresh_scenario_menu)
         scenario_box.pack(side="left", padx=(4, 12))
         scenario_box.bind("<<ComboboxSelected>>", self._on_scenario_selected)
-        ttk.Label(top, text="模式").pack(side="left")
+        ttk.Label(top, text="算法").pack(side="left")
         mode_box = ttk.Combobox(
             top,
             textvariable=self.mode_var,
-            values=["两阶段（回收位→起飞位）", "单阶段（对照）"],
+            values=[item["label"] for item in ALGORITHMS.values()],
             width=24,
             state="readonly",
         )
+        self.execution_var = tk.StringVar(value="所选算法、实际算法与业务流程将在运行/回放时分别显示")
+        ttk.Label(self.root,textvariable=self.execution_var,wraplength=1100).grid(row=3,column=0,sticky="ew",padx=10)
+        self.mode_box = mode_box
+        mode_box.bind("<<ComboboxSelected>>", self._on_mode_selected)
         mode_box.pack(side="left", padx=(4, 12))
         ttk.Label(top, text="求解预算（秒）").pack(side="left")
         ttk.Spinbox(
@@ -862,6 +935,10 @@ class DeckDemoGUI:
             command=self._open_contingency_dialog,
         )
         self.contingency_button.pack(side="left", padx=4)
+        self.replay_contingency_button = ttk.Button(
+            actions, text="回放特情", command=self._open_replay_contingency, state="disabled"
+        )
+        self.replay_contingency_button.pack(side="left", padx=4)
         ttk.Button(actions, text="打开产物", command=self._open_artifacts, width=9).pack(
             side="left", padx=4
         )
@@ -888,7 +965,7 @@ class DeckDemoGUI:
         self.time_label.pack(side="left")
 
         self.notebook = ttk.Notebook(self.root)
-        self.notebook.grid(row=3, column=0, sticky="nsew")
+        self.notebook.grid(row=4, column=0, sticky="nsew")
         self.playback_tab = ttk.Frame(self.notebook)
         self.playback_tab.columnconfigure(0, weight=1)
         self.playback_tab.rowconfigure(0, weight=1)
@@ -1046,10 +1123,23 @@ class DeckDemoGUI:
         self._preview()
         self.status_var.set("场景输入预览")
 
+    def _on_mode_selected(self, _event=None) -> None:
+        if self.running:
+            return
+        self._on_scenario_selected()
+        if self.mode_var.get() in ("自定义动力学模型",ALGORITHMS["document_control_search"]["label"]):
+            self.status_var.set("自定义动力学模型：等待运行")
+            self.phase_var.set("从所选JSON读取文档模型参数与碰撞多边形；运行时验证完整性")
+
     def _update_source_controls(self) -> None:
         unified = self.scenario_var.get() in SCENARIO_SELECTIONS
         self.deck_button.configure(state="disabled" if unified else "normal", text="已有飞机：读取统一输入" if unified else f"甲板已有飞机（{len(self.deck_aircraft)}）")
         self.contingency_button.configure(state="disabled" if unified else "normal", text="特情：读取统一输入" if unified else "特情（0）")
+        self.replay_contingency_button.configure(state="normal" if (
+            not self.running and self.report is not None and self.report.feasible
+            and self.report.scenario.metadata.get("layout_input", {}).get("source_payload")
+            and self.report.scenario.metadata.get('motion_backend') != 'document_custom_v1'
+        ) else "disabled")
 
     def _load_selected_scenario(self):
         path = SCENARIOS[self.scenario_var.get()]
@@ -1144,6 +1234,23 @@ class DeckDemoGUI:
             return
         self._set_time(min(makespan, current + step))
         self.play_after = self.root.after(70, self._play_tick)
+
+    def _open_replay_contingency(self) -> None:
+        if self.running:
+            return
+        if self.report is not None and self.report.scenario.metadata.get('motion_backend') == 'document_custom_v1':
+            messagebox.showinfo('回放特情', '自定义动力学模型暂不支持特情重规划；请在所选JSON中修改任务后重新运行。')
+            return
+        if self.replay_contingency_dialog is not None:
+            self.replay_contingency_dialog.lift()
+            return
+        if (self.report is None or self.report.plan is None or not self.report.feasible
+                or not self.report.scenario.metadata.get("layout_input", {}).get("source_payload")):
+            messagebox.showinfo("回放特情", "请先运行或加载统一 JSON 输入的成功回放。")
+            return
+        self._stop_play()
+        from .contingency_gui import ReplayContingencyDialog
+        self.replay_contingency_dialog = ReplayContingencyDialog(self)
 
     def _open_deck_dialog(self) -> None:
         if self.deck_dialog is not None:
@@ -1268,9 +1375,15 @@ class DeckDemoGUI:
         if self.running:
             return
         self.notebook.select(self.playback_tab)
-        scenario_path = SCENARIOS[self.scenario_var.get()]
+        try:
+            scenario_path = SCENARIOS[self.scenario_var.get()]
+            selected_algorithm=algorithm_id(self.mode_var.get())
+        except (KeyError,ValueError):
+            messagebox.showerror('请选择算法与输入','请选择配置文件和明确的求解算法；历史结果不能恢复缺失的算法选择。')
+            return
         selection = SCENARIO_SELECTIONS.get(self.scenario_var.get(), {})
-        two_phase = self.mode_var.get().startswith("两阶段")
+        motion_backend = "document_custom_v1" if selected_algorithm=="document_control_search" else "legacy"
+        two_phase = selected_algorithm!="single_phase_hybrid"
         try:
             limit = float(self.time_limit_var.get())
             seed = int(self.seed_var.get())
@@ -1279,6 +1392,7 @@ class DeckDemoGUI:
             return
         deck_snapshot = [dict(item) for item in self.deck_aircraft]
         contingency_snapshot = self._contingency_payload()
+        self.execution_var.set("所选算法："+ALGORITHMS[selected_algorithm]["label"]+"；实际算法：待执行；业务：待读取 JSON")
         self._stop_play()
         self.report = None
         self.simulator = None
@@ -1293,13 +1407,16 @@ class DeckDemoGUI:
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
         self.running = True
+        self.replay_contingency_button.configure(state="disabled")
         self.run_button.configure(state="disabled")
         self.play_button.configure(state="disabled")
         self.progress.start(12)
         self.status_var.set("运行中…")
         self.phase_var.set("准备加载场景")
+        if motion_backend == "document_custom_v1":
+            self.root.title(f"V2 自定义动力学模型 · {scenario_path.name}")
         self._append_log(
-            f"开始：{self.scenario_var.get()}，{'两阶段' if two_phase else '单阶段'}，预算 {limit:g} 秒，随机种子 {seed}",
+            f"开始：{self.scenario_var.get()}，{ALGORITHMS[selected_algorithm]['label']}，预算 {limit:g} 秒，随机种子 {seed}",
             "phase",
         )
         if deck_snapshot:
@@ -1319,6 +1436,8 @@ class DeckDemoGUI:
                 contingency_snapshot,
                 selection.get("batch_id"),
                 selection.get("layout_id"),
+                motion_backend,
+                selected_algorithm,
             ),
             daemon=True,
         )
@@ -1334,13 +1453,32 @@ class DeckDemoGUI:
         contingencies: list[dict[str, object]] | None = None,
         batch_id=None,
         layout_id=None,
+        motion_backend: str = "legacy",
+        algorithm: str | None = None,
     ) -> None:
         def progress(message: str) -> None:
             self.event_queue.put(("log", message))
 
+        selected_algorithm=algorithm_id(algorithm) if algorithm is not None else (
+            'document_control_search' if motion_backend=='document_custom_v1' else
+            'two_phase_cp' if two_phase else 'single_phase_hybrid')
+        motion_backend='document_custom_v1' if selected_algorithm=='document_control_search' else 'legacy'
         try:
+            if motion_backend not in {"legacy", "document_custom_v1"}:
+                raise ValueError(f"不支持的运动模型：{motion_backend}")
+            custom = motion_backend == "document_custom_v1"
+            if custom and contingencies:
+                raise ValueError("自定义动力学模型暂不支持特情重规划；不会降级为旧运动模型")
             progress(f"加载场景：{scenario_path.name}")
             scenario = load_gui_scenario(scenario_path, batch_id=batch_id, layout_id=layout_id)
+            validate_selection(scenario,selected_algorithm)
+            if custom:
+                if deck_aircraft:
+                    raise ValueError("自定义动力学模型请在所选JSON中配置已有飞机")
+                from .custom_solver import prepare_custom_scenario
+
+                progress("自定义动力学模型：验证文档参数、参考点和碰撞多边形")
+                scenario = prepare_custom_scenario(scenario)
             if scenario_path.suffix.lower() == ".json":
                 progress(f"统一 JSON 输入：batch_id={batch_id}；阵位 / 资源 / 机型 / 任务均来自此文件")
                 if deck_aircraft or contingencies:
@@ -1349,7 +1487,7 @@ class DeckDemoGUI:
                 scenario = prepare_execution_scenario(scenario)
                 info = scenario.metadata.get("execution_projection", {})
                 progress(f"纯内存执行候选过滤：保留 {len(scenario.slots)} 个候选；完整阵位声明保留在统一输入。{info}")
-            elif scenario.metadata.get("basedata"):
+            elif scenario.metadata.get("basedata") and not custom:
                 from .basedata_benchmark import execution_projection
                 runtime_dir = ROOT / ".bawooha-docs/test/basedata29-gui/runs" / scenario.name
                 runtime_path = runtime_dir / "execution_scenario.yaml"
@@ -1361,63 +1499,28 @@ class DeckDemoGUI:
                     scenario, deck_aircraft=deck_aircraft
                 )
             if contingencies:
-                from .contingencies import split_contingencies
-
-                _, urgent = split_contingencies(contingencies)
-                if urgent:
-                    # A late arrival behind occupied rows only has a chance if
-                    # the insertion planner enumerates slots.
-                    from .contingencies import solve_with_contingencies
-
-                    if not two_phase:
-                        raise ValueError("特情只支持两阶段模式")
-                    report, notes = solve_with_contingencies(
-                        scenario,
-                        contingencies,
-                        scenario_path=str(scenario_path),
-                        time_limit_seconds=limit,
-                        seed=seed,
-                        progress=progress,
-                    )
-                    for note in notes:
-                        progress(note)
-                else:
-                    scenario, notes = apply_contingencies(scenario, contingencies)
-                    for note in notes:
-                        progress(note)
-                    report = solve_two_phase_scenario(
-                        scenario,
-                        scenario_path=str(scenario_path),
-                        time_limit_seconds=limit,
-                        seed=seed,
-                        progress=progress,
-                    )
-            elif two_phase:
-                report = solve_two_phase_scenario(
-                    scenario,
-                    scenario_path=str(scenario_path),
-                    time_limit_seconds=limit,
-                    seed=seed,
-                    progress=progress,
-                )
-            else:
-                report = solve_scenario(
-                    scenario,
-                    scenario_path=str(scenario_path),
-                    time_limit_seconds=limit,
-                    seed=seed,
-                    progress=progress,
-                )
+                raise UnsupportedAlgorithmError(scenario,selected_algorithm,'特情覆盖尚未注册为独立算法')
+            report=solve_with_algorithm(scenario,algorithm=selected_algorithm,
+                scenario_path=str(scenario_path),time_limit_seconds=limit,seed=seed,progress=progress)
+            progress(execution_label(report))
             progress("导出 JSON / SVG 产物")
-            mode_name = "two_phase" if two_phase else "single_phase"
-            output_dir = OUTPUT_ROOT / f"{scenario.name}_{mode_name}"
+            from datetime import datetime
+            output_dir=OUTPUT_ROOT / f"{scenario.name}_{selected_algorithm}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
             paths = export_report(report, output_dir, dt_min=scenario.dt_min)
             if report.plan is not None:
                 paths["figure"] = write_layout_svg(
                     report,
                     output_dir / f"{scenario.name}_layout.svg",
                 )
+                from .viewer import write_viewer
+                paths['viewer'] = write_viewer(report, output_dir / 'viewer.html', svg_path=paths['figure'])
             self.event_queue.put(("done", report, paths))
+        except UnsupportedAlgorithmError as exc:
+            from datetime import datetime
+            directory=OUTPUT_ROOT / ('rejected_'+selected_algorithm+'_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+            path=export_rejection(exc,directory)
+            self.event_queue.put(('execution',exc.execution))
+            self.event_queue.put(('error',str(exc)+'；拒绝记录：'+str(path),''))
         except Exception as exc:  # pragma: no cover - GUI safety
             import traceback
 
@@ -1430,6 +1533,8 @@ class DeckDemoGUI:
                 kind = event[0]
                 if kind == "log":
                     self._append_log(event[1], "phase" if "阶段" in event[1] else "")
+                elif kind == "execution":
+                    self.execution_var.set(execution_text(event[1]))
                 elif kind == "done":
                     self._on_done(event[1], event[2])
                 elif kind == "error":
@@ -1439,14 +1544,49 @@ class DeckDemoGUI:
         self.poll_after = self.root.after(100, self._poll_queue)
 
     def _on_done(self, report, paths) -> None:
+        if report.plan is None:
+            from .mission import diagnostic_plan
+            report.plan = (report.failure.partial_plan if report.failure else None) or diagnostic_plan(
+                report.scenario, report.allocation,
+                reason=report.failure.reason if report.failure else '; '.join(report.notes) or '未生成轨迹')
         self.running = False
         self.progress.stop()
         self.run_button.configure(state="normal")
         self.report = report
         self.paths = paths
+        self.execution_var.set(execution_label(report))
+        self._append_log(execution_label(report),"phase")
+        custom = report.scenario.metadata.get('motion_backend') == 'document_custom_v1'
+        if custom:
+            self.mode_var.set('自定义动力学模型')
+            self.root.title(('V2 自定义动力学诊断 · ' if not report.feasible else 'V2 自定义动力学回放 · ') + report.scenario.name)
+        if self.preview_after is not None:
+            self.root.after_cancel(self.preview_after)
+            self.preview_after = None
+        source = report.scenario.metadata.get('layout_input', {})
+        source_path = source.get('source_path')
+        if source_path:
+            label = next((name for name, path in SCENARIOS.items()
+                          if path.resolve() == Path(source_path).resolve()
+                          and SCENARIO_SELECTIONS.get(name, {}).get('batch_id') in (None,source.get('batch_id'))), None)
+            if label:
+                self.scenario_var.set(label)
+            self.phase_var.set(f"{Path(source_path).name} · {source.get('batch_id', '')} · {len(report.scenario.fleet)} 架任务飞机"
+                              + (' · 自定义动力学模型' if custom else '')
+                              + (' · ' + _flow_label(report.scenario, report.plan) if _flow_label(report.scenario, report.plan) else ''))
+        selected=execution_record(report).get('selected_algorithm')
+        self.mode_var.set(ALGORITHMS[selected]['label'] if selected in ALGORITHMS else '历史结果：用户算法选择未知')
+        self.preview_scenario = report.scenario
+        if custom:
+            self.phase_var.set(f"文档六状态铰接模型 · {len(report.scenario.fleet)}架 · 整批回收→保障→顺序放飞")
         self.simulator = DeckSimulatorV2(report.plan) if report.plan is not None else None
+        self._update_source_controls()
+        self.replay_contingency_button.configure(state="normal" if (
+            report.feasible and report.scenario.metadata.get("layout_input", {}).get("source_payload")
+            and not custom
+        ) else "disabled")
         self._business_audit = None
-        if report.plan is not None and report.scenario.metadata.get("basedata"):
+        if report.plan is not None and not report.plan.diagnostic_only and report.scenario.metadata.get("basedata"):
             from .basedata_audit import audit_basedata_plan
             self._business_audit = audit_basedata_plan(report.scenario, report.plan)
         self._update_metrics()
@@ -1458,7 +1598,13 @@ class DeckDemoGUI:
             state="normal" if self.simulator is not None else "disabled"
         )
         self._draw_all()
-        if report.feasible and report.scenario.metadata.get("basedata"):
+        if report.plan is not None and report.plan.diagnostic_only:
+            self.status_var.set(('自定义动力学模型：' if custom else '') + '求解失败：诊断回放（未通过认证）')
+            prefix = (STAGED_FLOW_LABEL + ' · ' if _source_scheduling_mode(report.scenario) == 'staged_batch'
+                      else '自定义动力学模型 · ' if custom else '')
+            self.phase_var.set(prefix + '；'.join(report.plan.issues))
+            self._append_log('诊断回放：仅显示已生成的候选轨迹，停在失败时刻；缺失轨迹不补画。' + '；'.join(report.plan.issues), 'error')
+        elif report.feasible and report.scenario.metadata.get("basedata"):
             business = self._business_audit or {}
             if business.get("status") == "PASS":
                 self.status_var.set("完成：完整 BaseData 执行通过")
@@ -1498,11 +1644,18 @@ class DeckDemoGUI:
                 )
                 + f"（{solver_label(report.allocation.solver)}）"
             )
+            if report.plan.batch_context or _source_scheduling_mode(report.scenario) == 'staged_batch':
+                self._append_log(_flow_summary(report.scenario, report.plan))
 
     def _on_error(self, message: str, trace: str) -> None:
         self.running = False
         self.progress.stop()
         self.run_button.configure(state="normal")
+        self.replay_contingency_button.configure(state="normal" if (
+            self.report is not None and self.report.feasible
+            and self.report.scenario.metadata.get("layout_input", {}).get("source_payload")
+            and self.report.scenario.metadata.get('motion_backend') != 'document_custom_v1'
+        ) else "disabled")
         self.status_var.set("运行失败")
         self._append_log(f"错误：{message}", "error")
         self._append_log(trace.strip().splitlines()[-1] if trace else "", "error")
@@ -1523,7 +1676,9 @@ class DeckDemoGUI:
             else "-"
         )
         self.metrics_vars["重放总时间"].set(
-            f"{plan.makespan_min:.2f} 分钟" if plan is not None else "-"
+            (f"{plan.batch_context['objective_elapsed_min']:.2f} 分钟（首到→末飞）"
+             if plan is not None and 'objective_elapsed_min' in plan.batch_context
+             else f"{plan.makespan_min:.2f} 分钟" if plan is not None else "-")
         )
         self.metrics_vars["尝试次数"].set(str(report.attempts))
         self.metrics_vars["最终停放最小间距"].set(
@@ -1578,12 +1733,16 @@ class DeckDemoGUI:
         if plan is None:
             return
         for aircraft in self.report.scenario.fleet:
-            schedule = plan.schedule.schedules[aircraft.id]
+            schedule = plan.schedule.schedules.get(aircraft.id)
+            if schedule is None:
+                continue
             state = state_label(
                 "launched"
                 if aircraft.launch_required
                 else "parked"
             )
+            if plan.diagnostic_only:
+                state = '未完成（诊断）'
             self.table.insert(
                 "",
                 "end",
@@ -1591,7 +1750,7 @@ class DeckDemoGUI:
                     aircraft_type_label(aircraft.type_name),
                     schedule.slot_id,
                     schedule.launch_slot_id or "-",
-                    f"{schedule.finish_min:.1f}",
+                    '-' if plan.diagnostic_only else f"{schedule.finish_min:.1f}",
                     state,
                 ),
             )
@@ -1645,6 +1804,11 @@ class DeckDemoGUI:
         selection = SCENARIO_SELECTIONS.get(self.scenario_var.get())
         if selection:
             self.phase_var.set(f"{SCENARIOS[self.scenario_var.get()].name} · {selection['batch_id']} · {len(self.preview_scenario.fleet)} 架任务飞机")
+            flow = _flow_label(self.preview_scenario)
+            if flow:
+                self.phase_var.set(self.phase_var.get() + ' · ' + flow)
+            if self.mode_var.get() == '自定义动力学模型':
+                self.phase_var.set(self.phase_var.get() + ' · 自定义动力学模型')
         if self.report is None:
             self._static_drawn = False
             self._draw_static()
@@ -1757,7 +1921,7 @@ class DeckDemoGUI:
                 form="unfolded" if occupant_wings == "unfolded" else "folded",
             )
             self.canvas.create_polygon(
-                _polygon_coords(polygon, projection),
+                _display_aircraft(self.canvas, scenario, polygon, slot.pose, projection, "occupant"),
                 fill="#fde68a",
                 outline="#b45309",
                 width=1.2,
@@ -1786,9 +1950,10 @@ class DeckDemoGUI:
         base = scenario.metadata.get("basedata")
         if base:
             sites = {s['ssitesID']: s for s in base['cursite']}
-            # These are initial locations only, never animated as a computed
-            # vehicle dispatch. The independent vehicle model remains absent.
-            for resource in base['moveres']:
+            # Show initial markers only when no independent vehicle trajectory
+            # exists; dispatched vehicles are drawn at their actual replay pose.
+            from .viewer import _has_mobile_display
+            for resource in (() if self.report and _has_mobile_display(self.report.plan) else base['moveres']):
                 loc = sites[resource['cspos']]['location']
                 x, y = projection.px(loc['x']), projection.py(loc['y'])
                 self.canvas.create_rectangle(x-4, y-4, x+4, y+4, fill="#f59e0b", outline="#92400e", tags=('resource_initial',))
@@ -1882,8 +2047,27 @@ class DeckDemoGUI:
         self._draw_paths(time_min)
         scenario = self.report.scenario
         projection = self.projection
+        if self.report.plan.diagnostic_only:
+            self.canvas.create_text(12, 12, text='失败诊断（候选轨迹，未通过认证）：' + '；'.join(self.report.plan.issues),
+                anchor='nw', fill='#b91c1c', tags=('dynamic',))
+            for aid, sid in self.report.failure.forbidden if self.report.failure else ():
+                slot = scenario.slot_by_id.get(sid)
+                if slot:
+                    px, py = projection.px(slot.pose.x), projection.py(slot.pose.y)
+                    self.canvas.create_oval(px-12, py-12, px+12, py+12, outline='#dc2626', width=2, tags=('dynamic',))
         simulator = self.simulator or DeckSimulatorV2(self.report.plan)
         frame = simulator.frame_at(time_min)
+        from .viewer import _has_mobile_display
+        if _has_mobile_display(self.report.plan):
+            from .mobile_dispatch import mobile_resource_states, mobile_resource_footprint
+            for rid, state in mobile_resource_states(self.report.plan, time_min, simulator=simulator).items():
+                pose = state['pose']
+                px, py = projection.px(pose.x), projection.py(pose.y)
+                radius = max(2, scenario.tow_collision_radius_m * projection.scale)
+                self.canvas.create_polygon(_polygon_coords(mobile_resource_footprint(scenario,pose),projection),
+                    fill='#f59e0b', outline='#92400e', tags=('dynamic','mobile_resource'))
+                self.canvas.create_text(px+radius+2, py, text=f"牵引车{rid} {state['kind']}",
+                    anchor='w', fill='#92400e', font=('Segoe UI',7), tags=('dynamic','mobile_resource'))
         color_index = {
             aircraft_id: index
             for index, aircraft_id in enumerate(
@@ -1912,7 +2096,7 @@ class DeckDemoGUI:
                 form=form,
             )
             self.canvas.create_polygon(
-                _polygon_coords(polygon, projection),
+                _display_aircraft(self.canvas, scenario, polygon, pose, projection, "dynamic"),
                 fill=color,
                 outline=color,
                 width=1.2,
@@ -1956,7 +2140,7 @@ class DeckDemoGUI:
                     font=("Segoe UI", 7, "bold"),
                     tags=("dynamic", "task"),
                 )
-            if item.state == "relocating":
+            if item.state == "relocating" and not self.report.plan.mobile_tracks:
                 radius = self.report.scenario.tow_collision_radius_m
                 if radius > 0.0:
                     tractor = tow_polygon(
@@ -2035,6 +2219,20 @@ class DeckDemoGUI:
         row_height = max(9, (height - 32) // max(len(scenario.fleet), 1))
         top = 18
         time_scale = plot_width / makespan
+        if plan.diagnostic_only:
+            self.gantt.create_text(margin, 8,
+                text='失败诊断：' + (_flow_label(scenario, plan) or '候选轨迹') + '（未通过认证）',
+                anchor='w', fill='#b91c1c')
+            for index, aircraft in enumerate(scenario.fleet):
+                y = top + index * row_height
+                self.gantt.create_text(margin, y + 5, text=aircraft.id, anchor='w')
+                for movement in plan.movements.values():
+                    if movement.aircraft_id != aircraft.id:
+                        continue
+                    self.gantt.create_rectangle(left + movement.start_min * time_scale, y,
+                        left + min(movement.end_min, makespan) * time_scale, y + 8,
+                        fill=_color_for(index), outline='')
+            return
         for tick in range(0, int(makespan) + 10, 10):
             x = left + tick * time_scale
             if x > left + plot_width:
@@ -2085,7 +2283,13 @@ class DeckDemoGUI:
                         TASK_COLORS.get(task, ("#bfdbfe", "#fde68a", "#bbf7d0", "#ddd6fe")[aircraft.tasks.index(task) % 4]),
                         label=task if task in scenario.task_rules.names else None,
                     )
-            if schedule.relocation_start_min is not None and schedule.relocation_end_min is not None:
+            if _source_scheduling_mode(scenario) == 'staged_batch':
+                for movement in plan.movements.values():
+                    if movement.aircraft_id == aircraft.id and movement.kind in {'support_transfer', 'prelaunch_transfer'}:
+                        bar(movement.start_min, movement.end_min,
+                            '#0891b2' if movement.kind == 'support_transfer' else '#7c3aed',
+                            label='至保障站' if movement.kind == 'support_transfer' else '至起飞前停机位')
+            elif schedule.relocation_start_min is not None and schedule.relocation_end_min is not None:
                 bar(schedule.relocation_start_min, schedule.relocation_end_min, "#0891b2")
             if schedule.launch_move_start_min is not None and schedule.launch_move_end_min is not None:
                 bar(schedule.launch_move_start_min, schedule.launch_move_end_min, "#64748b")
@@ -2094,11 +2298,20 @@ class DeckDemoGUI:
         self.gantt.create_text(
             left,
             8,
-            text="回收 / 保障 / 调运 / 放飞（仿真分钟）",
+            text=((_flow_label(scenario, plan) or '回收 / 保障 / 调运 / 放飞') + '（仿真分钟）'),
             anchor="w",
             fill="#334155",
             font=("Segoe UI", 8),
         )
+        if plan.batch_context:
+            for key, label, color in _flow_gate_markers(scenario, plan):
+                at = _flow_gate_value(scenario, plan, key)
+                if at is None:
+                    continue
+                x = left + at * time_scale
+                self.gantt.create_line(x, top - 3, x, height - 10, fill=color, width=2, dash=(4, 2), tags=('batch_gate',))
+                self.gantt.create_text(x + 3, top - 1, text=label, anchor='nw', fill=color,
+                    font=('Microsoft YaHei UI', 7), tags=('batch_gate',))
         self._gantt_geometry = (left, plot_width, top, row_height, makespan)
 
     def _draw_gantt_cursor(self, time_min: float) -> None:
@@ -2216,6 +2429,8 @@ class DeckDemoGUI:
             messagebox.showinfo("产物", str(target))
 
     def _on_close(self) -> None:
+        if self.replay_contingency_dialog is not None:
+            self.replay_contingency_dialog._close()
         if self.route_demo is not None and self.route_window is not None and self.route_window.winfo_exists():
             self.route_demo._on_close()
         self._stop_play()
@@ -2236,7 +2451,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--saved-replay", type=int, choices=(4, 10, 15),
                         help="open the saved BaseData result; unsuccessful tasks show their input/diagnostic")
     parser.add_argument("--autoplay", action="store_true", help="start an available saved replay automatically")
+    parser.add_argument('--replay-dir', type=Path, help='open an exported result directory, including failure diagnostics')
     args = parser.parse_args(argv)
+    if args.replay_dir and args.saved_replay is not None:
+        parser.error('choose --replay-dir or --saved-replay')
     root = tk.Tk()
     if args.demo == "route-json-interface":
         from .route_gui import RouteDemoGUI
@@ -2244,6 +2462,23 @@ def main(argv: list[str] | None = None) -> None:
         RouteDemoGUI(root)
     else:
         app = DeckDemoGUI(root)
+        if args.replay_dir is not None:
+            def open_replay():
+                try:
+                    from .saved_report import load_saved_report
+                    report = load_saved_report(args.replay_dir, allow_failed=True)
+                    source_name = Path(report.scenario.metadata.get('layout_input', {}).get('source_path', '')).name
+                    label = next((name for name,path in SCENARIOS.items() if path.name == source_name), None)
+                    if label:
+                        app.scenario_var.set(label)
+                    rolling = report.scenario.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode') == 'rolling_serial'
+                    root.title(('V2 失败诊断回放 · ' if not report.feasible else 'V2 整批回放 · ' if report.plan and report.plan.batch_context else 'V2 原位一站式回放 · ' if rolling else 'V2 保存结果回放 · ') + report.scenario.name)
+                    app._on_done(report, {'directory': args.replay_dir})
+                    if args.autoplay:
+                        app._toggle_play()
+                except Exception as exc:
+                    messagebox.showerror('回放加载失败', str(exc))
+            root.after(200, open_replay)
         if args.saved_replay is not None:
             def open_saved():
                 app._load_saved_basedata(args.saved_replay)

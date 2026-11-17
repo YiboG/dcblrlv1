@@ -253,6 +253,7 @@ class AircraftSpecV2:
     #: Higher value wins a contested movement lane, recovery slot or catapult.
     #: A deadline in a higher class is never traded for a lower one.
     priority: int = 0
+    launch_order: int | None = None
 
     @property
     def has_support(self) -> bool:
@@ -842,6 +843,7 @@ def _parse_fleet(raw: list[Any], types: dict[str, AircraftTypeV2], start: float,
                     else None
                 ),
                 priority=int(item.get("priority", 0)),
+                launch_order=int(item['launch_order']) if item.get('launch_order') is not None else None,
             )
         )
     if not result:
@@ -1020,8 +1022,8 @@ def _validate_scenario(scenario: ScenarioV2) -> None:
                 f"{aircraft.id}: launch_deadline_min must be later than "
                 "takeoff_time_min"
             )
-    if scenario.collision_wings not in {"folded", "unfolded"}:
-        raise ValueError("simulation.collision_wings must be 'folded' or 'unfolded'")
+    if scenario.collision_wings not in {"folded", "unfolded", "stateful"}:
+        raise ValueError("simulation.collision_wings must be 'folded', 'unfolded' or 'stateful'")
     for name, value in (
         ("kinematics.recovery_initial_straight_m", scenario.recovery_initial_straight_m),
         ("kinematics.launch_final_straight_m", scenario.launch_final_straight_m),

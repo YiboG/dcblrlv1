@@ -484,7 +484,9 @@ class PathNetwork:
             path = self.plan_between(entry_pose, slot_pose, obstacles=obstacles)
             if path is None:
                 return None
-            return path
+            return PathResult((start_id,) + tuple(node for node in path.node_ids
+                if node not in {'pose:start', 'pose:goal'}) + (goal_id,),
+                path.poses, path.length_m, path.duration_min, direct=path.direct)
         release = straight[-1]
         path = self.plan_between(release, slot_pose, obstacles=obstacles)
         if path is None:

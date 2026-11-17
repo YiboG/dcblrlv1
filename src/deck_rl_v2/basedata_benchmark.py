@@ -119,7 +119,7 @@ def _write_execution_snapshot(scene, raw: dict, output_path: Path) -> None:
 
 
 def run_attempt(source: Path, output: Path, *, batch_id: str | None = None,
-                layout_id: str | None = None, time_limit: float = 30.) -> dict:
+                layout_id: str | None = None, time_limit: float = 30., motion_backend: str = 'legacy', algorithm: str | None = None) -> dict:
     from .two_phase import solve_two_phase_scenario
     from .pipeline import export_report
 
@@ -133,7 +133,13 @@ def run_attempt(source: Path, output: Path, *, batch_id: str | None = None,
         if source.suffix.lower() == '.json':
             from .layout_input import compile_layout_input, layout_to_scenario_dict
             from .execution_input import prepare_execution_scenario
-            scene = prepare_execution_scenario(compile_layout_input(source, batch_id=batch_id, layout_id=layout_id))
+            scene = compile_layout_input(source, batch_id=batch_id, layout_id=layout_id)
+            if motion_backend == 'document_custom_v1':
+                from .custom_config import prepare_custom_scenario
+                scene=prepare_custom_scenario(scene)
+            elif motion_backend != 'legacy':
+                raise ValueError('Unknown motion backend')
+            scene=prepare_execution_scenario(scene)
             payload['input_kind'] = 'layout_input'
             selected = scene.metadata['layout_input']
             payload['source_sha256'] = selected['source_sha256']
@@ -149,52 +155,23 @@ def run_attempt(source: Path, output: Path, *, batch_id: str | None = None,
             payload['projection'] = execution_projection(source, derived)
             scene = load_scenario_v2(derived)
         print('Projection prepared: ' + str(payload['projection']['active_catalogue_count']) + ' active candidates', flush=True)
-        report = solve_two_phase_scenario(scene, scenario_path=str(derived), time_limit_seconds=time_limit,
-                                         progress=lambda msg: print(msg, flush=True))
+        mode = scene.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode', 'two_phase')
+        payload['scheduling_mode'] = mode
+        if mode == 'batch':
+            payload['route'] = 'V2 ordered whole-batch'
+        elif mode == 'staged_batch':
+            payload['route'] = 'V2 four-stage batch'
+        payload['motion_backend']=motion_backend
+        from .algorithms import solve_with_algorithm,execution_record,ALGORITHMS
+        selected=algorithm or ('document_control_search' if motion_backend=='document_custom_v1' else 'two_phase_cp')
+        report=solve_with_algorithm(scene,algorithm=selected,scenario_path=str(derived),time_limit_seconds=time_limit,
+            progress=lambda msg:print(msg,flush=True))
+        payload['execution']=execution_record(report)
+        payload['route']=ALGORITHMS[selected]['label']
         repairs = []
         forbidden = set()
         # Repair a concrete failed recovery/launch assignment, rather than
         # interpreting a scheduling optimum as an executable geometric plan.
-        for retry in range(2):
-            if report.feasible or report.failure is None or not report.failure.forbidden:
-                break
-            new_pairs = set(report.failure.forbidden) - forbidden
-            if not new_pairs:
-                break
-            forbidden.update(new_pairs)
-            print(f'Route repair {retry + 1}: forbid {sorted(new_pairs)}', flush=True)
-            from .two_phase import allocate_two_phase, build_two_phase_mission
-            from .mission import PlanBuildFailure
-            from .pipeline import audit_plan
-            from .clearance import build_clearance_report
-            allocation = allocate_two_phase(scene, max_time_seconds=time_limit, seed=8 + retry,
-                                            forbidden=tuple(sorted(forbidden)))
-            repairs.append({'attempt': retry + 1, 'forbidden': sorted(forbidden),
-                            'allocation_status': allocation.status})
-            if not allocation.feasible:
-                report = replace(report, allocation=allocation, plan=None, audit=None, clearance=None,
-                                 notes=report.notes + allocation.notes)
-                break
-            plan = build_two_phase_mission(scene, allocation)
-            if isinstance(plan, PlanBuildFailure):
-                report = replace(report, allocation=allocation, plan=None, failure=plan,
-                                 audit=None, clearance=None, notes=report.notes + (plan.reason,))
-                continue
-            report = replace(report, allocation=allocation, plan=plan, failure=None,
-                             audit=audit_plan(scene, plan), clearance=build_clearance_report(scene, plan),
-                             forbidden=tuple(sorted(forbidden)), attempts=retry + 2)
-            if not report.feasible and scene.max_concurrent_movements > 1:
-                print('Repaired concurrent plan failed audit; trying serial movement replay', flush=True)
-                serial_scene = replace(scene, max_concurrent_movements=1)
-                serial_plan = build_two_phase_mission(serial_scene, allocation)
-                if not isinstance(serial_plan, PlanBuildFailure):
-                    serial_audit = audit_plan(serial_scene, serial_plan)
-                    serial_clearance = build_clearance_report(serial_scene, serial_plan)
-                    if serial_plan.valid and serial_audit.ok and serial_clearance.ok:
-                        scene = serial_scene
-                        report = replace(report, scenario=scene, plan=serial_plan, audit=serial_audit,
-                                         clearance=serial_clearance,
-                                         notes=report.notes + ('Serial movement replay selected after repaired concurrent plan failed audit.',))
         payload['route_repairs'] = repairs
         paths = export_report(report, output)
         payload.update(status='GEOMETRIC_PLAN_PASSED' if report.feasible else 'PLAN_FAILED',
@@ -205,17 +182,23 @@ def run_attempt(source: Path, output: Path, *, batch_id: str | None = None,
                        audit_issues=[] if report.audit is None else list(report.audit.issues),
                        clearance_violations=[] if report.clearance is None else list(report.clearance.violations))
         if report.plan is not None:
+            if report.plan.batch_context:
+                payload['batch_context'] = report.plan.batch_context
             from .basedata_audit import audit_basedata_plan
             payload['basedata_audit'] = audit_basedata_plan(scene, report.plan)
             payload['full_basedata_execution_passed'] = bool(
                 report.feasible and payload['basedata_audit'].get('status') == 'PASS'
             )
-        if report.feasible:
+        if report.plan is not None:
             from .viewer import write_viewer
             from .figure import write_layout_svg
             payload['artifacts']['viewer'] = str(write_viewer(report, output / 'viewer.html'))
             payload['artifacts']['figure'] = str(write_layout_svg(report, output / 'layout.svg', include_images=False))
     except Exception as exc:
+        from .algorithms import UnsupportedAlgorithmError,export_rejection
+        if isinstance(exc,UnsupportedAlgorithmError):
+            payload['execution']=exc.execution
+            export_rejection(exc,output)
         payload.update(status='ERROR', error=str(exc), traceback=traceback.format_exc())
         print(payload['traceback'], flush=True)
     payload['elapsed_seconds'] = time.perf_counter() - started
@@ -236,13 +219,15 @@ def main() -> int:
     selection.add_argument('--batch-id', help='select an explicit batch in the unified JSON')
     parser.add_argument('--layout-id', help='select an explicit layout in the selected batch')
     parser.add_argument('--time-limit', type=float, default=30.)
+    from .algorithms import ALGORITHMS
+    parser.add_argument("--algorithm",choices=tuple(ALGORITHMS),default="two_phase_cp")
     args = parser.parse_args()
     results = []
     if args.input_dir is not None:
         if args.batch_id is not None or args.layout_id is not None:
             parser.error('--batch-id/--layout-id require --layout-input')
         for count in args.counts or [4, 10, 15]:
-            results.append(run_attempt(args.input_dir / f'scenario_{count}ac.yaml', args.output_dir / f'v2_{count}ac', time_limit=args.time_limit))
+            results.append(run_attempt(args.input_dir / f'scenario_{count}ac.yaml', args.output_dir / f'v2_{count}ac', time_limit=args.time_limit,algorithm=args.algorithm))
     else:
         from .layout_input import DEFAULT_LAYOUT_INPUT
         if args.layout_input is not None:
@@ -262,7 +247,7 @@ def main() -> int:
         for source, batch_id in requests:
             label = re.sub(r'[^\w.-]', '_', batch_id.removeprefix('batch-') if batch_id else 'selected')
             results.append(run_attempt(source, args.output_dir / f'v2_{label}', batch_id=batch_id,
-                                       layout_id=args.layout_id, time_limit=args.time_limit))
+                                       layout_id=args.layout_id, time_limit=args.time_limit,algorithm=args.algorithm))
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / 'benchmark_summary.json').write_text(
         json.dumps(results, ensure_ascii=False, indent=2), encoding='utf-8'

@@ -11,7 +11,36 @@ from .figure import write_layout_svg
 from .geometry import layout_warnings, validate_layout
 from .program import DeckProgram, ProgramOptions, ProgramRequest
 from .pipeline import export_report, solve_scenario_file
+from .algorithms import ALGORITHMS, solve_with_algorithm, execution_record, UnsupportedAlgorithmError
 from .scenario import load_scenario_v2
+
+
+def _contingency_one(args: argparse.Namespace) -> int:
+    """Exchange standalone layout JSON at an exact point in a saved replay."""
+    from .layout_contingency import build_contingency_input, recommend_layout
+    from .saved_report import load_saved_report
+
+    if args.input:
+        if (args.time is not None or args.unavailable_resource or args.unavailable_site
+                or args.objectives is not None):
+            raise SystemExit("contingency: when using --input, put time, unavailable IDs and objectives in that JSON")
+        payload = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
+    else:
+        if args.time is None:
+            raise SystemExit("contingency: --replay-dir requires --time (minutes)")
+        report = load_saved_report(args.replay_dir)
+        payload = build_contingency_input(
+            report, args.time,
+            unavailable_resources=args.unavailable_resource,
+            unavailable_sites=args.unavailable_site,
+            objectives=args.objectives,
+        )
+    result = recommend_layout(payload, time_limit_seconds=args.time_limit)
+    paths = result.write(Path(args.output_dir))
+    print(json.dumps({"feasible": result.feasible, "status": result.output.get("status"),
+                      "reason": result.output.get("reason"),
+                      "artifacts": {key: str(value) for key, value in paths.items()}}, ensure_ascii=False))
+    return 0 if result.feasible else 1
 
 
 def _insert_one(args: argparse.Namespace) -> int:
@@ -65,12 +94,15 @@ def _insert_one(args: argparse.Namespace) -> int:
 
 
 def _run_one(args: argparse.Namespace) -> int:
-    report = solve_scenario_file(
-        args.scenario,
-        time_limit_seconds=args.time_limit,
-        seed=args.seed,
-        max_repairs=args.repairs,
-    )
+    from .layout_input import compile_layout_input
+    from .execution_input import prepare_execution_scenario
+    scene=compile_layout_input(args.scenario) if Path(args.scenario).suffix.lower()=='.json' else load_scenario_v2(args.scenario)
+    if args.algorithm=='document_control_search':
+        from .custom_config import prepare_custom_scenario
+        scene=prepare_custom_scenario(scene)
+    scene=prepare_execution_scenario(scene)
+    report=solve_with_algorithm(scene,algorithm=args.algorithm,scenario_path=args.scenario,
+        time_limit_seconds=args.time_limit,seed=args.seed)
     paths = export_report(report, args.output_dir, dt_min=args.dt)
     if not args.no_figure:
         paths["figure"] = write_layout_svg(
@@ -85,6 +117,7 @@ def _run_one(args: argparse.Namespace) -> int:
             {
                 "scenario": report.scenario.name,
                 "aircraft": len(report.scenario.fleet),
+                "execution": execution_record(report),
                 "feasible": report.feasible,
                 "allocation_status": report.allocation.status,
                 "allocation_solver": report.allocation.solver,
@@ -108,6 +141,10 @@ def _run_one(args: argparse.Namespace) -> int:
 
 
 def _program_one(args: argparse.Namespace) -> int:
+    if args.request and args.algorithm is not None:
+        raise SystemExit('使用--request时请在options.algorithm中指定算法，不能再叠加--algorithm')
+    if args.single_phase and args.algorithm not in (None,'single_phase_hybrid'):
+        raise SystemExit('--single-phase与--algorithm矛盾；请仅指定--algorithm')
     if args.request:
         if args.scenario or args.layout_input or args.batch_id is not None or args.layout_id is not None:
             raise SystemExit("program: put input and batch/layout selection in --request, or use CLI input options")
@@ -127,7 +164,8 @@ def _program_one(args: argparse.Namespace) -> int:
                 dt_min=args.dt,
                 include_images=not args.no_images,
                 write_viewer=not args.no_viewer,
-                two_phase=not args.single_phase,
+                two_phase=False if args.single_phase else None,
+                algorithm=args.algorithm,
                 rl_policy_path=args.rl_policy,
                 rl_candidate=args.rl_candidate,
                 rl_device=args.rl_device,
@@ -194,12 +232,23 @@ def _route_one(args: argparse.Namespace) -> int:
     return 0 if result.is_path_accessible else 2 if result.status == "INVALID_INPUT" else 1
 
 
+def _audit_exchange(args):
+    from workstation_exchange.audit import audit_directory
+    report = audit_directory(args.directory)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return {"pass": 0, "fail": 1, "undetermined": 2}[report["status"]]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="deck_rl_v2",
         description="Finite-slot deck layout allocation and fixed-step path replay.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    exchange = sub.add_parser("audit-exchange", help="check a local workstation exchange directory")
+    exchange.add_argument("directory", type=Path)
+    exchange.set_defaults(handler=_audit_exchange)
 
     route = sub.add_parser("route", help="plan one aircraft route using only an input JSON scene")
     route.add_argument("--input", required=True, help="route input JSON")
@@ -227,6 +276,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="draw silhouettes only, without the aircraft pictures",
     )
+    run.add_argument("--algorithm",choices=tuple(ALGORITHMS),default="single_phase_hybrid")
     run.set_defaults(handler=_run_one)
 
     program = sub.add_parser(
@@ -275,7 +325,20 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="use the B2 dispatch-order policy with the baseline allocation",
     )
+    program.add_argument("--algorithm",choices=tuple(ALGORITHMS),default=None)
     program.set_defaults(handler=_program_one)
+
+    contingency = sub.add_parser("contingency", help="recommend a new layout from a replay snapshot and unavailable entity IDs")
+    contingency_source = contingency.add_mutually_exclusive_group(required=True)
+    contingency_source.add_argument("--input", help="standalone layout-input.json snapshot exported from a replay")
+    contingency_source.add_argument("--replay-dir", help="successful saved replay bundle directory")
+    contingency.add_argument("--time", type=float, help="incident time in minutes from scenario start")
+    contingency.add_argument("--unavailable-resource", action="append", default=[], metavar="ID", help="fixed/mobile resource entity id; repeatable")
+    contingency.add_argument("--unavailable-site", action="append", default=[], metavar="ID", help="unavailable cursite.ssitesID; repeatable")
+    contingency.add_argument("--objectives", nargs="+", choices=("min_changes", "min_makespan", "min_transport"), help="objectives in priority order")
+    contingency.add_argument("--time-limit", type=float, default=60.0, help="recommendation computation budget in seconds")
+    contingency.add_argument("--output-dir", default=".bawooha-docs/特情处置/exports", help="directory for layout input/output and process-planning input JSON")
+    contingency.set_defaults(handler=_contingency_one)
 
     insert = sub.add_parser(
         "insert",
@@ -312,7 +375,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.handler(args))
+    try:
+        return int(args.handler(args))
+    except UnsupportedAlgorithmError as error:
+        from .algorithms import export_rejection
+        directory=getattr(args,'output_dir',None)
+        artifact=str(export_rejection(error,directory)) if directory else None
+        print(json.dumps(dict(status='UNSUPPORTED',execution=error.execution,error=str(error),artifact=artifact),ensure_ascii=False))
+        return 2
 
 
 if __name__ == "__main__":

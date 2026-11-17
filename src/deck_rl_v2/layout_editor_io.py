@@ -17,6 +17,9 @@ _SITE_GEOMETRY_FIELDS = (
     "zone", "row", "index", "supported_types", "envelope_length_m", "envelope_width_m",
 )
 _RUNWAY_FIELDS = ("width_m", "takeoff_roll_m", "climb_out_m")
+_GEOMETRY_FIELDS = (
+    "clearance_m", "min_turn_radius_m", "taxi_speed_mps", "kinematics", "tow", "simulation",
+)
 
 
 def _pose(location):
@@ -129,17 +132,33 @@ def load_editor_document(path):
     return _load_yaml_with_inheritance(path), None
 
 
-def _merge_items(original, edited, key, fields, label):
+def _merge_items(original, edited, key, fields, label, *, allow_added=False):
     current = _index(edited, key, label)
     previous = _index(original, key, label)
-    _same_ids(current, previous, label)
+    missing = set(previous) - set(current)
+    if missing:
+        raise ValueError(f"统一 layout JSON 暂不支持删除{label}；缺少 {sorted(missing)}")
+    added = set(current) - set(previous)
+    if added and not allow_added:
+        raise ValueError(f"统一 layout JSON 暂不支持新增{label}；新增 {sorted(added)}")
     result = copy.deepcopy(original)
     for item in result:
         change = current[str(item[key])]
         for field in fields:
             if field in change:
                 item[field] = copy.deepcopy(change[field])
+    if allow_added:
+        result.extend(copy.deepcopy(item) for item in edited if str(item[key]) in added)
     return result
+
+
+def _merge_mapping(destination, source):
+    """Update explicit geometry while retaining nested template extensions."""
+    for key, value in source.items():
+        if isinstance(value, dict) and isinstance(destination.get(key), dict):
+            _merge_mapping(destination[key], value)
+        else:
+            destination[key] = copy.deepcopy(value)
 
 
 def build_unified_output(data, original_payload=None, template_path=None):
@@ -169,7 +188,21 @@ def build_unified_output(data, original_payload=None, template_path=None):
     _same_ids(slots, sites, "阵位")
     runways = _index(data.get("runways", []), "id", "弹射入口")
     old_runways = _index(baseline["runways"], "id", "弹射入口")
-    _same_ids(runways, old_runways, "弹射入口")
+    removed_runways = set(old_runways) - set(runways)
+    if removed_runways:
+        raise ValueError(f"统一 layout JSON 暂不支持删除弹射入口；缺少 {sorted(removed_runways)}")
+    added_runways = set(runways) - set(old_runways)
+    unknown_runways = added_runways - set(sites)
+    if unknown_runways:
+        raise ValueError(f"统一 JSON 的新增起飞点必须使用已有阵位编号；未知 {sorted(unknown_runways)}")
+
+    _merge_mapping(geometry, {field: data[field] for field in _GEOMETRY_FIELDS if field in data})
+    # This legacy top-level field overrides the simulation interval during
+    # compilation. Keep an explicit geometry change effective after export.
+    simulation = data.get("simulation", {})
+    if ("timeIntervalArrival" in payload and "recovery_interval_min" in simulation
+            and simulation["recovery_interval_min"] != baseline.get("simulation", {}).get("recovery_interval_min")):
+        payload["timeIntervalArrival"] = copy.deepcopy(simulation["recovery_interval_min"])
 
     base["deck"].update(copy.deepcopy(data["deck"]))
     for kind, definition in types.items():
@@ -193,6 +226,32 @@ def build_unified_output(data, original_payload=None, template_path=None):
             if field in slot and slot[field] != old_slots[sid].get(field):
                 site["geometry"][field] = copy.deepcopy(slot[field])
 
+    # A unified launch point is an existing site with an R_TO resource.  Keep
+    # its location shared with the selected slot and clone the resource shape
+    # from an existing launch point so the execution compiler sees a complete
+    # business definition rather than an orphaned visual marker.
+    if added_runways:
+        templates = [item for item in base.get("fixres", []) if str(item.get("type")) == "R_TO"]
+        if not templates:
+            raise ValueError("无法新增起飞点：统一 JSON 缺少可复制的 R_TO 起飞资源模板")
+        used_resource_ids = {str(item.get("id")) for item in base["fixres"]}
+        for sid in sorted(added_runways):
+            sites[sid]["bIsToSite"] = True
+            if any(str(resource.get("type")) == "R_TO" and sid in {str(value) for value in resource.get("zwids", ())}
+                   for resource in base["fixres"]):
+                continue
+            resource = copy.deepcopy(templates[0])
+            resource_id = f"R_TO_{sid}"
+            suffix = 2
+            while resource_id in used_resource_ids:
+                resource_id = f"R_TO_{sid}_{suffix}"
+                suffix += 1
+            resource["id"] = resource_id
+            resource["name"] = f"{sid}-R_TO"
+            resource["zwids"] = [sid]
+            base["fixres"].append(resource)
+            used_resource_ids.add(resource_id)
+
     # pointType=1 binds an aircraft to a site. An optional redundant location
     # must follow that site, or a saved document would fail later compilation.
     aliases = _site_aliases(base)
@@ -207,7 +266,7 @@ def build_unified_output(data, original_payload=None, template_path=None):
         geometry["rows"], data["rows"], "id", ("zone", "slot_ids", "entrance_pose"), "行",
     )
     geometry["keypoints"] = _merge_items(
-        geometry["keypoints"], data.get("keypoints", []), "id", ("pose",), "通道／回收点",
+        geometry["keypoints"], data.get("keypoints", []), "id", ("pose",), "通道／回收点", allow_added=True,
     )
     # The unified contract declares a common set of runway dimensions.
     # Reject heterogeneous legacy runway sizes instead of losing them.
