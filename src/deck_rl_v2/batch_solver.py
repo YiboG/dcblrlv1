@@ -98,7 +98,7 @@ def _allocation(scene,assignments,rows,travel,started,notes=(),status='feasible'
         launch_assignments={aid:row.launch_slot_id for aid,row in rows.items() if row.launch_slot_id})
 
 
-def _construct(scene,assignment,taxi,tow,started,*,progress=None,catalog=None,timing=None):
+def _construct(scene,assignment,taxi,tow,started,*,progress=None,catalog=None,timing=None,runway_assignment=None):
     emit=progress or (lambda _:None)
     arrival=sorted(scene.fleet,key=lambda a:(a.recovery_order,a.id));launch_order=_launch_order(scene)
     settings=_settings(scene);entry,handoff=_recovery_handoff(scene)
@@ -211,6 +211,7 @@ def _construct(scene,assignment,taxi,tow,started,*,progress=None,catalog=None,ti
         aircraft=scene.aircraft_by_id[aid];row=rows[aid];source=replace(scene.slot_by_id[row.slot_id],pose=_parking_pose(scene,catalog,aircraft.type_name,row.slot_id))
         choices=[]
         for runway in _permitted_runways(scene,aid):
+            if runway_assignment is not None and runway.id!=runway_assignment[aid]:continue
             path=(catalog[aircraft.type_name,row.slot_id][1] if catalog else
                   tow[aircraft.type_name].plan_between(source.pose,runway.entry_pose,obstacles=obstacles(aid)))
             if path is None:continue
@@ -270,7 +271,7 @@ def _construct(scene,assignment,taxi,tow,started,*,progress=None,catalog=None,ti
 def _catalog_and_assignment(scene,taxi,tow,*,time_limit_seconds,seed,progress):
     """Minimize true whole-flow Cmax in a documented finite route/policy set.
 
-    One validated path is retained per type/site in each direction. Aircraft
+    One validated path pair is retained per type/parking site/runway. Aircraft
     moves are serialized; the configured tractors alternate in a fixed cycle
     and may preposition while other work runs. CP includes their empty travel,
     the unchanged support recipes/resources, both batch gates and launch order.
@@ -279,65 +280,88 @@ def _catalog_and_assignment(scene,taxi,tow,*,time_limit_seconds,seed,progress):
     emit=progress or (lambda _:None)
     entry,handoff=_recovery_handoff(scene);deck=deck_polygon(scene).buffer(-.5*scene.clearance_m)
     island=island_polygon(scene);catalog={};shapes={};ins={};outs={}
-    # Current unified reference inputs have one fixed launch entry. Refuse to
-    # optimize with a hidden selection of an incompatible runway.
-    if len(scene.runways)!=1:raise ValueError('batch route catalog currently requires one explicitly configured runway')
-    runway=scene.runways[0];takeoff,_=build_takeoff_track(runway)
-    launch_paths={kind:taxi[kind].plan_launch(runway.entry_pose,runway.entry_pose,runway.heading_deg,
-                    final_straight_m=scene.launch_final_straight_m) for kind in scene.aircraft_types}
-    if any(path is None or path.duration_min>1e-9 for path in launch_paths.values()):
-        raise ValueError('batch finite catalog requires a launch entry already aligned with the runway heading')
+    runways={r.id:r for r in scene.runways}
     static=[aircraft_polygon(scene.aircraft_types[a.type_name],scene.slot_by_id[a.slot_id].pose,form=a.wings)
             for a in scene.deck_aircraft]
     for kind,definition in scene.aircraft_types.items():
+        runway_sweeps={}
+        for rid,runway in runways.items():
+            if not any(a.type_name==kind and scene.runway_allowed(a.id,rid) for a in scene.fleet):continue
+            launch=taxi[kind].plan_launch(runway.entry_pose,runway.entry_pose,runway.heading_deg,
+                                          final_straight_m=scene.launch_final_straight_m)
+            if launch is None or launch.duration_min>1e-9:continue
+            ground,_=build_takeoff_track(replace(runway,climb_out_m=0.))
+            ground_sweep=_sweep(scene,kind,ground,margin=0.)
+            if not deck.covers(ground_sweep) or ground_sweep.distance(island)<scene.clearance_m:continue
+            takeoff,_=build_takeoff_track(runway)
+            runway_sweeps[rid]=_sweep(scene,kind,takeoff)
         for slot in scene.slots:
+            if kind not in slot.supported_types or slot.id in scene.deck_slot_ids:continue
             for pose in heading_candidates(scene,slot.pose):
-                key=(kind,slot.id);shape=aircraft_polygon(definition,pose,form='transition')
+                shape=aircraft_polygon(definition,pose,form='transition')
                 if not deck.covers(shape) or shape.distance(island)<scene.clearance_m+.1:continue
-                cache=getattr(tow[kind],'_batch_incoming_cache',None)
-                if cache is None:cache={};tow[kind]._batch_incoming_cache=cache
-                cache_key=(handoff,pose,scene.clearance_m)
-                if cache_key not in cache:
-                    path=tow[kind].plan_between(handoff,pose)
-                    cache[cache_key]=(path,_sweep(scene,kind,path.poses) if path is not None else None)
-                incoming,sweep_in=cache[cache_key]
-                outgoing=tow[kind].plan_between(pose,runway.entry_pose)
-                if incoming is None or outgoing is None:continue
-                sweep_out=_sweep(scene,kind,outgoing.poses).union(_sweep(scene,kind,takeoff))
-                if any(sweep_in.intersects(p) or sweep_out.intersects(p) or shape.distance(p)<scene.clearance_m+.1 for p in static):continue
-                if key not in catalog or incoming.duration_min+outgoing.duration_min < sum(p.duration_min for p in catalog[key]):
+                if any(shape.distance(p)<scene.clearance_m+.1 for p in static):continue
+                incoming=tow[kind].plan_between(handoff,pose)
+                if incoming is None:continue
+                sweep_in=_sweep(scene,kind,incoming.poses)
+                if any(sweep_in.intersects(p) for p in static):continue
+                for rid,takeoff_sweep in runway_sweeps.items():
+                    outgoing=tow[kind].plan_between(pose,runways[rid].entry_pose)
+                    if outgoing is None:continue
+                    key=(kind,slot.id,rid)
+                    cost=incoming.duration_min+outgoing.duration_min
+                    if key in catalog and cost>=sum(path.duration_min for path in catalog[key]):continue
+                    sweep_out=_sweep(scene,kind,outgoing.poses).union(takeoff_sweep)
+                    if any(sweep_out.intersects(p) for p in static):continue
                     catalog[key]=(incoming,outgoing);shapes[key]=shape;ins[key]=sweep_in;outs[key]=sweep_out
-        emit(f'Batch catalog: {kind}, {sum(k[0]==kind for k in catalog)} genuine route pairs')
+        emit(f'Batch catalog: {kind}, {sum(k[0]==kind for k in catalog)} parking/runway route pairs')
     fleet=sorted(scene.fleet,key=lambda a:(a.recovery_order,a.id));depart=[scene.aircraft_by_id[a] for a in _launch_order(scene)]
     taxi_sweeps={kind:_sweep(scene,kind,recovery_forward(scene,kind,taxi[kind],handoff).poses) for kind in scene.aircraft_types}
-    options={a.id:[s.id for s in scene.slots if (a.type_name,s.id) in catalog
-                   and s.id not in scene.deck_slot_ids and a.type_name in s.supported_types
-                   and scene.task_rules.supports(a.tasks,s.id) and scene.runway_allowed(a.id,runway.id)
-                   and parking_allowed(scene,a.id,shapes[a.type_name,s.id])] for a in fleet}
+    options={a.id:[key for key in catalog if key[0]==a.type_name
+                   and scene.task_rules.supports(a.tasks,key[1])
+                   and scene.runway_allowed(a.id,key[2])
+                   and parking_allowed(scene,a.id,shapes[key])] for a in fleet}
     if any(not v for v in options.values()):return catalog,None,None,{'status':'MODEL_INFEASIBLE','reason':'no compatible route pairs for an aircraft'}
     model=cp_model.CpModel();horizon=_scaled(scene.max_time_min)
-    x={(a.id,sid):model.NewBoolVar(f'park_{a.id}_{sid}') for a in fleet for sid in options[a.id]}
-    for a in fleet:model.AddExactlyOne(x[a.id,sid] for sid in options[a.id])
+    x={(a.id,key):model.NewBoolVar(f'route_{a.id}_{key[1]}_{key[2]}') for a in fleet for key in options[a.id]}
+    parking={};launch_site={}
+    for a in fleet:
+        aid=a.id
+        model.AddExactlyOne(x[aid,key] for key in options[aid])
+        for index,groups in ((1,parking),(2,launch_site)):
+            groups[aid]={}
+            for value in dict.fromkeys(key[index] for key in options[aid]):
+                literals=[x[aid,key] for key in options[aid] if key[index]==value]
+                var=literals[0] if len(literals)==1 else model.NewBoolVar(f'group_{index}_{aid}_{value}')
+                if len(literals)>1:model.Add(var==sum(literals))
+                groups[aid][value]=var
     prescribed=_settings(scene).get('parking_assignment') or {}
     if prescribed:
         if set(prescribed)!=set(scene.aircraft_by_id):raise ValueError('batch.parking_assignment must cover the exact complete fleet')
         for aid,sid in prescribed.items():
-            if (aid,sid) not in x:return catalog,None,None,{'status':'MODEL_INFEASIBLE','reason':f'fixed parking assignment {aid}/{sid} has no compatible route pair'}
-            model.Add(x[aid,sid]==1)
+            if sid not in parking[aid]:return catalog,None,None,{'status':'MODEL_INFEASIBLE','reason':f'fixed parking assignment {aid}/{sid} has no compatible route pair'}
+            model.Add(parking[aid][sid]==1)
     parking_hint=_settings(scene).get('parking_hint') or {}
-    for key,var in x.items():
-        if key[0] in parking_hint:model.AddHint(var,int(parking_hint[key[0]]==key[1]))
-    arrival_rank={a.id:i for i,a in enumerate(fleet)};launch_rank={a.id:i for i,a in enumerate(depart)}
+    for aid,hint in parking_hint.items():
+        for sid,var in parking.get(aid,{}).items():model.AddHint(var,int(sid==hint))
+    launch_rank={a.id:i for i,a in enumerate(depart)}
+    conflicts={}
     for i,a in enumerate(fleet):
         for b in fleet[i+1:]:
-            for sa in options[a.id]:
-                for sb in options[b.id]:
-                    ka=(a.type_name,sa);kb=(b.type_name,sb)
-                    conflict=(sa==sb or shapes[ka].distance(shapes[kb])<scene.clearance_m+.1
-                              or ins[kb].intersects(shapes[ka]) or taxi_sweeps[b.type_name].intersects(shapes[ka]))
-                    early,late=(ka,kb) if launch_rank[a.id]<launch_rank[b.id] else (kb,ka)
-                    conflict=conflict or outs[early].intersects(shapes[late])
-                    if conflict:model.Add(x[a.id,sa]+x[b.id,sb]<=1)
+            a_first=launch_rank[a.id]<launch_rank[b.id]
+            for ka in options[a.id]:
+                forbidden=[]
+                for kb in options[b.id]:
+                    signature=(ka,kb,a_first)
+                    if signature not in conflicts:
+                        early,late=(ka,kb) if a_first else (kb,ka)
+                        conflicts[signature]=(ka[1]==kb[1] or shapes[ka].distance(shapes[kb])<scene.clearance_m+.1
+                                              or ins[kb].intersects(shapes[ka]) or taxi_sweeps[kb[0]].intersects(shapes[ka])
+                                              or outs[early].intersects(shapes[late]))
+                    if conflicts[signature]:forbidden.append(x[b.id,kb].Not())
+                if forbidden:model.AddBoolAnd(forbidden).OnlyEnforceIf(x[a.id,ka])
+    def pose_for(key):
+        return catalog[key][0].poses[-1]
     base=scene.metadata['basedata'];sites={s['ssitesID']:s for s in base['cursite']}
     vehicles={str(r['id']):r for r in base['moveres'] if r['type']=='R015'}
     vehicle_ids=sorted(vehicles)
@@ -358,9 +382,9 @@ def _catalog_and_assignment(scene,taxi,tow,*,time_limit_seconds,seed,progress):
         target=_tractor_nose(scene.aircraft_type(aid),handoff)
         if rid in last_recovery:
             previous=last_recovery[rid]
-            model.Add(rt[aid]>=re[previous.id]+sum(_scaled(empty_time(rid,_tractor_nose(scene.aircraft_type(previous.id),_parking_pose(scene,catalog,previous.type_name,sid)),target))*x[previous.id,sid] for sid in options[previous.id]))
+            model.Add(rt[aid]>=re[previous.id]+sum(_scaled(empty_time(rid,_tractor_nose(scene.aircraft_type(previous.id),pose_for(sid)),target))*x[previous.id,sid] for sid in options[previous.id]))
         else:model.Add(rt[aid]>=_scaled(empty_time(rid,initial[rid],target)))
-        model.Add(re[aid]==rt[aid]+sum(_scaled(catalog[a.type_name,sid][0].duration_min)*x[aid,sid] for sid in options[aid]))
+        model.Add(re[aid]==rt[aid]+sum(_scaled(catalog[sid][0].duration_min)*x[aid,sid] for sid in options[aid]))
         last_recovery[rid]=a
     gate=re[fleet[-1].id];starts={};ends={};calendars={};all_ends=[]
     for a in fleet:
@@ -374,7 +398,7 @@ def _catalog_and_assignment(scene,taxi,tow,*,time_limit_seconds,seed,progress):
             for predecessor in scene.task_rules.predecessors(task,a.tasks):model.Add(starts[aid,task]>=ends[aid,predecessor])
             if task not in WING_IDS:
                 add_instance_resource_constraints(model,scene,a,task,starts[aid,task],ends[aid,task],duration,
-                                                  {sid:x[aid,sid] for sid in options[aid]},calendars)
+                                                  parking[aid],calendars)
             all_ends.append(ends[aid,task])
         # Physical state order does not alter the source job predecessor graph.
         model.Add(starts[aid,'W_FOLD']==gate)
@@ -393,24 +417,28 @@ def _catalog_and_assignment(scene,taxi,tow,*,time_limit_seconds,seed,progress):
         model.Add(ds[aid]>=service_gate)
         if index:model.Add(ds[aid]>=finish[depart[index-1].id]+_scaled(GAP))
         if rid in last_depart:
-            previous=last_depart[rid];origin=_tractor_nose(scene.aircraft_type(previous.id),runway.entry_pose)
-            model.Add(ds[aid]>=de[previous.id]+sum(_scaled(empty_time(rid,origin,_tractor_nose(scene.aircraft_type(aid),_parking_pose(scene,catalog,a.type_name,sid))))*x[aid,sid] for sid in options[aid]))
+            previous=last_depart[rid]
+            for previous_runway,literal in launch_site[previous.id].items():
+                origin=_tractor_nose(scene.aircraft_type(previous.id),runways[previous_runway].entry_pose)
+                model.Add(ds[aid]>=de[previous.id]+sum(
+                    _scaled(empty_time(rid,origin,_tractor_nose(scene.aircraft_type(aid),pose_for(key))))*x[aid,key]
+                    for key in options[aid])).OnlyEnforceIf(literal)
         else:
             previous=last_recovery.get(rid)
             for sid in options[aid]:
-                destination=_tractor_nose(scene.aircraft_type(aid),_parking_pose(scene,catalog,a.type_name,sid))
+                destination=_tractor_nose(scene.aircraft_type(aid),pose_for(sid))
                 if previous:
                     for psid in options[previous.id]:
-                        origin=_tractor_nose(scene.aircraft_type(previous.id),_parking_pose(scene,catalog,previous.type_name,psid))
+                        origin=_tractor_nose(scene.aircraft_type(previous.id),pose_for(psid))
                         model.Add(ds[aid]>=re[previous.id]+_scaled(empty_time(rid,origin,destination))).OnlyEnforceIf([x[aid,sid],x[previous.id,psid]])
                 else:model.Add(ds[aid]>=_scaled(empty_time(rid,initial[rid],destination))).OnlyEnforceIf(x[aid,sid])
-        model.Add(de[aid]==ds[aid]+sum(_scaled(catalog[a.type_name,sid][1].duration_min)*x[aid,sid] for sid in options[aid]))
-        model.Add(finish[aid]==de[aid]+_scaled(runway.launch_duration_min))
+        model.Add(de[aid]==ds[aid]+sum(_scaled(catalog[sid][1].duration_min)*x[aid,sid] for sid in options[aid]))
+        model.Add(finish[aid]==de[aid]+sum(_scaled(runways[rid].launch_duration_min)*var for rid,var in launch_site[aid].items()))
         if a.takeoff_time_min is not None:model.Add(de[aid]>=_scaled(a.takeoff_time_min))
         last_depart[rid]=a
     # Keep a feasible route-distance incumbent and optimize the requested
     # whole-process completion objective as a separate, explicit second solve.
-    model.Minimize(sum(_scaled(catalog[a.type_name,sid][0].duration_min+catalog[a.type_name,sid][1].duration_min)*x[a.id,sid] for a in fleet for sid in options[a.id]))
+    model.Minimize(sum(_scaled(catalog[sid][0].duration_min+catalog[sid][1].duration_min)*x[a.id,sid] for a in fleet for sid in options[a.id]))
     warm=cp_model.CpSolver();warm.parameters.max_time_in_seconds=max(1.,min(10.,time_limit_seconds*.2))
     warm.parameters.random_seed=seed;warm.parameters.num_search_workers=4
     warm_status=warm.Solve(model);warm_assignment=None
@@ -423,7 +451,7 @@ def _catalog_and_assignment(scene,taxi,tow,*,time_limit_seconds,seed,progress):
     solver.parameters.random_seed=seed;solver.parameters.num_search_workers=4
     status=solver.Solve(model)
     info={'status':solver.StatusName(status),'seed':seed,'time_limit_seconds':time_limit_seconds,
-          'scope':'One real route per type/site/direction; serialized aircraft moves with off-deck waiting after scheduled arrival releases; fixed cyclic tractor policy; original support resources and job graph; 0.01 min conservative durations',
+          'scope':'One real route pair per type/parking site/runway; joint per-aircraft parking and runway selection; serialized aircraft moves with off-deck waiting after scheduled arrival releases; fixed cyclic tractor policy; original support resources and job graph; 0.01 min conservative durations',
           'objective':'last_launch_end - first_scheduled_arrival','anchor_min':fleet[0].arrival_time_min,
           'route_pairs':len(catalog),'candidate_assignment_variables':len(x),
           'wall_seconds':solver.WallTime(),'grid_objective_bound_min':solver.BestObjectiveBound()/100.-fleet[0].arrival_time_min,
@@ -439,10 +467,11 @@ def _catalog_and_assignment(scene,taxi,tow,*,time_limit_seconds,seed,progress):
     return catalog,assignment,timing,info
 
 
-def _solve_batch_for_runway(scene, *, scenario_path='<memory>', time_limit_seconds=60.,seed=7,progress=None,algorithm: str='batch_cmax_cp',networks=None):
+@algorithm_entry('batch_cmax_cp')
+def solve_batch_scenario(scene,*,scenario_path='<memory>',time_limit_seconds=60.,seed=7,progress=None,algorithm='batch_cmax_cp'):
     started=time.perf_counter();emit=progress or (lambda _:None)
     emit('Batch: building distinct forward-taxi / reversible-attached-tow geometry')
-    taxi,tow=networks or _networks(scene)
+    taxi,tow=_networks(scene)
     catalog,assignment,timing,optimization=_catalog_and_assignment(scene,taxi,tow,
         time_limit_seconds=time_limit_seconds,seed=seed,progress=emit)
     if assignment is None:
@@ -457,20 +486,30 @@ def _solve_batch_for_runway(scene, *, scenario_path='<memory>', time_limit_secon
         failure=PlanBuildFailure((),reason,'allocation',partial)
         return ScenarioReport(str(scenario_path),scene,empty,partial,failure,None,None,(),1,time.perf_counter()-started,notes=(reason,))
     emit(f"Batch Cmax CP: {optimization['status']}, grid elapsed objective {optimization.get('objective_elapsed_min')} min; grid bound {optimization.get('grid_objective_bound_min')} min")
-    plan=_construct(scene,assignment,taxi,tow,started,progress=emit,catalog=catalog,timing=timing)
-    if isinstance(plan,PlanBuildFailure):
-        allocation=plan.partial_plan.allocation
-        return ScenarioReport(str(scenario_path),scene,allocation,plan.partial_plan,plan,None,None,
-            plan.forbidden,1,time.perf_counter()-started,notes=(plan.reason,))
-    candidates=[('grid_cmax_cp' if timing else 'route_distance_fallback',plan)]
+    def construct(selection, schedule=None, progress=None):
+        parking_assignment={aid:key[1] for aid,key in selection.items()}
+        runway_assignment={aid:key[2] for aid,key in selection.items()}
+        selected_catalog={key[:2]:catalog[key] for key in selection.values()}
+        return _construct(scene,parking_assignment,taxi,tow,started,progress=progress,
+                          catalog=selected_catalog,timing=schedule,runway_assignment=runway_assignment)
+
+    candidates=[]
     seen=set()
+    if timing:
+        grid=construct(assignment,timing,emit)
+        if not isinstance(grid,PlanBuildFailure):candidates.append(('grid_cmax_cp',grid))
     for label,choice in [('cmax_assignment_exact_dispatch',assignment),('route_distance_incumbent',(timing or {}).get('incumbent_assignment'))]:
         if not choice:continue
         signature=tuple(sorted(choice.items()))
         if signature in seen:continue
         seen.add(signature)
-        exact=_construct(scene,choice,taxi,tow,started,progress=None,catalog=catalog)
+        exact=construct(choice)
         if not isinstance(exact,PlanBuildFailure):candidates.append((label,exact))
+    if not candidates:
+        failure=grid if timing else exact
+        partial=failure.partial_plan
+        return ScenarioReport(str(scenario_path),scene,partial.allocation,partial,failure,None,None,
+            failure.forbidden,1,time.perf_counter()-started,notes=(failure.reason,))
     anchor=min(scene.fleet,key=lambda a:(a.recovery_order,a.id)).arrival_time_min
     comparison=[{'candidate':label,'makespan_min':candidate.makespan_min,'audit_status':'NOT_RUN',
                  'objective_elapsed_min':candidate.makespan_min-anchor}
@@ -493,25 +532,3 @@ def _solve_batch_for_runway(scene, *, scenario_path='<memory>', time_limit_secon
         plan,audit,clearance=rejected[0]
     return ScenarioReport(str(scenario_path),scene,plan.allocation,plan,None,audit,clearance,(),1,
         time.perf_counter()-started,notes=(optimization['scope'],f"Finite-catalog Cmax CP {optimization['status']}; no claim of global geometric optimality."),deadlines=plan.deadlines)
-
-
-@algorithm_entry('batch_cmax_cp')
-def solve_batch_scenario(scene,*,scenario_path='<memory>',time_limit_seconds=60.,seed=7,progress=None,algorithm='batch_cmax_cp'):
-    """Search common-runway alternatives explicitly within this algorithm."""
-    started=time.perf_counter()
-    if len(scene.runways)==1:
-        return _solve_batch_for_runway(scene,scenario_path=scenario_path,time_limit_seconds=time_limit_seconds,seed=seed,progress=progress)
-    networks=_networks(scene);reports=[];summary=[]
-    for runway in scene.runways:
-        if not all(scene.runway_allowed(a.id,runway.id) for a in scene.fleet):continue
-        if progress:progress(f'路径目录：评估共同起飞位 {runway.id}')
-        sub=replace(scene,runways=(runway,))
-        report=_solve_batch_for_runway(sub,scenario_path=scenario_path,time_limit_seconds=max(1.,time_limit_seconds/max(1,len(scene.runways))),seed=seed,progress=progress,networks=networks)
-        reports.append(report);summary.append(dict(runway_id=runway.id,feasible=report.feasible,makespan_min=report.makespan_min))
-    if not reports:raise ValueError('当前路径目录策略需要一个全批均允许使用的起飞位；未实现逐机混合起飞位联合分配')
-    good=[r for r in reports if r.feasible]
-    chosen=min(good,key=lambda r:r.makespan_min) if good else max(reports,key=lambda r:len(r.plan.movements) if r.plan else 0)
-    if chosen.plan:chosen.plan.batch_context['runway_search']=dict(policy='one common runway per candidate batch; no mixed-runway global optimality claim',candidates=summary)
-    chosen.wall_seconds=time.perf_counter()-started
-    chosen.notes=tuple(getattr(chosen,'notes',()))+('Explicit common-runway alternatives; finite parking-heading catalog, not continuous-angle or mixed-runway global optimization.',)
-    return chosen
