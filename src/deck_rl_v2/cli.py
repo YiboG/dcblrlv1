@@ -239,12 +239,27 @@ def _audit_exchange(args):
     return {"pass": 0, "fail": 1, "undetermined": 2}[report["status"]]
 
 
+def _audit_control(args):
+    from .replay_control import audit_control
+    try:
+        result = audit_control(args.directory,args.source,args.at_min)
+    except (OSError, ValueError, KeyError) as exc:
+        result = {"status":"undetermined","reason":str(exc)}
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return {"pass":0,"fail":1,"undetermined":2}[result["status"]]
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="deck_rl_v2",
         description="Finite-slot deck layout allocation and fixed-step path replay.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+    control = sub.add_parser("audit-replay-control",help="compare a no-event snapshot against its saved baseline")
+    control.add_argument("directory",type=Path)
+    control.add_argument("--source",required=True,type=Path)
+    control.add_argument("--at-min",required=True,type=float)
+    control.set_defaults(handler=_audit_control)
 
     exchange = sub.add_parser("audit-exchange", help="check a local workstation exchange directory")
     exchange.add_argument("directory", type=Path)

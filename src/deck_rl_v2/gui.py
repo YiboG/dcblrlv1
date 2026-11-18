@@ -66,6 +66,10 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIG_ROOT = ROOT / "configs"
 ASSET_ROOT = ROOT / "assets" / "aircraft"
 OUTPUT_ROOT = ROOT / "output" / "gui"
+# 预生成的特情处置演示结果；环境变量可指向别处，便于换案例而不改代码。
+CONTINGENCY_DEMO_DIR = Path(os.environ.get(
+    "DECK_V2_CONTINGENCY_DEMO",
+    str(OUTPUT_ROOT / "特情演示-B07-TO-不可用")))
 
 HISTORICAL_SCENARIOS = {
     "历史 YAML · 4 机（4ac）": CONFIG_ROOT / "deck_v2_4ac.yaml",
@@ -831,6 +835,7 @@ class DeckDemoGUI:
 
         self.report = None
         self.simulator: DeckSimulatorV2 | None = None
+        self._precomputed_audit = None
         # Scenario used to draw the deck before a plan exists; the deck-aircraft
         # dialog needs it so an applied entry shows up immediately.
         self.preview_scenario = None
@@ -857,6 +862,9 @@ class DeckDemoGUI:
         self.demo_menu.add_command(label="V2 布局—路径—调度", command=self.root.lift)
         self.demo_menu.add_command(label="route-json-interface", command=self._open_route_demo)
         self.demo_menu.add_command(label="甲板布局编辑器", command=self._open_layout_editor)
+        self.demo_menu.add_separator()
+        self.demo_menu.add_command(label="特情处置演示 · B07 与 TO_INTERSECTION 不可用",
+                                   command=self._open_contingency_demo)
         menu.add_cascade(label="演示", menu=self.demo_menu)
         self.root.configure(menu=menu)
         self.root.columnconfigure(0, weight=1)
@@ -944,6 +952,10 @@ class DeckDemoGUI:
         ttk.Button(actions, text="打开产物", command=self._open_artifacts, width=9).pack(
             side="left", padx=4
         )
+        self.demo_result_button = ttk.Button(
+            actions, text="特情演示", command=self._open_contingency_demo, width=9
+        )
+        self.demo_result_button.pack(side="left", padx=4)
         ttk.Label(actions, textvariable=self.status_var, foreground="#475569").pack(
             side="right"
         )
@@ -1539,6 +1551,10 @@ class DeckDemoGUI:
                     self.execution_var.set(execution_text(event[1]))
                 elif kind == "done":
                     self._on_done(event[1], event[2])
+                elif kind == "demo_ready":
+                    self._precomputed_audit = event[3]
+                    self.demo_result_button.configure(state="normal")
+                    self._on_done(event[1], event[2])
                 elif kind == "error":
                     self._on_error(event[1], event[2])
         except queue.Empty:
@@ -1588,7 +1604,11 @@ class DeckDemoGUI:
             and not custom
         ) else "disabled")
         self._business_audit = None
-        if report.plan is not None and not report.plan.diagnostic_only and report.scenario.metadata.get("basedata"):
+        precomputed = self._precomputed_audit
+        self._precomputed_audit = None
+        if precomputed is not None:
+            self._business_audit = precomputed
+        elif report.plan is not None and not report.plan.diagnostic_only and report.scenario.metadata.get("basedata"):
             from .basedata_audit import audit_basedata_plan
             self._business_audit = audit_basedata_plan(report.scenario, report.plan)
         self._update_metrics()
@@ -1653,6 +1673,7 @@ class DeckDemoGUI:
         self.running = False
         self.progress.stop()
         self.run_button.configure(state="normal")
+        self.demo_result_button.configure(state="normal")
         self.replay_contingency_button.configure(state="normal" if (
             self.report is not None and self.report.feasible
             and self.report.scenario.metadata.get("layout_input", {}).get("source_payload")
@@ -2414,6 +2435,41 @@ class DeckDemoGUI:
         self.scenario_var.set(name)
         self._on_scenario_selected()
         self._append_log(f"已加载编辑后的布局：{path}，请重新运行算法。")
+
+    def _open_contingency_demo(self) -> None:
+        """Load the prepared contingency replay in a worker so the window stays responsive."""
+        directory = Path(CONTINGENCY_DEMO_DIR)
+        if not directory.is_dir():
+            messagebox.showinfo(
+                "特情处置演示",
+                f"演示结果尚未生成：\n{directory}\n\n"
+                "先运行 tools/build_contingency_demo.py 生成结果目录。",
+                parent=self.root)
+            return
+        if self.running:
+            messagebox.showinfo("特情处置演示", "已有任务在运行，请等待完成。", parent=self.root)
+            return
+        self.running = True
+        self.demo_result_button.configure(state="disabled")
+        self.status_var.set("正在加载特情演示结果…（首次加载约需 1 分钟）")
+        self._append_log("加载特情处置演示结果", "phase")
+        self.progress.start(12)
+
+        def work() -> None:
+            try:
+                from .saved_report import load_saved_report
+                report = load_saved_report(directory, allow_failed=True)
+                audit = None
+                if (report.plan is not None and not report.plan.diagnostic_only
+                        and report.scenario.metadata.get("basedata")):
+                    from .basedata_audit import audit_basedata_plan
+                    audit = audit_basedata_plan(report.scenario, report.plan)
+                self.event_queue.put(("demo_ready", report, {"directory": directory}, audit))
+            except Exception as exc:  # pragma: no cover - GUI safety
+                import traceback
+                self.event_queue.put(("error", f"特情演示加载失败：{exc}", traceback.format_exc()))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _open_route_demo(self) -> None:
         if self.route_window is not None:

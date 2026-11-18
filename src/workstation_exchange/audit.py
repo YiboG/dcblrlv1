@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 from collections import defaultdict
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -18,19 +19,69 @@ class StopCheck(Exception):
     pass
 
 
+REPLAY_CLOCK = {"origin":"replay start", "unit":"us"}
+MICROS = 1_000_000
+
+
 def timestamp(value):
-    return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    if type(value) is int and value >= 0:
+        return timedelta(microseconds=value)
+    if not isinstance(value,str) or not re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d{1,6})?",value):
+        raise ValueError(f"invalid exchange timestamp: {value!r}")
+    return datetime.strptime(value, "%Y-%m-%d %H:%M:%S.%f" if "." in value else "%Y-%m-%d %H:%M:%S")
 
 
 def seconds(end, start):
-    return int((timestamp(end) - timestamp(start)).total_seconds())
+    delta = timestamp(end) - timestamp(start)
+    return Decimal((delta.days * 86400 + delta.seconds) * MICROS + delta.microseconds) / MICROS
 
 
 def duration(value):
     result = Decimal(str(value)) * 60
-    if not result.is_finite() or result < 0 or result != result.to_integral_value():
-        raise ValueError(f"invalid minute duration: {value!r}")
-    return int(result)
+    micros = result * MICROS
+    if not result.is_finite() or result < 0 or micros != micros.to_integral_value():
+        raise ValueError(f"invalid microsecond precision in minute duration: {value!r}")
+    return result
+
+
+def json_numbers(value):
+    if isinstance(value, Decimal):
+        if value == value.to_integral_value():
+            return int(value)
+        number = float(value)
+        if Decimal(str(number)) != value:
+            raise ValueError("score outside lossless JSON number range")
+        return number
+    if isinstance(value,dict):
+        return {k:json_numbers(v) for k,v in value.items()}
+    if isinstance(value,(list,tuple)):
+        return [json_numbers(v) for v in value]
+    return value
+
+
+TIME_KEYS = frozenset(("curTime","sceStartTime","sceEndTime","startTime","endTime",
+                       "takeoffTime","landingTime","asOf","effectiveTime","actualLayoutStartTime",
+                       "baselineStart","revisedStart","baselineEnd","revisedEnd"))
+
+
+def normalize_times(value, relative, parent=""):
+    """Normalize equivalent absolute fractions before sorting and equality checks."""
+    if isinstance(value,list):
+        for row in value:
+            normalize_times(row,relative,parent)
+    if not isinstance(value,dict):
+        return
+    for key,item in value.items():
+        is_stamp = (key in TIME_KEYS or (key=="time" and "layoutID" in value)
+                    or (key in ("start","end") and parent=="vusableTimeIntervals"))
+        if is_stamp and item not in (None,""):
+            if (type(item) is int)!=relative:
+                raise ValueError(f"{key}: mixed clock representations")
+            normalized = timestamp(item)
+            if not relative:
+                value[key] = str(normalized)
+        elif key!="baseData":
+            normalize_times(item,relative,key)
 
 
 def load_json(path):
@@ -61,6 +112,9 @@ class Audit:
         self.context = ""
 
     def check(self, rule, field, expected, actual, kind="violation"):
+        expected, actual = json_numbers(expected), json_numbers(actual)
+        if type(expected) in (int,float) and type(actual) in (int,float) and expected == actual:
+            return True
         if expected != actual or type(expected) is not type(actual):
             self.issues.append(dict(rule=rule, field=field, expected=expected,
                                     actual=actual, kind=kind))
@@ -90,6 +144,7 @@ class Audit:
             data = target.read_bytes()
             self.need("evidence_digest",path,digest,hashlib.sha256(data).hexdigest(),"violation")
             value = parse_json(data)
+            normalize_times(value,self.relative)
         for part in pointer.split("/")[1:]:
             key = part.replace("~1","/").replace("~0","~")
             value = value[int(key)] if isinstance(value,list) and key.isdecimal() else value[key]
@@ -131,12 +186,21 @@ class Audit:
     def run(self, base, original, plan, request, response):
         self.context = FILES[1]
         self.plan = plan
+        self.relative = original.get("timeReference") == REPLAY_CLOCK
         self.digests = original.get("evidenceDigests",{})
         src = self.tree(original, FILES[1])
         now = original["curTime"]
+        relative = original.get("timeReference") == REPLAY_CLOCK
+        self.need("clock_representation",FILES[1]+"/curTime",relative,type(now) is int)
+        self.check("clock_agreement",FILES[2]+"/timeReference",
+                   original.get("timeReference"),plan.get("timeReference"))
+        timestamp(now)
         verdict = plan.get("status")
         if verdict in ("infeasible","invalid_input"):
-            for field in ("schemeID","baselineVersion","curTime","eventID","timeZone"):
+            fields = ["schemeID","baselineVersion","curTime","eventID"]
+            if not self.relative:
+                fields.append("timeZone")
+            for field in fields:
                 self.check("decision_context", FILES[2]+"/"+field, original[field], plan.get(field,ABSENT))
             for field in ("score","scoreDetailRef","batches","selectedRoutes"):
                 self.check("failure_envelope", FILES[2]+"/"+field, False, field in plan)
@@ -176,8 +240,8 @@ class Audit:
         self.need("snapshot_time", "layout-input.json/evidence/snapshot/asOf", now, snapshot["asOf"])
         for l,owner,path in src["layout"].values():
             self.context = path
-            if "time" not in l:
-                self.need("baseline_layout_time",path+"/time","original start time",ABSENT)
+            if l.get("time") in (None,""):
+                self.need("baseline_layout_time",path+"/time","recorded layout start time",l.get("time",ABSENT))
         started = [l for l, owner, _ in src["layout"].values()
                    if owner[0] == snapshot["batchID"] and l["time"] <= now]
         latest = max((l["time"] for l in started), default=None)
@@ -392,8 +456,9 @@ class Audit:
                     minimum = duration(original["timeIntervalLayout"])
                     lower = timestamp(original_start)
                     if previous is not None:
-                        lower = max(lower,timestamp(previous["time"])+timedelta(seconds=minimum))
-                    self.check("empty_layout_start",path+"/time",str(lower),lay["time"])
+                        lower = max(lower,timestamp(previous["time"])+timedelta(microseconds=int(minimum*MICROS)))
+                    expected = lower // timedelta(microseconds=1) if relative else str(lower)
+                    self.check("empty_layout_start",path+"/time",expected,lay["time"])
                 previous = lay
             for prev, curr in zip(ordered_group, ordered_group[1:]):
                 minimum = duration(original["timeIntervalLayout"])
@@ -558,11 +623,18 @@ class Audit:
 
 def audit_directory(folder):
     audit = Audit(folder)
+    control = None
     try:
         documents = []
         for name in FILES:
             audit.context = name
             documents.append(load_json(folder/name))
+        original, plan = documents[1:3]
+        relative = original.get("timeReference")==REPLAY_CLOCK
+        normalize_times(original,relative)
+        normalize_times(plan,relative)
+        if original.get("timeReference") == REPLAY_CLOCK:
+            control = unchanged_time_control(original,plan)
         audit.run(*documents)
     except StopCheck:
         pass
@@ -580,7 +652,54 @@ def audit_directory(folder):
     if any(issue["rule"] in score_rules for issue in audit.issues):
         scoring = "unverified" if any(i["kind"]=="insufficient_evidence" for i in audit.issues) else "mismatch"
     return dict(status=status, scope="offline exchange checks", scoreCheck=scoring,
-                computedScore=audit.score, baselineBlocker=audit.blocker, issues=audit.issues)
+                **({"unchangedPlanTimeCheck":control} if control is not None else {}),
+                computedScore=json_numbers(audit.score), baselineBlocker=json_numbers(audit.blocker), issues=audit.issues)
+
+
+def unchanged_time_control(original, plan):
+    """Independently measure the unchanged-plan control, without endorsing execution evidence."""
+    if original.get("unAaliResID") or original.get("unAaliSiteID"):
+        return None
+    for key in ("schemeID","curTime","baselineVersion","timeReference","unAaliResID","unAaliSiteID"):
+        if key not in original or original[key] != plan.get(key):
+            return None
+    reader = Audit()
+    try:
+        src = reader.tree(original,FILES[1])
+        dst = reader.tree(plan,FILES[2])
+    except StopCheck:
+        return None
+    if any(src[g].keys()!=dst[g].keys() for g in src):
+        return None
+    now = original["curTime"]
+    if type(now) is not int or now < 0:
+        raise ValueError("relative curTime must be nonnegative integer microseconds")
+    ends, delays, next_delays = [], [], []
+    for group, records in src.items():
+        for ident,(old,parent,_) in records.items():
+            new,new_parent,_ = dst[group][ident]
+            children = {"layout":"aircrafts","object":"tasks","task":None}[group]
+            if parent!=new_parent or {k:v for k,v in old.items() if k!=children} != {
+                    k:v for k,v in new.items() if k!=children}:
+                return None
+            if group=="layout" and parent[1]=="nextLayouts":
+                next_delays.append(seconds(new["time"],old["time"]))
+            if group=="task":
+                for stamp in (old["startTime"],old["endTime"],new["startTime"],new["endTime"]):
+                    if type(stamp) is not int or stamp<0:
+                        raise ValueError("relative task timestamps must be nonnegative integer microseconds")
+                if new["endTime"]<new["startTime"]:
+                    raise ValueError("reversed task interval")
+                if old["endTime"]>now:
+                    ends.append(new["endTime"])
+                    delays.append(max(0,seconds(new["endTime"],old["endTime"])))
+    score = json_numbers(dict(C=0,D=sum(delays),L=max([0]+next_delays),H=seconds(max(ends,default=now),now)))
+    fields = ("changedCount","totalDelaySeconds","maxNextDelaySeconds","completionSeconds")
+    claimed = plan.get("score",{})
+    verified = all(type(claimed.get(k)) in (int,float) and claimed[k]==v
+                   for k,v in zip(fields,score.values()))
+    return {"scope":"unchanged records in exchange; time and identity only", "matchesReportedScore":verified,
+            "remainingTasks":len(ends),"nextLayouts":len(next_delays),"score":score}
 
 
 def main():
