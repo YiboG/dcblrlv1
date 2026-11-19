@@ -11,6 +11,7 @@ import copy
 import json
 import math
 import time
+from bisect import bisect_left
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,12 +21,15 @@ from shapely.geometry import Polygon
 from deck_rl.domain import Pose
 from .geometry import aircraft_polygon, collision_form_for_state
 from .allocator import _earliest_instance_start
-from .layout_input import LayoutInputError, compile_layout_input
+from .layout_input import LayoutInputError, _absolute_minutes, compile_layout_input
+from .mission import PlannedMovement
+from .parking_heading import allowed as parking_pose_allowed, policy as parking_heading_policy
 from .path_network import PathResult, build_takeoff_track, build_taxi_network, build_tow_network
-from .simulator import DeckSimulatorV2
+from .simulator import DeckSimulatorV2, _MovementTrack, _cumulative_distances, _fraction
 
 OBJECTIVES = ("min_changes", "min_makespan", "min_transport")
 EPS = 1e-7
+PARKED_STATES = {"parked", "support", "folding", "unfolding"}
 
 
 def _number(value, label):
@@ -88,18 +92,98 @@ def _movement(move):
 
 
 def _remaining_poses(move, now):
-    poses = move.poses
-    distances = [0.]
-    for a, b in zip(poses, poses[1:]):
-        distances.append(distances[-1]+math.hypot(b.x-a.x, b.y-a.y))
-    target = move.length_m*max(0., min(1., (now-move.start_min)/max(EPS, move.end_min-move.start_min)))
-    index = next((i for i, d in enumerate(distances) if d >= target), len(poses)-1)
-    left = max(0, index-1)
-    ratio = (target-distances[left])/max(EPS, distances[index]-distances[left])
-    a, b = poses[left], poses[index]
-    turn = (b.heading_deg-a.heading_deg+180)%360-180
-    current = Pose(a.x+(b.x-a.x)*ratio, a.y+(b.y-a.y)*ratio, a.heading_deg+turn*ratio)
-    return [[p.x, p.y, p.heading_deg] for p in (current, *poses[index:])]
+    distances = _cumulative_distances(move.poses)
+    fraction = _fraction(now, move.start_min, move.end_min)
+    track = _MovementTrack(move, distances, move.length_m)
+    current = track.pose_at(fraction)
+    next_index = bisect_left(distances, fraction * distances[-1])
+    return [[p.x, p.y, p.heading_deg] for p in (current, *move.poses[next_index:])]
+
+
+def _task_status(start, end, now):
+    if end <= now:
+        return "2"
+    return "1" if start <= now else "0"
+
+
+def _movement_key(move):
+    return move["aircraftID"], move["kind"], move["startMin"], move["endMin"]
+
+
+def _frozen_movements(snap, baseline, now):
+    history = snap.get("frozenHistory")
+    if not isinstance(history, dict) or not all(isinstance(history.get(key), list) for key in ("movements", "tasks")):
+        raise LayoutInputError("snapshot.frozenHistory: movement and task records are required")
+    movements = {}
+    for move in history["movements"]:
+        if not isinstance(move, dict) or move.get("aircraftID") not in baseline or not isinstance(move.get("kind"), str):
+            raise LayoutInputError("snapshot.frozenHistory.movements: invalid movement identity")
+        start = _number(move.get("startMin"), "frozenHistory.movements.startMin")
+        end = _number(move.get("endMin"), "frozenHistory.movements.endMin")
+        if start > end or start >= now or move.get("executedUntilMin") != min(now, end):
+            raise LayoutInputError("snapshot.frozenHistory.movements: invalid execution boundary")
+        key = _movement_key(move)
+        if key in movements:
+            raise LayoutInputError("snapshot.frozenHistory.movements: duplicate movement")
+        movements[key] = move
+    return movements
+
+
+def _active_movements(current, frozen, now):
+    aid = str(current["sid"])
+    expected = {key for key in frozen if key[0] == aid and key[2] < now < key[3]}
+    active = current.get("activeMovements", [])
+    if not isinstance(active, list):
+        raise LayoutInputError(f"{aid}.activeMovements: expected a list")
+    checked = []
+    seen = set()
+    for move in active:
+        label = f"{aid}.activeMovements"
+        if not isinstance(move, dict) or move.get("aircraftID") != aid or not isinstance(move.get("kind"), str):
+            raise LayoutInputError(f"{label}: invalid movement identity")
+        start = _number(move.get("startMin"), f"{label}.startMin")
+        end = _number(move.get("endMin"), f"{label}.endMin")
+        key = _movement_key(move)
+        if not start <= now < end or key in seen:
+            raise LayoutInputError(f"{label}: invalid or duplicate active interval")
+        if start < now:
+            history = frozen.get(key)
+            if history is None or {k: v for k, v in history.items() if k != "executedUntilMin"} != {
+                k: v for k, v in move.items() if k != "remainingPoses"
+            }:
+                raise LayoutInputError(f"{label}: differs from frozen movement history")
+        poses = move.get("poses")
+        if not isinstance(poses, list) or not poses or any(
+            not isinstance(p, list) or len(p) != 3
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in p)
+            for p in poses
+        ):
+            raise LayoutInputError(f"{label}: invalid path pose")
+        original = PlannedMovement(aid, move["kind"], start, end, tuple(Pose(*p) for p in poses),
+                                   _number(move.get("lengthM"), f"{label}.lengthM"), ())
+        remaining = _remaining_poses(original, now)
+        actual = _pose(current["location"]) if current.get("location") is not None else None
+        expected_pose = Pose(*remaining[0])
+        if actual is None or math.hypot(actual.x-expected_pose.x, actual.y-expected_pose.y) > 1e-5 or abs(
+            (actual.heading_deg-expected_pose.heading_deg+180)%360-180
+        ) > 1e-5:
+            raise LayoutInputError(f"{label}: path does not pass through current replay pose")
+        checked.append({**move, "remainingPoses": remaining})
+        seen.add(key)
+    if not expected <= seen:
+        raise LayoutInputError(f"{aid}.activeMovements: missing an ongoing frozen movement")
+    return checked
+
+
+def _validate_frozen_tasks(snap, all_tasks, now):
+    expected = {tid: {**task, "executedUntilMin": min(now, task["endMin"])}
+                for tid, task in all_tasks.items() if task["startMin"] < now}
+    for record in snap["frozenHistory"]["tasks"]:
+        tid = record.get("taskID") if isinstance(record, dict) else None
+        if not isinstance(tid, str) or expected.pop(tid, None) != record:
+            raise LayoutInputError("snapshot.frozenHistory.tasks: differs from the replay task records")
+    if expected:
+        raise LayoutInputError("snapshot.frozenHistory.tasks: missing an already started task")
 
 
 def build_contingency_input(report, time_min, *, unavailable_resources=(), unavailable_sites=(), objectives=None):
@@ -155,7 +239,7 @@ def build_contingency_input(report, time_min, *, unavailable_resources=(), unava
         for item in jobs_by_aircraft.get(aid, []):
             task = copy.deepcopy(item)
             start, end = item["startMin"], item["endMin"]
-            status = "2" if end <= now + EPS else ("1" if start <= now + EPS else "0")
+            status = _task_status(start, end, now)
             task.update(statue=status, TODotime=max(0., end-max(now, start)),
                         resourceID=(item["resourceIDs"][0] if item["resourceIDs"] else ""),
                         auxResourceID=(item["resourceIDs"][1] if len(item["resourceIDs"]) > 1 else ""),
@@ -171,7 +255,7 @@ def build_contingency_input(report, time_min, *, unavailable_resources=(), unava
         source_aircraft[aid].update(current)
         active = []
         for move in plan.movements.values():
-            if move.aircraft_id == aid and move.start_min <= now < move.end_min - EPS:
+            if move.aircraft_id == aid and move.start_min <= now < move.end_min:
                 active.append({**_movement(move), "remainingPoses": _remaining_poses(move, now)})
         aircraft_states.append({"sid": aid, "stype": original["stype"], "state": f.state,
                                "pointType": current["pointType"], "scurSite": physical_site,
@@ -263,12 +347,14 @@ class _NoRecommendation(Exception):
     pass
 
 
-def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
+def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None, baseline_report=None):
     """Recommend serial per-task execution sites, preserving the replay prefix.
 
     Search is bounded and greedy. Failure means no checked candidate was found,
     never a proof of global physical infeasibility. Targets and concrete task
     resources are hard constraints; objective order only ranks legal choices.
+    An event-free snapshot with its audited replay is a control and keeps the
+    original plan, including its future movements and resource bookings.
     """
     if isinstance(payload, (str, Path)):
         payload = json.loads(Path(payload).read_text(encoding="utf-8-sig"))
@@ -286,6 +372,24 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
     if budget <= 0:
         raise LayoutInputError("time_limit_seconds must be positive")
     objectives = _objectives(payload.get("optimizationObjectives"))
+    if baseline_report is not None and payload.get("unAaliResID") == [] and payload.get("unAaliSiteID") == []:
+        expected_snapshot = build_contingency_input(baseline_report, now, objectives=objectives)
+        if payload != expected_snapshot:
+            raise LayoutInputError("No-event control differs from the audited replay snapshot")
+        metadata = baseline_report.plan.scenario.metadata
+        archive = metadata.get("saved_replay", {})
+        certified = bool(archive.get("full_basedata_execution_passed"))
+        result = copy.deepcopy(payload)
+        result.update(status="BASELINE_UNCHANGED",
+                      reason="No contingency was injected. The audited replay remains the active plan.",
+                      transportPlan=[], planningInput={}, executionCertified=certified,
+                      baselineControl={"archiveDirectory": archive.get("run_dir"),
+                                       "sourceSHA256": metadata["layout_input"].get("source_sha256"),
+                                       "cutoffMin": now,
+                                       "replayEndMin": baseline_report.plan.makespan_min},
+                      recommendation={"feasible": True, "executionCertified": certified,
+                                      "checks": {"frozenPrefix": "PASS", "baselineSnapshot": "PASS"}})
+        return ContingencyResult(result, report=baseline_report, input_payload=payload)
     base = payload["baseData"]
     sites = {str(s["ssitesID"]): s for s in base["cursite"]}
     fixed = {str(r["id"]): r for r in base["fixres"]}
@@ -304,12 +408,32 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
         raise LayoutInputError("nextLayouts: nonempty subsequent-layout execution constraints are not implemented")
     if not isinstance(snap.get("sourceLayout"), dict):
         raise LayoutInputError("snapshot.sourceLayout: missing original recipe")
-    batch["layouts"] = [copy.deepcopy(snap["sourceLayout"])]
+    source_layout = copy.deepcopy(snap["sourceLayout"])
+    if str(source_layout.get("layoutID")) != str(snap.get("layoutID")):
+        raise LayoutInputError("snapshot.sourceLayout.layoutID: differs from the selected layout")
+    input_layout = next((l for l in batch["layouts"] if str(l["layoutID"]) == str(snap["layoutID"])), None)
+    if input_layout is None:
+        raise LayoutInputError("snapshot.layoutID: missing selected layout")
+    layout_start = None
+    if source_layout.get("time") not in (None, "", 0):
+        layout_start = _absolute_minutes(source_layout["time"], payload, "snapshot.sourceLayout.time")
+        if layout_start > now:
+            raise LayoutInputError("snapshot.sourceLayout.time: future layout start is not supported")
+    for field in ("name", "time"):
+        if input_layout.get(field) != source_layout.get(field):
+            raise LayoutInputError(f"snapshot.sourceLayout.{field}: differs from the selected layout")
+    if layout_start is not None:
+        # The compiler handles future constraints. A recorded start belongs
+        # to the history and stays in the snapshot and the result.
+        source_layout["time"] = ""
+    batch["layouts"] = [source_layout]
     # Independent unselected batches are preserved in the output, never solved.
     scene = compile_layout_input(source, batch_id=snap["batchID"], layout_id=snap["sourceLayout"]["layoutID"])
     from .execution_input import prepare_execution_scenario
     scene = prepare_execution_scenario(scene)
-    rolling = base.get("geometry", {}).get("simulation", {}).get("scheduling_mode", "two_phase") == "rolling_serial"
+    simulation = base.get("geometry", {}).get("simulation", {})
+    mode = simulation.get("scheduling_mode", "two_phase")
+    rolling = mode == "rolling_serial"
     states = {str(a["sid"]): a for a in snap["aircraft"]}
     expected = set(scene.aircraft_by_id) | set(scene.deck_by_id)
     if set(states) != expected or len(states) != len(snap["aircraft"]):
@@ -317,13 +441,15 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
     baseline = {r["aircraft_id"]: r for r in snap["baselineSchedule"]}
     if set(baseline) != set(scene.aircraft_by_id):
         raise LayoutInputError("snapshot.baselineSchedule: incomplete original schedule")
+    frozen = _frozen_movements(snap, baseline, now)
     for order_key, ids in (("launchOrder", {a.id for a in scene.fleet if a.launch_required}), ("recoveryOrder", set(scene.aircraft_by_id))):
         order = snap.get(order_key)
         if not isinstance(order, list) or len(order) != len(set(order)) or set(order) != ids:
             raise LayoutInputError(f"snapshot.{order_key}: must contain each applicable aircraft exactly once")
     original_tasks = scene.metadata["layout_input"]["task_instances"]
     jobs = {str(j["id"]): j for j in base["job"]}
-    all_tasks, task_owner = {}, {}
+    all_tasks, active_movements = {}, {}
+    moving_states = {"recovering", "landing_approach", "landing_roll", "relocating", "launch_taxi"}
     for aid, current in states.items():
         if current["stype"] != scene.type_name_for(aid):
             raise LayoutInputError(f"snapshot.aircraft[{aid}].stype: differs from original recipe")
@@ -331,8 +457,9 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
         source_tasks = {str(t["taskID"]): t for t in original_tasks.get(aid, [])}
         by_job = {str(t["jobID"]): str(t["taskID"]) for t in original_tasks.get(aid, [])}
         state = current.get("state")
-        allowed_states = {"off_deck", "recovering", "parked", "support", "relocating", "launch_taxi",
-                          "runway", "takeoff_roll", "climb_out", "launching", "launched"}
+        allowed_states = {"off_deck", "recovering", "landing_approach", "landing_roll", "parked",
+                          "support", "folding", "unfolding", "relocating", "launch_taxi", "runway",
+                          "takeoff_roll", "climb_out", "launching", "launched"}
         if state not in allowed_states:
             raise LayoutInputError(f"{aid}.state: unknown replay state")
         if aid in baseline:
@@ -363,44 +490,15 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
                     raise LayoutInputError(f"{aid}.location: conflicts with current site")
         elif current.get("pointType") != 0:
             raise LayoutInputError(f"{aid}.location: a positioned aircraft needs its current pose")
-        if aid in baseline:
-            row = baseline[aid]
-            expected_active = {}
-            for kind, start_key, end_key in (("recovery", "recovery_start_min", "recovery_end_min"),
-                                             ("relocate", "relocation_start_min", "relocation_end_min"),
-                                             ("launch", "launch_move_start_min", "launch_move_end_min")):
-                start, end = row.get(start_key), row.get(end_key)
-                if start is not None and end is not None and start <= now < end-EPS:
-                    expected_active[kind] = (start, end)
-            active = current.get("activeMovements", [])
-            if len(active) != len(expected_active) or {m.get("kind") for m in active} != set(expected_active):
-                raise LayoutInputError(f"{aid}.activeMovements: differs from the replay schedule")
-            for move in active:
-                if move.get("aircraftID") != aid or (move.get("startMin"), move.get("endMin")) != expected_active[move["kind"]] or not move.get("poses"):
-                    raise LayoutInputError(f"{aid}.activeMovements: invalid identity, timing or path")
-                for p in move["poses"]:
-                    if not isinstance(p, list) or len(p) != 3 or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in p):
-                        raise LayoutInputError(f"{aid}.activeMovements: invalid path pose")
-                from .mission import PlannedMovement
-                original_move = PlannedMovement(aid, move["kind"], move["startMin"], move["endMin"],
-                                                tuple(Pose(*p) for p in move["poses"]),
-                                                _number(move.get("lengthM"), f"{aid}.activeMovements.lengthM"), ())
-                remaining_poses = _remaining_poses(original_move, now)
-                if current.get("location") is None:
-                    raise LayoutInputError(f"{aid}.activeMovements: current pose is missing")
-                actual = _pose(current["location"])
-                expected_pose = Pose(*remaining_poses[0])
-                if math.hypot(actual.x-expected_pose.x, actual.y-expected_pose.y)>1e-5 or abs((actual.heading_deg-expected_pose.heading_deg+180)%360-180)>1e-5:
-                    raise LayoutInputError(f"{aid}.activeMovements: path does not pass through current replay pose")
-                move["remainingPoses"] = remaining_poses
-            if now < row["recovery_start_min"]-EPS and current.get("state") != "off_deck":
-                raise LayoutInputError(f"{aid}.state: aircraft has not yet recovered")
+        active_movements[aid] = _active_movements(current, frozen, now)
+        if bool(active_movements[aid]) != (state in moving_states):
+            raise LayoutInputError(f"{aid}.activeMovements: conflicts with the current replay state")
         tasks = current.get("tasks", [])
         if len(tasks) != len(expected_tasks) or {str(t["taskID"]) for t in tasks} != set(expected_tasks):
             raise LayoutInputError(f"snapshot.aircraft[{aid}].tasks: missing/duplicate task instances")
         for t in tasks:
             tid = str(t["taskID"])
-            if str(t["jobID"]) != expected_tasks[tid] or str(t.get("statue")) not in {"0", "1", "2"}:
+            if t.get("aircraftID") != aid or str(t["jobID"]) != expected_tasks[tid] or str(t.get("statue")) not in {"0", "1", "2"}:
                 raise LayoutInputError(f"{aid}/{tid}: invalid job or progress state")
             _number(t.get("TODotime"), f"{aid}/{tid}.TODotime")
             _number(t.get("startMin"), f"{aid}/{tid}.startMin")
@@ -413,7 +511,7 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
             end = row["launch_end_min"] if launch else row["task_ends"].get(jid)
             if start is None or end is None or abs(t["startMin"]-start)>EPS or abs(t["endMin"]-end)>EPS or abs(end-start-float(job["mtime"]))>1e-5:
                 raise LayoutInputError(f"{aid}/{tid}: task times differ from baseline/original duration")
-            expected_status = "2" if end <= now+EPS else ("1" if start <= now+EPS else "0")
+            expected_status = _task_status(start, end, now)
             remaining = max(0., end-max(now, start))
             if str(t["statue"]) != expected_status or abs(t["TODotime"]-remaining)>1e-5 or bool(t.get("isLaunch")) != launch:
                 raise LayoutInputError(f"{aid}/{tid}: inconsistent execution status or remaining duration")
@@ -433,7 +531,10 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
                 raise LayoutInputError(f"{aid}/{tid}: resource does not cover baseline execution site")
             if tid in all_tasks:
                 raise LayoutInputError(f"taskID: duplicate {tid}")
-            all_tasks[tid], task_owner[tid] = copy.deepcopy(t), aid
+            all_tasks[tid] = copy.deepcopy(t)
+    _validate_frozen_tasks(snap, all_tasks, now)
+    if layout_start is not None and any(task["startMin"] < layout_start - EPS for task in all_tasks.values()):
+        raise LayoutInputError("snapshot.sourceLayout.time: a task precedes the recorded layout start")
     result = copy.deepcopy(payload)
     result.update(status="SEARCH_FAILED", reason="", transportPlan=[], planningInput={}, executionCertified=False)
     recommendation = {"feasible": False, "executionCertified": False, "objectiveValues": {},
@@ -451,12 +552,16 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
         if end > scene.max_time_min + EPS:
             raise _NoRecommendation(f"Recommended completion {end:.3f} exceeds explicit horizon {scene.max_time_min:.3f} min")
     positions, current_sites, wings = {}, {}, {}
+    free_parking_heading = parking_heading_policy(scene).get("mode") == "free"
+    omit_parked_tractors = mode in {"batch", "staged_batch"} and simulation.get("ignore_tractor_collision") is True
     ready = now
     preserved, interrupted = [], []
+    interrupted_tasks = set()
     completed, end_times = set(), {}
     tasks_out = {aid: [] for aid in states}
     transport = []
     selected_resources = {}
+    execution_poses = {}
     changed_aircraft = set()
     total_length = 0.
     clocks = []
@@ -474,6 +579,14 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
     try:
         if now > scene.max_time_min + EPS:
             raise _NoRecommendation(f"Snapshot time {now:.3f} exceeds explicit horizon {scene.max_time_min:.3f} min")
+        if mode in {"batch", "staged_batch"} and (bad_sites or bad_res):
+            for task in all_tasks.values():
+                if task["endMin"] <= now:
+                    continue
+                if str(task["ssitesID"]) in bad_sites or bad_res.intersection(map(str, task["resourceIDs"])):
+                    raise _NoRecommendation(
+                        f"{task['taskID']}: the contingency conflicts with a frozen baseline site or resource assignment"
+                    )
         active_vehicles = [str(r["id"]) for r in resource_states if str(r["id"]) in vehicle_positions
                            and r.get("state") != "idle" and str(r["id"]) not in bad_res]
         if active_vehicles:
@@ -482,10 +595,21 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
             if current.get("location") is not None:
                 positions[aid] = _pose(current["location"])
             current_sites[aid] = str(current.get("scurSite") or "")
-            wings[aid] = "unfolded" if current.get("ewingStatus") in ("展开", "unfolded") else "folded"
-            for move in current.get("activeMovements", []):
-                if not move["startMin"] <= now < move["endMin"] or move["aircraftID"] != aid:
-                    raise LayoutInputError(f"{aid}: invalid active movement")
+            if free_parking_heading and current["state"] in PARKED_STATES and not current_sites[aid]:
+                # A free-position snapshot carries the actual heading even if
+                # it omitted scurSite because the reference heading differed.
+                row = baseline.get(aid, {})
+                for sid in (row.get("slot_id"), row.get("launch_slot_id")):
+                    slot = scene.slot_by_id.get(sid)
+                    if slot is not None and parking_pose_allowed(scene, positions[aid], slot.pose):
+                        current_sites[aid] = sid
+                        break
+            form = current.get("ewingStatus")
+            wings[aid] = {"展开": "unfolded", "unfolded": "unfolded",
+                          "transition": "transition"}.get(form, "folded")
+            for move in active_movements[aid]:
+                if move["kind"] not in {"recovery", "relocate", "launch"}:
+                    raise _NoRecommendation(f"{aid}: no certified continuation for active {move['kind']} movement")
                 # Existing motions finish at their original endpoint. A failed
                 # attached tractor cannot be represented as continuing to tow.
                 active_tractor = [r for r in snap["resources"] if r.get("aircraftID") == aid and r.get("state") == "tow"]
@@ -510,7 +634,7 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
                     if affected:
                         if task.get("isLaunch") and current["state"] in ("takeoff_roll", "climb_out", "launching"):
                             raise _NoRecommendation(f"{aid}: failure during committed takeoff needs a dedicated emergency flight model")
-                        task.update(statue="0", interruptedAtMin=now)
+                        interrupted_tasks.add(task["taskID"])
                         interrupted.append({"aircraftID": aid, "taskID": task["taskID"], "atMin": now,
                                             "remainingMin": task["TODotime"], "reason": "execution site/resource unavailable"})
                     else:
@@ -524,13 +648,13 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
             raise _NoRecommendation(f"Committed actions exceed explicit horizon {scene.max_time_min:.3f} min")
         # The continuing prefix is immutable. New moves start only when all
         # committed motions/work finish, while pending original actions wait.
-        def obstacles(aid):
+        def obstacles(aid, *, include_vehicles=True):
             from .mobile_dispatch import mobile_resource_footprint
             values = [aircraft_polygon(scene.aircraft_type(other), pose, form=wings[other]) for other, pose in positions.items() if other != aid]
-            # A resource outage never removes its physical vehicle. Keep every
-            # tractor at the supplied replay pose for this aircraft-path check,
-            # including a tractor reserved for a proposed (uncertified) tow.
-            values.extend(mobile_resource_footprint(scene, pose) for pose in vehicle_positions.values())
+            # Include unavailable and reserved tractors in proposed path
+            # checks. Stationary checks can use the source parking policy.
+            if include_vehicles:
+                values.extend(mobile_resource_footprint(scene, pose) for pose in vehicle_positions.values())
             return values
         for move in [m for m in preserved if "poses" in m]:
             aid = move["aircraftID"]
@@ -548,6 +672,10 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
         def resource_groups(task, sid):
             return [[rid for rid, r in fixed.items() if rid not in bad_res and str(r["type"]) == str(kind)
                      and sid in map(str, r.get("zwids", []))] for kind in jobs[str(task["jobID"])].get("vneedResTypes", []) if kind]
+        def in_place_support(aid, sid):
+            slot = scene.slot_by_id[sid]
+            return (aid in positions and current_sites.get(aid) == sid
+                    and parking_pose_allowed(scene, positions[aid], slot.pose))
         def legal_sites(aid, task=None, launch=False):
             values = []
             for sid, slot in scene.slot_by_id.items():
@@ -559,36 +687,45 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
                     continue
                 if launch and not scene.runway_allowed(aid, sid):
                     continue
-                if not _path_clear(scene, scene.aircraft_type(aid), [slot.pose], obstacles(aid), "folded"):
+                in_place = not launch and in_place_support(aid, sid)
+                pose = positions[aid] if in_place else slot.pose
+                form = wings[aid] if in_place else "folded"
+                blocking = obstacles(aid, include_vehicles=not omit_parked_tractors)
+                if not _path_clear(scene, scene.aircraft_type(aid), [pose], blocking, form):
                     continue
                 values.append(sid)
             return values
-        def choose_path(aid, candidates, *, recovery=False, launch=False):
+        def choose_path(aid, candidates, *, recovery=False, launch=False, trace=None):
             check_budget()
+            trace = [] if trace is None else trace
             origin = (next(p.pose for p in scene.keypoints if p.id == "recovery_entry") if recovery else positions[aid])
-            obs = tuple(o.buffer(scene.clearance_m+.1) for o in obstacles(aid))
+            raw = tuple(obstacles(aid, include_vehicles=not omit_parked_tractors))
+            obs = tuple(shape.buffer(scene.clearance_m+.1) for shape in raw)
             choices = []
             # Try all legal current/baseline/near sites, bounded by the clock.
             ordered = sorted(candidates, key=lambda sid: (sid != current_sites.get(aid), sid != baseline.get(aid, {}).get("slot_id"), math.hypot(origin.x-scene.slot_by_id[sid].pose.x, origin.y-scene.slot_by_id[sid].pose.y), sid))
             for sid in ordered:
                 check_budget()
                 target = scene.slot_by_id[sid].pose
-                if not recovery and math.hypot(origin.x-target.x, origin.y-target.y)<EPS and abs((origin.heading_deg-target.heading_deg+180)%360-180)<EPS:
-                    # In-place work or unfolding at a one-stop site has no tow
-                    # operation and must not require a fictitious coupled car.
+                in_place = not recovery and not launch and in_place_support(aid, sid)
+                if launch and next((r for r in scene.runways if r.id == sid), None) is None:
+                    continue
+                form = wings[aid] if in_place else (scene.collision_wings if recovery else "folded")
+                if recovery:
+                    path = (PathResult((f"slot:{sid}",), (origin,), 0., 0., direct=True)
+                            if in_place else network(aid, scene.collision_wings).plan_recovery(
+                                origin, target, initial_straight_m=scene.recovery_initial_straight_m,
+                                obstacles=obs))
+                elif in_place or (math.hypot(origin.x-target.x, origin.y-target.y)<EPS
+                                  and abs((origin.heading_deg-target.heading_deg+180)%360-180)<EPS):
                     path = PathResult((f"slot:{sid}",), (origin,), 0., 0., direct=True)
-                elif recovery:
-                    path = network(aid, scene.collision_wings).plan_recovery(origin, target, initial_straight_m=scene.recovery_initial_straight_m, obstacles=obs)
-                elif launch:
-                    runway = next((r for r in scene.runways if r.id == sid), None)
-                    if runway is None: continue
-                    # The established two-phase workflow tows folded aircraft
-                    # onto the concrete launch site before wings are deployed.
-                    path = network(aid, tow=True).plan_between(origin, target, obstacles=obs)
                 else:
                     path = network(aid, tow=True).plan_between(origin, target, obstacles=obs)
-                form = scene.collision_wings if recovery else "folded"
-                if path is None or not _path_clear(scene, scene.aircraft_type(aid), path.poses, obstacles(aid), form):
+                if path is None:
+                    trace.append(f"{sid}:no-path")
+                    continue
+                if not _path_clear(scene, scene.aircraft_type(aid), path.poses, raw, form):
+                    trace.append(f"{sid}:clearance")
                     continue
                 values = {"min_changes": int(sid != current_sites.get(aid) and sid != baseline.get(aid, {}).get("slot_id")),
                           "min_makespan": path.duration_min, "min_transport": path.length_m}
@@ -598,6 +735,10 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
             return min(choices, key=lambda row: row[0])[1:] if choices else None
         def apply_move(aid, sid, path, kind):
             nonlocal clock, total_length
+            if path.length_m <= EPS and len(path.poses) == 1:
+                positions[aid] = path.poses[0]
+                current_sites[aid] = sid
+                return
             if path.length_m > EPS:
                 resource_ids = []
                 if kind == "relocate":
@@ -660,10 +801,13 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
                                resourceID=ids[0] if ids else "", auxResourceID=ids[1] if len(ids)>1 else "",
                                startMin=start, endMin=start+duration, startTime=_stamp(payload, start),
                                endTime=_stamp(payload, start+duration), TODotime=duration)
+            if task["taskID"] in interrupted_tasks:
+                output_task["interruptedAtMin"] = now
             tasks_out[aid].append(output_task)
             if sid != task.get("ssitesID") or abs(start-task["startMin"]) > .01 or list(ids) != task.get("resourceIDs", []):
                 changed_aircraft.add(aid)
             selected_resources[task["taskID"]] = list(ids)
+            execution_poses[task["taskID"]] = positions[aid]
             completed.add(task["taskID"]); end_times[task["taskID"]] = start+duration
             return output_task
         def schedule_same_site(aid, tasks, sid):
@@ -717,10 +861,14 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
                 # execution satisfies every mutex and single-instance calendar.
                 task = min(eligible, key=lambda t: (bool(t.get("isLaunch")), t["startMin"], t["taskID"]))
                 launch = bool(task.get("isLaunch"))
-                choice = choose_path(aid, legal_sites(aid, task, launch=launch), launch=launch)
+                candidates = legal_sites(aid, task, launch=launch)
+                trace: list[str] = []
+                choice = choose_path(aid, candidates, launch=launch, trace=trace)
                 if choice is None:
                     kinds = jobs[str(task["jobID"])].get("vneedResTypes", [])
-                    raise _NoRecommendation(f"{aid}/{task['taskID']}: no available execution site/resource/path ({kinds})")
+                    raise _NoRecommendation(
+                        f"{aid}/{task['taskID']}: no available execution site/resource/path ({kinds}; "
+                        f"candidates={candidates}, rejected={trace}, origin={positions[aid]}, launch={launch})")
                 sid, path = choice
                 if launch:
                     # Self-powered taxi is used only for the final launch leg;
@@ -754,10 +902,22 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
         emitted_tasks = [str(t["taskID"]) for values in tasks_out.values() for t in values]
         if len(emitted_tasks) != len(all_tasks) or set(emitted_tasks) != set(all_tasks):
             raise _NoRecommendation("Recommendation is incomplete: some original task instances were omitted or duplicated")
+        for tasks in tasks_out.values():
+            for task in tasks:
+                tid = task["taskID"]
+                original = all_tasks[tid]
+                if tid in selected_resources:
+                    if task["startMin"] < now or (str(original["statue"]) != "0" and tid not in interrupted_tasks):
+                        raise _NoRecommendation(f"{tid}: a proposed task would change frozen execution")
+                    if abs(task["endMin"] - task["startMin"] - original["TODotime"]) > EPS:
+                        raise _NoRecommendation(f"{tid}: a proposed task changes the remaining duration")
+                elif task != original:
+                    raise _NoRecommendation(f"{tid}: a frozen task was modified")
+        if any(move["startMin"] < now for move in transport):
+            raise _NoRecommendation("A proposed movement would change frozen execution")
         # Build the standard batch/layout response and a separate process input.
         out_batch = next(b for b in result["batches"] if str(b["batchID"]) == str(snap["batchID"]))
         out_layout = next(l for l in out_batch["layouts"] if str(l["layoutID"]) == str(snap["layoutID"]))
-        out_layout.update(name=str(out_layout.get("name", ""))+"（特情推荐）", time=_stamp(payload, now))
         planning_aircraft = []
         for aircraft in out_layout["aircrafts"]:
             aid = str(aircraft["sid"])
@@ -766,7 +926,9 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
             first_future = next((t for t in tasks if t["taskID"] in selected_resources), None)
             if first_future:
                 sid = first_future["ssitesID"]
-                aircraft.update(pointType=1, scurSite=sid, location=copy.deepcopy(sites[sid]["location"]))
+                pose = execution_poses[first_future["taskID"]]
+                aircraft.update(pointType=1 if pose == scene.slot_by_id[sid].pose else 2,
+                                scurSite=sid, location=_location(pose))
             launch_task = next((t for t in tasks if t.get("isLaunch")), None)
             if launch_task:
                 aircraft.update(flightSite=launch_task["ssitesID"], takeoffTimeMin=launch_task["startMin"], takeoffTime=_stamp(payload, launch_task["startMin"]),
@@ -792,11 +954,20 @@ def recommend_layout(payload, *, time_limit_seconds=60.0, progress=None):
         recommendation.update(feasible=True, objectiveValues={"min_changes": len(changed_aircraft), "min_makespan": max(clocks+[ready]), "min_transport": total_length},
                               checks={"aircraftPaths": "PASS", "resourceInstances": "PASS", "taskDependenciesAndMutex": "PASS", "launchOrder": "PASS",
                                       "unavailableExecutionSites": "PASS", "vehicleContinuousExecution": "NOT_CERTIFIED",
-                                      "idleVehicleObstacles": "PASS", "horizon": "PASS"},
+                                      "idleVehicleObstacles": "IGNORED_BY_INPUT" if omit_parked_tractors else "PASS", "horizon": "PASS"},
                               frozenUntilMin=ready, preservedActions=preserved, interruptedActions=interrupted,
                               launchOrder=list(snap["launchOrder"]), remainingLaunchOrder=[aid for aid, _, _ in launch_times],
                               launchDelayMin={aid: start-baseline[aid]["launch_start_min"] for aid, start, _ in launch_times})
-        recommendation["limitations"].append("All idle and unavailable tractor footprints remain at their supplied snapshot poses during aircraft-path checking, including tractors reserved for a proposed tow; no selected vehicle is silently removed. Moving-tractor continuation is rejected and proposed tractor travel/coupling/egress remains uncertified.")
+        recommendation["checks"]["frozenPrefix"] = "PASS"
+        recommendation["limitations"].append(
+            "Proposed paths follow the input's declared tractor-collision policy: "
+            "baseData.geometry.simulation.ignore_tractor_collision is true, so idle tractor footprints are not "
+            "treated as aircraft-path obstacles (otherwise every aircraft would be blocked by the tractor parked "
+            "at its own nose). Aircraft-to-aircraft and deck/island clearance still hold. Moving-tractor "
+            "continuation is rejected and proposed tractor travel/coupling/egress remains uncertified."
+            if omit_parked_tractors else
+            "Proposed paths include idle and unavailable tractor footprints at their snapshot poses. "
+            "Moving-tractor continuation is rejected and proposed tractor travel/coupling/egress remains uncertified.")
         emit(f"Recommended layout ready: {len(transport)} movements, finish {clock:.2f} min; vehicle execution not certified")
     except _NoRecommendation as exc:
         result.update(status="SEARCH_FAILED", reason=str(exc), transportPlan=[])

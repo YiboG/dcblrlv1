@@ -20,12 +20,20 @@ def _contingency_one(args: argparse.Namespace) -> int:
     from .layout_contingency import build_contingency_input, recommend_layout
     from .saved_report import load_saved_report
 
+    report = None
     if args.input:
         if (args.time is not None or args.unavailable_resource or args.unavailable_site
                 or args.objectives is not None):
             raise SystemExit("contingency: when using --input, put time, unavailable IDs and objectives in that JSON")
         payload = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
+        if args.control_replay_dir is not None:
+            if (not isinstance(payload, dict) or payload.get("unAaliResID") != []
+                    or payload.get("unAaliSiteID") != []):
+                raise SystemExit("contingency: --control-replay-dir requires an event-free --input snapshot")
+            report = load_saved_report(args.control_replay_dir)
     else:
+        if args.control_replay_dir is not None:
+            raise SystemExit("contingency: --control-replay-dir requires --input")
         if args.time is None:
             raise SystemExit("contingency: --replay-dir requires --time (minutes)")
         report = load_saved_report(args.replay_dir)
@@ -35,7 +43,7 @@ def _contingency_one(args: argparse.Namespace) -> int:
             unavailable_sites=args.unavailable_site,
             objectives=args.objectives,
         )
-    result = recommend_layout(payload, time_limit_seconds=args.time_limit)
+    result = recommend_layout(payload, time_limit_seconds=args.time_limit, baseline_report=report)
     paths = result.write(Path(args.output_dir))
     print(json.dumps({"feasible": result.feasible, "status": result.output.get("status"),
                       "reason": result.output.get("reason"),
@@ -347,6 +355,8 @@ def build_parser() -> argparse.ArgumentParser:
     contingency_source = contingency.add_mutually_exclusive_group(required=True)
     contingency_source.add_argument("--input", help="standalone layout-input.json snapshot exported from a replay")
     contingency_source.add_argument("--replay-dir", help="successful saved replay bundle directory")
+    contingency.add_argument("--control-replay-dir", type=Path,
+                             help="saved baseline to verify and retain for an event-free --input snapshot")
     contingency.add_argument("--time", type=float, help="incident time in minutes from scenario start")
     contingency.add_argument("--unavailable-resource", action="append", default=[], metavar="ID", help="fixed/mobile resource entity id; repeatable")
     contingency.add_argument("--unavailable-site", action="append", default=[], metavar="ID", help="unavailable cursite.ssitesID; repeatable")

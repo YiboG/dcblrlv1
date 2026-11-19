@@ -157,7 +157,7 @@ class ReplayContingencyDialog(tk.Toplevel):
         def work():
             try:
                 from .layout_contingency import recommend_layout
-                result = recommend_layout(payload, time_limit_seconds=limit,
+                result = recommend_layout(payload, time_limit_seconds=limit, baseline_report=self.report,
                                           progress=lambda value: self.events.put(("log", str(value))))
                 paths = result.write(directory)
                 self.events.put(("done", result, paths))
@@ -182,7 +182,13 @@ class ReplayContingencyDialog(tk.Toplevel):
                 elif event[0] == "done":
                     result, paths = event[1:]
                     output = result.output
-                    self._show("\n" + ("已生成推荐布列" if result.feasible else "未找到满足约束的推荐布列"))
+                    if output.get("status") == "BASELINE_UNCHANGED":
+                        title, status = "无故障对照通过，沿用原回放计划。", "无故障对照已导出"
+                    elif result.feasible:
+                        title, status = "已生成推荐布列", "推荐已导出"
+                    else:
+                        title, status = "未找到满足约束的推荐布列", "未找到方案，诊断已导出"
+                    self._show("\n" + title)
                     self._show(json.dumps({key: value for key, value in output.items()
                                            if key in {"status", "reason", "diagnostics", "metrics", "executionCertified", "warnings"}},
                                           ensure_ascii=False, indent=2))
@@ -203,7 +209,7 @@ class ReplayContingencyDialog(tk.Toplevel):
                                 self._show(f"{aircraft['jzjID']} · {job.get('taskType', job['taskID'])} → {job['ssitesID']}；资源 {resources}；{job['startMin']:.2f}–{job['endMin']:.2f}")
                     self._show("输出文件：\n" + "\n".join(f"{key}：{path}" for key, path in paths.items()))
                     self._show("原回放保留在当前时刻；推荐方案的执行认证状态请查看上述检查结果。")
-                    self.status_var.set("推荐已导出" if result.feasible else "未找到方案，诊断已导出")
+                    self.status_var.set(status)
                     self.app._append_log(f"回放 {self.time_min:.3f} 分钟特情处置：{output.get('status', '')}；{self.directory_var.get()}", "phase")
                     self._finished()
                 elif event[0] == "error":
