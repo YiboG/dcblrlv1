@@ -145,14 +145,33 @@ def audit_batch_plan(plan):
     if abs(plan.makespan_min-max((r.finish_min for r in rows.values()),default=0.))>EPS:
         issues.append('Plan horizon does not contain the complete fleet finish time')
     source = _source_aircraft(plan)
-    priorities = {a.id:getattr(a,'launch_order',None) for a in scene.fleet}
-    if not all(isinstance(v,int) and v>0 for v in priorities.values()):
-        priorities = {aid:source.get(aid,{}).get('postOrder') for aid in expected}
-    if not all(isinstance(v,int) and v>0 for v in priorities.values()) or len(set(priorities.values()))!=len(expected):
-        issues.append('Source does not define one explicit unique launch order for the full batch')
-        launch_order = list(plan.batch_context.get('launch_order', ()))
+    static_final = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots')
+    if static_final:
+        # 静态调度口径（2026-11-23 用户确认）：放飞顺序由阵位出发等级 departureLevel
+        # 决定（0 最高，同级弓侧优先），不比对输入 postOrder。
+        levels = {}
+        for site in (scene.metadata.get('basedata') or {}).get('cursite', ()):
+            sid = site.get('ssitesID') or site.get('id')
+            if sid is None:
+                continue
+            try:
+                levels[str(sid)] = int(site.get('departureLevel') or 0)
+            except (TypeError, ValueError):
+                levels[str(sid)] = 0
+        def _static_departure_key(aid):
+            sid = static_final.get(aid) or rows[aid].slot_id
+            site = scene.slot_by_id.get(sid)
+            return (levels.get(sid, 0), -(site.pose.x if site is not None else 0.))
+        launch_order = sorted(expected, key=_static_departure_key)
     else:
-        launch_order = sorted(expected,key=lambda aid:priorities[aid])
+        priorities = {a.id:getattr(a,'launch_order',None) for a in scene.fleet}
+        if not all(isinstance(v,int) and v>0 for v in priorities.values()):
+            priorities = {aid:source.get(aid,{}).get('postOrder') for aid in expected}
+        if not all(isinstance(v,int) and v>0 for v in priorities.values()) or len(set(priorities.values()))!=len(expected):
+            issues.append('Source does not define one explicit unique launch order for the full batch')
+            launch_order = list(plan.batch_context.get('launch_order', ()))
+        else:
+            launch_order = sorted(expected,key=lambda aid:priorities[aid])
     if set(launch_order) != expected:
         issues.append('Launch order does not contain the exact complete fleet')
     else:
