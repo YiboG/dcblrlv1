@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from deck_rl_v2.gui import projection_for, render_aircraft_rgba
+from deck_rl_v2.gui import prepare_gui_execution_scenario, projection_for, render_aircraft_rgba
 from deck_rl_v2.scenario import load_scenario_v2
 
 CONFIGS = __import__("pathlib").Path(__file__).resolve().parents[1] / "configs"
@@ -30,6 +30,17 @@ def test_projection_preserves_world_aspect_ratio() -> None:
     assert projection.py(0.0) - projection.py(100.0) == pytest.approx(
         100.0 * projection.scale
     )
+
+
+@pytest.mark.parametrize("algorithm", ("static_deck_v1", "static_deck_rl_v1"))
+def test_static_deck_gui_keeps_the_full_declared_slot_catalogue(algorithm: str) -> None:
+    """Static scheduling must receive the same untrimmed scene as the CLI."""
+
+    scenario = load_scenario_v2(CONFIGS / "deck_v2_15ac.yaml")
+    prepared, projection = prepare_gui_execution_scenario(scenario, algorithm)
+
+    assert prepared is scenario
+    assert projection is None
 
 
 def test_gui_picture_is_clipped_to_the_folded_outline(scenario_4) -> None:

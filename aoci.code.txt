@@ -225,7 +225,7 @@ document_motion_planner.py[KA6M]: F:对文档运动模型执行有界控制搜�
 execution_input.py[AB6T]: F:从统一输入筛除单点几何非法候选并形成执行场景快照 | R:code:src/deck_rl_v2/geometry.py,code:src/deck_rl_v2/physical_constraints.py,code:src/deck_rl_v2/recovery_parking.py | A:prepare_execution_scenario | S:预处理不移动源阵位、不改轮廓或净空，也不认证动态可行性；它必须将源物理约定编译到执行场景，供所选算法和统一审计比对
 figure.py[IU5L]: F:绘制 V2 场景、分配、路径、时间线及内嵌机体图像的 SVG | R:code:src/deck_rl_v2/labels.py,code:assets/aircraft/manifest.json | A:write_layout_svg，aircraft_image_box | S:-
 geometry.py[CB7M]: F:构造实际机体和牵引轮廓，检查甲板、舰岛、净空与站位几何 | R:code:src/deck_rl_v2/scenario.py | A:aircraft_polygon，slot_envelope，collision_form_for_state | S:状态化检测要求显式翼态；备选停位包络不等价于同时物理占用
-gui.py[EU7L]: F:提供V2场景、显式算法和静态链策略选择，以固定身份列表生成统一显示名称并交互回放执行结果 | R:code:src/deck_rl_v2/algorithms.py,code:src/deck_rl_v2/execution_input.py,code:src/deck_rl_v2/saved_report.py | A:DEMO_ALGORITHM_IDS，DeckDemoGUI，load_gui_scenario，refresh_scenario_choices，_worker | S:界面显示名通过algorithm_id映射回稳定身份；静态链RL未选检查点时拒绝启动，结果所选与实际身份不一致时拒绝采纳
+gui.py[EU7L]: F:提供 V2 场景、显式算法和静态链策略选择，以固定身份列表生成统一显示名称并交互回放执行结果 | R:code:src/deck_rl_v2/algorithms.py,code:src/deck_rl_v2/execution_input.py,code:src/deck_rl_v2/saved_report.py | A:DEMO_ALGORITHM_IDS，prepare_gui_execution_scenario，DeckDemoGUI，load_gui_scenario，refresh_scenario_choices，_worker | S:界面显示名通过 algorithm_id 映射回稳定身份；static_deck_v1/static_deck_rl_v1 必须保留统一输入的完整候选阵位目录以与 CLI 解同一场景，静态链 RL 未选检查点或所选/实际身份不一致时拒绝采纳
 gui_results.py[IU5M]: F:按批次显示当前统一 JSON 与已保存 BaseData 运行证据 | R:code:src/deck_rl_v2/layout_input.py,code:src/deck_rl_v2/saved_report.py | A:BaseDataResultsPanel，saved_attempt，v2_status | S:历史曲线绑定保存时的源几何，不能用来确认编辑后的场景
 insertion.py[KW6L]: F:比较已有计划与插入候选，评估冻结前缀、任务时间和扰动 | R:code:src/deck_rl_v2/mission.py,code:src/deck_rl_v2/deadlines.py | A:plan_insertion，InsertionResult，measure_disruption | S:历史插入路径是受冻结边界约束的重解，回放并非可任意回退
 labels.py[CL5S]: F:统一界面、图、回放和事件表的任务、状态与算法中文名称 | R:code:src/deck_rl_v2/gui.py,code:src/deck_rl_v2/figure.py | A:task_label，state_label，stage_label，status_label，solver_label | S:保留内部标识并原样显示未知键；inspection 仅为加载兼容名，不作为新输出键
@@ -369,3 +369,15 @@ heuristic-13ac-summary.json[PA4T]: F:保存13架静态启发式精确求解通�
 proxy-metrics.json[PA4T]: F:保存静态链代理环境中规则、随机和学习策略的留出成功率及转场、让位统计 | R:code:src/deck_rl_v2/rl/train_static_v2.py,code:src/deck_rl_v2/rl/static_env.py | A:config，results | S:指标只属于有限候选的L1代理环境，不能替代曲率路径、完整执行或独立审计
 rl-13ac-summary.json[PA4T]: F:保存13架静态链RL精确求解在预算内未完成的算法身份、墙钟、执行阶段和诊断 | R:code:.bawooha-docs/test/static-deck-solver-align/run_alignment.py,code:src/deck_rl_v2/static_deck.py | A:execution，allocation_status，notes | S:search_incomplete和预算耗尽不是物理不可行证明，也不代表同一输入的启发式失败
 rl-1ac-summary.json[PA4T]: F:保存单机静态链RL精确求解通过的稳定算法身份、完成时间、墙钟和执行阶段 | R:code:.bawooha-docs/test/static-deck-solver-align/run_alignment.py,code:src/deck_rl_v2/static_deck.py | A:execution，makespan_min，wall_seconds | S:单机成功只证明检查点接入、精确执行与审计链贯通，不证明学习策略优于启发式
+
+===/<repository>/.bawooha-docs/imports/static-deck-solver-v2-8d9b9c6e/===
+SOURCE.md[SV4T]: F:记录 static-deck-solver v2 压缩包的来源身份、合入范围与语义合并原则 | R:code:src/deck_rl_v2/static_deck.py,code:src/deck_rl_v2/rl/train_static_v2.py,code:src/deck_rl_v2/rl/dagger_static.py | A:归档 SHA-256，输入指纹，增量能力清单 | S:来源压缩包不是整仓替代物；缓存采用安全原子 JSON 而非 pickle，且不含完成训练的策略文件
+
+===/<repository>/.bawooha-docs/test/static-deck-solver-v2-update/===
+ACCEPTANCE.md[SQ5M]: F:记录 static-deck-solver v2 的缓存、前挤训练与 DAgger 接入验收范围及边界 | R:code:src/deck_rl_v2/static_deck.py,code:src/deck_rl_v2/rl/train_static_v2.py,code:src/deck_rl_v2/rl/dagger_static.py | A:冷/热运行，专项测试，未执行项 | S:缓存命中不替代动态障碍复核；单机冷/热通过不证明 12/13/15 架长时全谱或 RL 优越性
+
+===/<repository>/.bawooha-docs/test/static-deck-solver-v2-update/runs/cold/===
+summary.json[PA4T]: F:保存单机 static_deck_v1 冷缓存运行的可行性、Cmax、墙钟及执行身份摘要 | R:code:.bawooha-docs/test/static-deck-solver-v2-update/ACCEPTANCE.md,code:src/deck_rl_v2/static_deck.py | A:feasible，makespan_min，wall_seconds，execution | S:数值绑定该输入、120 秒预算和种子；可行与审计通过不等于最优性证明
+
+===/<repository>/.bawooha-docs/test/static-deck-solver-v2-update/runs/hot/===
+summary.json[PA4T]: F:保存单机 static_deck_v1 热缓存运行的可行性、Cmax、墙钟及执行身份摘要 | R:code:.bawooha-docs/test/static-deck-solver-v2-update/ACCEPTANCE.md,code:src/deck_rl_v2/static_deck.py | A:feasible，makespan_min，wall_seconds，execution | S:仅与对应冷运行共同说明该目录缓存的本次加速；不外推到不同输入、动态占用或其他规模

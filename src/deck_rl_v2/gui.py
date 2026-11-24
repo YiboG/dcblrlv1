@@ -74,6 +74,10 @@ DEMO_ALGORITHM_IDS = (
     "static_deck_v1",
     "static_deck_rl_v1",
 )
+STATIC_DECK_ALGORITHM_IDS = frozenset({
+    "static_deck_v1",
+    "static_deck_rl_v1",
+})
 ASSET_ROOT = ROOT / "assets" / "aircraft"
 OUTPUT_ROOT = ROOT / "output" / "gui"
 # 预生成的特情处置演示结果；环境变量可指向别处，便于换案例而不改代码。
@@ -151,6 +155,23 @@ def load_gui_scenario(path: Path, *, batch_id=None, layout_id=None):
     if path.suffix.lower() == ".json":
         return compile_layout_input(path, batch_id=batch_id, layout_id=layout_id)
     return load_scenario_v2(path)
+
+
+def prepare_gui_execution_scenario(scenario, selected_algorithm: str):
+    """Keep the static-deck candidate catalogue identical across entry points.
+
+    The generic execution projection deliberately trims a unified input to the
+    normal recovery/support/launch pools. Static-deck scheduling instead uses
+    its complete declared slot catalogue for recovery parking, temporary
+    relocation, support, and launch staging. Applying that generic trim only
+    in the GUI would make it solve a different problem from the CLI.
+    """
+    if selected_algorithm in STATIC_DECK_ALGORITHM_IDS:
+        return scenario, None
+
+    from .execution_input import prepare_execution_scenario
+    prepared = prepare_execution_scenario(scenario)
+    return prepared, prepared.metadata.get("execution_projection", {})
 
 
 refresh_scenario_choices()
@@ -1598,14 +1619,23 @@ class DeckDemoGUI:
                 progress(f"统一 JSON 输入：batch_id={batch_id}；阵位 / 资源 / 机型 / 任务均来自此文件")
                 if deck_aircraft or contingencies:
                     raise ValueError("统一输入任务请在 layout_input.json 中编辑已有飞机与特情，不能叠加历史界面输入")
-                from .execution_input import prepare_execution_scenario
                 try:
-                    scenario = prepare_execution_scenario(scenario)
+                    scenario, info = prepare_gui_execution_scenario(
+                        scenario, selected_algorithm,
+                    )
                 except ValueError as exc:
                     input_error("场景准备失败", "执行候选无效", exc)
                     return
-                info = scenario.metadata.get("execution_projection", {})
-                progress(f"纯内存执行候选过滤：保留 {len(scenario.slots)} 个候选；完整阵位声明保留在统一输入。{info}")
+                if info is None:
+                    progress(
+                        "静态联合调度：保留统一输入的完整候选阵位目录，"
+                        "与 CLI 使用同一执行场景。"
+                    )
+                else:
+                    progress(
+                        f"纯内存执行候选过滤：保留 {len(scenario.slots)} 个候选；"
+                        f"完整阵位声明保留在统一输入。{info}"
+                    )
             elif scenario.metadata.get("basedata") and not custom:
                 from .basedata_benchmark import execution_projection
                 runtime_dir = ROOT / ".bawooha-docs/test/basedata29-gui/runs" / scenario.name
