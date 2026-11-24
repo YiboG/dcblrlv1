@@ -229,8 +229,9 @@ def main() -> int:
     selection.add_argument('--batch-id', help='select an explicit batch in the unified JSON')
     parser.add_argument('--layout-id', help='select an explicit layout in the selected batch')
     parser.add_argument('--time-limit', type=float, default=30.)
-    from .algorithms import ALGORITHMS
-    parser.add_argument("--algorithm",choices=tuple(ALGORITHMS),default="two_phase_cp")
+    from .algorithms import ALGORITHMS, algorithm_help
+    parser.add_argument("--algorithm", choices=tuple(ALGORITHMS), default="two_phase_cp",
+                        help="algorithm identity; " + algorithm_help())
     args = parser.parse_args()
     results = []
     if args.input_dir is not None:

@@ -11,7 +11,8 @@ from .figure import write_layout_svg
 from .geometry import layout_warnings, validate_layout
 from .program import DeckProgram, ProgramOptions, ProgramRequest
 from .pipeline import export_report, solve_scenario_file
-from .algorithms import ALGORITHMS, solve_with_algorithm, execution_record, UnsupportedAlgorithmError
+from .algorithms import (ALGORITHMS, algorithm_help, solve_with_algorithm,
+                         execution_record, UnsupportedAlgorithmError)
 from .scenario import load_scenario_v2
 
 
@@ -300,9 +301,10 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="draw silhouettes only, without the aircraft pictures",
     )
-    run.add_argument("--algorithm",choices=tuple(ALGORITHMS),default="single_phase_hybrid")
+    run.add_argument("--algorithm", choices=tuple(ALGORITHMS), default="single_phase_hybrid",
+                     help="algorithm identity; " + algorithm_help())
     run.add_argument("--rl-policy", default=None,
-                     help="versioned policy checkpoint required by static_deck_rl_v1")
+                     help="versioned policy checkpoint required by 强化学习引导静态联合调度 (static_deck_rl_v1)")
     run.set_defaults(handler=_run_one)
 
     program = sub.add_parser(
@@ -351,7 +353,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="use the B2 dispatch-order policy with the baseline allocation",
     )
-    program.add_argument("--algorithm",choices=tuple(ALGORITHMS),default=None)
+    program.add_argument("--algorithm", choices=tuple(ALGORITHMS), default=None,
+                         help="algorithm identity; " + algorithm_help())
     program.set_defaults(handler=_program_one)
 
     contingency = sub.add_parser("contingency", help="recommend a new layout from a replay snapshot and unavailable entity IDs")

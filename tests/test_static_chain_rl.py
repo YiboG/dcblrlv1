@@ -3,7 +3,13 @@ from __future__ import annotations
 import pytest
 import torch
 
-from deck_rl_v2.algorithms import ALGORITHMS
+from deck_rl_v2.algorithms import (
+    ALGORITHMS,
+    algorithm_help,
+    algorithm_id,
+    execution_text,
+)
+from deck_rl_v2.gui import DEMO_ALGORITHM_IDS
 from deck_rl_v2.program import ProgramOptions
 from deck_rl_v2.rl.static_policy import (
     CAND_DIM,
@@ -102,6 +108,33 @@ def test_static_rl_is_an_explicit_algorithm_with_required_checkpoint() -> None:
         rl_policy_path="static-chain.pt",
     )
     assert options.rl_policy_path == "static-chain.pt"
+
+
+def test_static_algorithm_labels_and_legacy_names_map_to_stable_identities() -> None:
+    expected = {
+        "static_deck_v1": "启发式静态联合调度",
+        "static_deck_rl_v1": "强化学习引导静态联合调度",
+    }
+    assert {key: ALGORITHMS[key]["label"] for key in expected} == expected
+    assert algorithm_id("启发式静态联合调度") == "static_deck_v1"
+    assert algorithm_id("强化学习引导静态联合调度") == "static_deck_rl_v1"
+    assert algorithm_id("纯启发式三级分配 + 曲率 RRT 路径规划") == "static_deck_v1"
+    assert algorithm_id("静态链 RL 分支排序 + 精确回溯执行") == "static_deck_rl_v1"
+    assert DEMO_ALGORITHM_IDS[-2:] == ("static_deck_v1", "static_deck_rl_v1")
+    help_text = algorithm_help()
+    assert "static_deck_v1=启发式静态联合调度" in help_text
+    assert "static_deck_rl_v1=强化学习引导静态联合调度" in help_text
+
+    execution = execution_text({
+        "selected_algorithm": "static_deck_v1",
+        "executed_algorithm": "static_deck_rl_v1",
+        "business_flow": {"label": "测试流程"},
+        "status": "completed",
+    })
+    assert "所选算法：启发式静态联合调度" in execution
+    assert "实际算法：强化学习引导静态联合调度" in execution
+    assert "纯启发式三级分配" not in execution
+    assert "静态链 RL 分支排序" not in execution
 
 
 def test_public_rl_package_keeps_four_stage_and_static_chain_exports() -> None:

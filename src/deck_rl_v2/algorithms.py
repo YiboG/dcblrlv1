@@ -24,10 +24,10 @@ ALGORITHMS={
         flows={'batch_one_stop','batch_free_recovery'},stages=['finite route catalog','masked policy training and frozen rollout','execution audit']),
     'masked_ppo_curve_rrt':dict(label='掩码 PPO + 曲率 RRT',module='paper_ppo_rrt',function='solve_ppo_rrt_scenario',
         flows={'batch_one_stop','batch_multi_site','batch_free_recovery','civil_airport'},stages=['frozen masked PPO search','curve RRT','execution audit']),
-    'static_deck_v1':dict(label='纯启发式三级分配 + 曲率 RRT 路径规划',module='paper_ppo_rrt',function='solve_static_deck_scenario',
+    'static_deck_v1':dict(label='启发式静态联合调度',module='paper_ppo_rrt',function='solve_static_deck_scenario',
         flows={'static_deck'},stages=['finite route catalogue','recovery parking / split support / launch staging allocation',
             'curve RRT','execution audit']),
-    'static_deck_rl_v1':dict(label='静态链 RL 分支排序 + 精确回溯执行',module='paper_ppo_rrt',function='solve_static_deck_rl_scenario',
+    'static_deck_rl_v1':dict(label='强化学习引导静态联合调度',module='paper_ppo_rrt',function='solve_static_deck_rl_scenario',
         flows={'static_deck'},stages=['archive a+b parking and service-chain branch catalogue',
             'versioned learned branch ordering','curve RRT','execution audit']),
     'occupancy_route_cp':dict(label='占用避障 CP 分配与重规划',module='staged_solver',function='solve_staged_scenario',
@@ -39,7 +39,9 @@ ALGORITHMS={
         flows={'serial_one_stop'},stages=['serial recovery/support/departure policy','physical route search','execution audit']),
 }
 LEGACY_LABELS={'两阶段（回收位→起飞位）':'two_phase_cp','单阶段（对照）':'single_phase_hybrid',
-               '自定义动力学模型':'document_control_search'}
+               '自定义动力学模型':'document_control_search',
+               '纯启发式三级分配 + 曲率 RRT 路径规划':'static_deck_v1',
+               '静态链 RL 分支排序 + 精确回溯执行':'static_deck_rl_v1'}
 FLOW_LABELS={'two_site_support':'回收/保障停位→起飞前停位→放飞', 'batch_one_stop':'整批回收→原位保障→放飞',
              'static_deck':'静态调度 v1：回收停放→拆分保障→暖机放飞',
              'four_stage':'回收布列→保障站→起飞前停机最后保障→滑行放飞','serial_one_stop':'逐机回收→原位保障→放飞'}
@@ -51,6 +53,10 @@ def algorithm_id(value):
     for key,item in ALGORITHMS.items():
         if value==item['label']:return key
     raise ValueError(f'未知求解算法：{value!r}')
+
+
+def algorithm_help():
+    return '；'.join(f"{key}={item['label']}" for key, item in ALGORITHMS.items())
 
 
 def business_flow(scene):

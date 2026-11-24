@@ -68,6 +68,12 @@ except Exception:  # pragma: no cover - optional image path
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_ROOT = ROOT / "configs"
+DEMO_ALGORITHM_IDS = (
+    "batch_cmax_cp",
+    "masked_ppo_curve_rrt",
+    "static_deck_v1",
+    "static_deck_rl_v1",
+)
 ASSET_ROOT = ROOT / "assets" / "aircraft"
 OUTPUT_ROOT = ROOT / "output" / "gui"
 # 预生成的特情处置演示结果；环境变量可指向别处，便于换案例而不改代码。
@@ -910,7 +916,7 @@ class DeckDemoGUI:
         mode_box = ttk.Combobox(
             top,
             textvariable=self.mode_var,
-            values=[ALGORITHMS[key]["label"] for key in ("batch_cmax_cp", "masked_ppo_curve_rrt", "static_deck_v1", "static_deck_rl_v1")],
+            values=[ALGORITHMS[key]["label"] for key in DEMO_ALGORITHM_IDS],
             width=24,
             state="readonly",
         )
