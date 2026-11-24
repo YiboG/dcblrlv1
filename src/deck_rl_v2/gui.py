@@ -950,7 +950,7 @@ class DeckDemoGUI:
         ttk.Spinbox(
             top,
             from_=5,
-            to=180,
+            to=3600,
             increment=5,
             width=5,
             textvariable=self.time_limit_var,
@@ -1594,6 +1594,7 @@ class DeckDemoGUI:
             }))
             self.event_queue.put(("error", f"{scenario_path.name}：{error}", "", title))
 
+        worker_started = time.perf_counter()
         motion_backend='document_custom_v1' if selected_algorithm=='document_control_search' else 'legacy'
         try:
             if motion_backend not in {"legacy", "document_custom_v1"}:
@@ -1653,9 +1654,13 @@ class DeckDemoGUI:
                 {'rl_policy_path': static_policy_path}
                 if selected_algorithm == 'static_deck_rl_v1' else {}
             )
+            input_seconds = time.perf_counter()-worker_started
             report=solve_with_algorithm(scenario,algorithm=selected_algorithm,
                 scenario_path=str(scenario_path),time_limit_seconds=limit,seed=seed,
                 progress=progress,**algorithm_options)
+            optimization = report.plan.batch_context.get('optimization') if report.plan else None
+            if optimization:
+                optimization['input_seconds'] = input_seconds
             execution = report.execution
             if (execution.get("selected_algorithm") != selected_algorithm
                     or execution.get("executed_algorithm") != selected_algorithm):
@@ -1681,6 +1686,11 @@ class DeckDemoGUI:
                 )
                 from .viewer import write_viewer
                 paths['viewer'] = write_viewer(report, output_dir / 'viewer.html', svg_path=paths['figure'])
+            if optimization:
+                timing = dict(input_seconds=input_seconds,solver_seconds=report.wall_seconds,
+                              export_and_viewer_seconds=time.perf_counter()-worker_started-input_seconds-report.wall_seconds,
+                              end_to_end_wall_seconds=time.perf_counter()-worker_started)
+                (output_dir/'gui_timing.json').write_text(json.dumps(timing,indent=2),encoding='utf-8')
             self.event_queue.put(("done", report, paths))
         except UnsupportedAlgorithmError as exc:
             from datetime import datetime
@@ -1706,6 +1716,8 @@ class DeckDemoGUI:
                 kind = event[0]
                 if kind == "log":
                     self._append_log(event[1], "phase" if "阶段" in event[1] else "")
+                    if '已有可行方案，继续优化' in event[1] or '返回当前最好认证方案' in event[1]:
+                        self.status_var.set(event[1])
                 elif kind == "execution":
                     self.execution_var.set(execution_text(event[1]))
                 elif kind == "done":
@@ -1792,6 +1804,9 @@ class DeckDemoGUI:
             business = self._business_audit or {}
             if business.get("status") == "PASS":
                 self.status_var.set("完成：完整 BaseData 执行通过")
+                optimization = report.plan.batch_context.get('optimization')
+                if optimization:
+                    self.status_var.set('返回当前最好认证方案；' + optimization['termination_reason'])
                 self._append_log("飞机重放、间距与作业资源审计通过；BaseData 声明干涉仅保留参考。", "ok")
             elif business.get("status") == "FAIL":
                 self.status_var.set("飞机几何通过；BaseData 执行审计未通过")

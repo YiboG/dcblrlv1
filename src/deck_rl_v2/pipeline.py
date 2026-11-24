@@ -402,6 +402,7 @@ def _heading_delta(left: float, right: float) -> float:
 
 def export_report(report: ScenarioReport, output_dir: str | Path, *, dt_min: float | None = None) -> dict[str, Path]:
     """Write allocation, candidate/diagnostic plan, frames and audit summaries."""
+    export_started = time.perf_counter()
     if report.plan is None:
         from .mission import diagnostic_plan
         report.plan = (report.failure.partial_plan if report.failure else None) or diagnostic_plan(
@@ -460,6 +461,15 @@ def export_report(report: ScenarioReport, output_dir: str | Path, *, dt_min: flo
                 'allocation': _allocation_payload(report), 'plan': _plan_payload(report),
                 'notes': list(report.notes),
             })
+    if report.plan.batch_context.get('optimization'):
+        optimization = report.plan.batch_context['optimization']
+        paths['timing'] = out / 'timing.json'
+        export_seconds = time.perf_counter()-export_started
+        _write_json(paths['timing'], dict(export_seconds=export_seconds,
+            solver_seconds=report.wall_seconds,solver_and_export_seconds=report.wall_seconds+export_seconds,
+            search_and_certification_seconds=optimization['search_and_certification_seconds'],
+            catalog_seconds=optimization['catalog_seconds'],input_seconds=optimization['input_seconds'],
+            contract_seconds=optimization['contract_seconds']))
     return paths
 
 

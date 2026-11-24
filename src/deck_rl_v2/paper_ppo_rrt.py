@@ -107,7 +107,7 @@ class CurveRRT:
     def __init__(self, network, seed, stats, iterations=160):
         self.network, self.seed, self.stats, self.iterations = network, seed, stats, iterations
 
-    def plan_between(self, start_pose, goal_pose, *, obstacles=(), guide=(), extra_clear=None):
+    def plan_between(self, start_pose, goal_pose, *, obstacles=(), guide=(), extra_clear=None, deadline=None):
         net = self.network
         scene, kind = net.scenario, net.aircraft_type.name
         self.stats['calls'] += 1
@@ -123,6 +123,8 @@ class CurveRRT:
             return net._allowed.covers(swept) and not any(obstacle.intersects(swept) for obstacle in obstacles)
 
         def connector(left, right):
+            if deadline is not None and time.perf_counter() >= deadline:
+                raise TimeoutError('curve path deadline')
             curve = net._connector(left, right)
             return curve if valid(curve) else None
 
@@ -172,6 +174,8 @@ class CurveRRT:
                     return complete(parent, tail)
         hints = tuple(net.nodes.values())
         for index in range(self.iterations):
+            if deadline is not None and time.perf_counter() >= deadline:
+                raise TimeoutError('curve path deadline')
             if index % 5 == 0:
                 sample = goal_pose
             elif index < len(hints):

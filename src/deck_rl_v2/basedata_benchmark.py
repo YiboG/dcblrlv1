@@ -125,6 +125,12 @@ def _write_execution_snapshot(scene, raw: dict, output_path: Path) -> None:
         dict(resource, slot_ids=list(resource['slot_ids'])) for resource in scene.task_rules.fixed_resources
     ]
     snapshot['metadata'] = copy.deepcopy(scene.metadata)
+    from .static_contract import CONTRACT
+    if scene.metadata.get('static_execution_contract') == CONTRACT:
+        tasks = {a.id:list(a.tasks) for a in scene.fleet}
+        for aircraft in snapshot['fleet']:
+            aircraft['tasks'] = tasks[aircraft['id']]
+        snapshot['task_rules']['precedence'] = {j:list(p) for j,p in scene.task_rules.precedence.items()}
     output_path.write_text(yaml.safe_dump(snapshot, allow_unicode=True, sort_keys=False), encoding='utf-8')
 
 

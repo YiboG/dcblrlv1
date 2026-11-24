@@ -223,6 +223,11 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> Sce
                        takeoff_tracks=tracks, takeoff_roll_fraction=fractions,
                        mobile_tracks=plan_raw.get('mobile_tracks', []),
                        wing_tasks=_wing_tasks(plan_raw),batch_context=plan_raw.get('batch_context', {}))
+    from .static_contract import optional, audit_optional
+    if optional(plan):
+        rebuilt = audit_optional(plan)
+        if rebuilt['status'] != 'PASS':
+            raise SavedReportError('保存计划未通过当前静态翼态契约：' + '；'.join(rebuilt['issues'][:5]))
     batch_mode = scene.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode') in {'batch','staged_batch'}
     if batch_mode and not plan.batch_context:
         raise SavedReportError('保存的整批计划缺少阶段与翼状态上下文')

@@ -1,10 +1,8 @@
-"""Static-schedule v1 deck flow.
+"""Shared static geometry/cache helpers and the static_deck_v1 entry point.
 
-Three allocation levels follow the formal definition: recovery parks at rho1
-outside the temporary landing runway L, support runs at rho2 after T1 releases
-L, and the aircraft is towed to the pre-launch position rho3 for warm-up and a
-forward launch.  Support jobs may be served by more than one stand; the aircraft
-is towed between stands when the service site changes.
+New solves use the optional-wing event search in static_optional. Historical
+plans retain their original audit semantics; their T1, L release and Cmax
+definitions must not be substituted for the new execution contract.
 """
 
 from __future__ import annotations
@@ -45,23 +43,25 @@ RL_METHOD = 'static_deck_rl_v1'
 PARKING_MANOEUVER_M = 4.0
 EPS = 1e-7
 CHAIN_LEAF_BUDGET = 40
-STATIC_DECK_CATALOG_CACHE_VERSION = 1
+STATIC_DECK_CATALOG_CACHE_VERSION = 2
 _POLICY_MODEL = None
 _OUTLINE_CACHE = {}
 
 
-def _buffered_outline(scene, kind, pose, form, radius):
+def _buffered_outline(scene, kind, pose, form, radius, *, stats=None):
     """Cache a buffered footprint without mixing different aircraft geometry."""
     definition = scene.aircraft_types[kind]
     key = (
         definition,
-        round(pose.x, 1),
-        round(pose.y, 1),
-        round(pose.heading_deg),
+        pose.x,
+        pose.y,
+        pose.heading_deg,
         form,
-        round(radius, 2),
+        radius,
     )
     shape = _OUTLINE_CACHE.get(key)
+    if stats is not None:
+        stats['outline_misses' if shape is None else 'outline_hits'] += 1
     if shape is None:
         shape = aircraft_polygon(definition, pose, form=form).buffer(radius)
         if len(_OUTLINE_CACHE) >= 30000:
@@ -73,10 +73,22 @@ def _buffered_outline(scene, kind, pose, form, radius):
 def _catalog_cache_identity(scene):
     """Stable content identity for the static route catalogue."""
     source_payload = scene.metadata.get('layout_input', {}).get('source_payload', {})
+    execution = asdict(scene) if hasattr(scene, '__dataclass_fields__') else vars(scene)
+    import copy
+    execution = copy.deepcopy(execution)
+    execution.get('metadata', {}).get('layout_input', {}).pop('source_path', None)
+    execution.get('metadata', {}).pop('saved_replay', None)
+    # Task membership is unordered; _topological independently orders ready
+    # jobs. The parser's set iteration must not randomize cross-process keys.
+    for aircraft in execution.get('fleet', ()):
+        aircraft['tasks'] = sorted(aircraft['tasks'])
     encoded = json.dumps(
         {
             'cache_version': STATIC_DECK_CATALOG_CACHE_VERSION,
             'source_payload': source_payload,
+            'execution': execution,
+            'catalog_parameters': {'heading_step_deg': 30, 'network_edge_m': 120,
+                                   'contract': 'static-deck-optional-wings/2'},
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -106,7 +118,7 @@ def _path_result_payload(result):
 
 
 def _path_result_from_payload(payload):
-    return PathResult(
+    result = PathResult(
         node_ids=tuple(str(item) for item in payload['node_ids']),
         poses=tuple(Pose(float(x), float(y), float(heading))
                     for x, y, heading in payload['poses']),
@@ -114,18 +126,27 @@ def _path_result_from_payload(payload):
         duration_min=float(payload['duration_min']),
         direct=bool(payload.get('direct', False)),
     )
+    numbers = [result.length_m, result.duration_min,
+               *(v for p in result.poses for v in (p.x, p.y, p.heading_deg))]
+    if not result.poses or not all(math.isfinite(v) for v in numbers) or min(result.length_m, result.duration_min) < 0:
+        raise ValueError('Invalid cached trajectory')
+    return result
 
 
 def _load_catalog_cache(path, identity):
     try:
         payload = json.loads(path.read_text(encoding='utf-8'))
-        if (payload.get('schema') != 'static-deck-route-catalog/1'
+        if (payload.get('schema') != 'static-deck-route-catalog/2'
                 or payload.get('identity') != identity):
             return None
         catalog = {}
+        entries_bytes = json.dumps(payload['entries'], sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+        if hashlib.sha256(entries_bytes).hexdigest() != payload.get('entries_sha256'):
+            return None
         for item in payload['entries']:
             key = tuple(item['key'])
-            if len(key) not in (3, 4):
+            if (len(key) not in (3, 4) or key in catalog or not all(isinstance(v,str) for v in key[:3])
+                    or (len(key)==4 and (not isinstance(key[3],(int,float)) or not math.isfinite(key[3])))):
                 return None
             catalog[key] = (
                 _path_result_from_payload(item['incoming']),
@@ -138,7 +159,7 @@ def _load_catalog_cache(path, identity):
 
 def _store_catalog_cache(path, identity, catalog):
     payload = {
-        'schema': 'static-deck-route-catalog/1',
+        'schema': 'static-deck-route-catalog/2',
         'identity': identity,
         'entries': [
             {
@@ -150,6 +171,8 @@ def _store_catalog_cache(path, identity, catalog):
         ],
     }
     temporary = None
+    payload['entries_sha256'] = hashlib.sha256(json.dumps(
+        payload['entries'], sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')).hexdigest()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
@@ -178,11 +201,17 @@ def _store_catalog_cache(path, identity, catalog):
 
 
 def _cached_route_catalog(scene, taxi_networks, tow_networks):
+    began = time.perf_counter()
     identity = _catalog_cache_identity(scene)
     path = _catalog_cache_path(identity)
-    catalog = _load_catalog_cache(path, identity) if path.exists() else None
+    refresh = os.environ.get('STATIC_DECK_CACHE_REFRESH', '0')
+    if refresh not in {'0','1'}:
+        raise ValueError('STATIC_DECK_CACHE_REFRESH 必须为 0 或 1')
+    existed = path.exists()
+    catalog = _load_catalog_cache(path, identity) if existed and refresh=='0' else None
     if catalog is not None:
-        return catalog, {'hit': True, 'identity': identity, 'path': str(path)}
+        return catalog, {'hit': True, 'identity': identity, 'path': str(path),
+                         'seconds':time.perf_counter()-began, 'entries':len(catalog)}
     catalog = _route_catalog(
         scene, taxi_networks, tow_networks, progress=lambda _: None
     )[0]
@@ -192,6 +221,9 @@ def _cached_route_catalog(scene, taxi_networks, tow_networks):
         'stored': stored,
         'identity': identity,
         'path': str(path),
+        'seconds': time.perf_counter()-began,
+        'entries':len(catalog),
+        'rebuild_reason':'explicit_refresh' if refresh=='1' else 'invalid_schema_identity_or_structure' if existed else 'missing',
     }
 
 
@@ -444,785 +476,9 @@ def _service_sites(scene, plane):
 
 def solve_static_deck(scene, _policy, source, started, budget, seed, emit, *,
                       require_branch_policy=False):
-    """Archive-authoritative a+b search with optional learned branch ordering."""
-    from .paper_ppo_rrt import CurveRRT
-
-    explicit = (
-        _policy
-        if getattr(_policy, 'static_chain_policy_schema_version', None) == 1
-        else None
-    )
-    branch_policy = _chain_policy(explicit)
-    if require_branch_policy and branch_policy is None:
-        raise ValueError('static_deck_rl_v1 要求显式静态链策略检查点')
-    solver_name = RL_METHOD if branch_policy is not None else HEURISTIC_METHOD
-
-    spec = profile(scene)
-    region = restricted_region(scene, spec)
-    deadline = time.perf_counter() + budget
-    stats = Counter()
-    release = release_min(scene)
-    rules = scene.task_rules
-    mutex_pairs = [frozenset(pair) for pair in spec.get('global_mutex') or ()]
-    wing_minutes = float(scene.metadata.get('civil_airport', {}).get('wing_action_min')
-                         or scene.metadata.get('batch', {}).get('fold_duration_min') or .5)
-
-    planned = {a.id: (scene.slot_by_id[a.slot_id].pose, a.wings) for a in scene.deck_aircraft}
-    stationary = dict(planned)
-    occupied = set(scene.deck_slot_ids)
-    moves, rows, events, wing = {}, {}, {}, []
-    sites, tracks, fractions = {}, {}, {}
-    planners = {}
-    tugs = [str(item['id']) for item in scene.metadata.get('basedata', {}).get('moveres', ())
-            if item.get('type') == 'R015']
-    if not tugs:
-        tugs = ['1']
-    movement_clock = [0.]
-    mover_speed = next((float(item.get('speed') or 1.) for item in
-                        scene.metadata.get('basedata', {}).get('moveres', ())
-                        if item.get('type') == 'R015'), 1.)
-    tug_state = {}
-    for item in scene.metadata.get('basedata', {}).get('moveres', ()):
-        if item.get('type') != 'R015':
-            continue
-        home = scene.slot_by_id.get(item.get('cspos'))
-        if home is not None:
-            tug_state[str(item['id'])] = (home.pose, 0.)
-    for tug in tugs:
-        tug_state.setdefault(tug, (scene.slots[0].pose, 0.))
-    mobile_tracks = []
-
-    def nose_pose(aid, pose):
-        theta = math.radians(pose.heading_deg)
-        offset = scene.aircraft_type(aid).outline_length_m * .5
-        return type(pose)(pose.x + offset * math.cos(theta), pose.y + offset * math.sin(theta),
-                          pose.heading_deg)
-    attachments = []
-    tow_speed = float((scene.metadata.get('batch') or {}).get('tow_speed_mps') or .75)
-
-    def planner_for(aid, *, taxi, form='unfolded'):
-        """Reuse the catalogue's own taxi/tow networks so radii and speeds match the audit."""
-        definition = scene.aircraft_type(aid)
-        key = (definition.name, taxi, form)
-        if key not in planners:
-            network = (taxi_networks if taxi else tow_networks)[definition.name]
-            planners[key] = CurveRRT(network, seed, stats, iterations=420)
-        return planners[key]
-
-    def path(aid, start, end, *, taxi, form='unfolded', guide=None, world=None):
-        world = stationary if world is None else world
-        if time.perf_counter() >= deadline:
-            raise _OutOfTime('静态调度搜索预算已用完')
-        shapes = [_buffered_outline(
-            scene, scene.aircraft_type(other).name, pose, other_form,
-            scene.clearance_m + .15,
-        )
-                  for other, (pose, other_form) in world.items() if other != aid]
-        shapes.append(island_polygon(scene).buffer(scene.clearance_m + .15))
-        planner = planner_for(aid, taxi=taxi, form=form)
-        extra = {} if guide is None else {'guide': guide}
-        if taxi:
-            bodies = [aircraft_polygon(scene.aircraft_type(other), pose, form=other_form)
-                      for other, (pose, other_form) in world.items() if other != aid]
-            bodies.append(island_polygon(scene))
-            definition = scene.aircraft_type(aid)
-            zone = lambda pose, form: rear_clearance(definition, pose, wing_form=form, from_center=True)
-            extra['extra_clear'] = lambda poses: _rear_clear(definition, poses, bodies, zone)
-        route = planner.plan_between(start, end, obstacles=tuple(shapes), **extra)
-        if route is not None:
-            return route
-        # Retry locally: keep only obstacles near the corridor, the executor audit
-        # still checks the true continuous clearance of whatever path is returned.
-        pad = 15.
-        low_x, high_x = sorted((start.x, end.x))
-        low_y, high_y = sorted((start.y, end.y))
-        local = tuple(shape for shape in shapes
-                      if shape.intersects(_box(low_x - pad, low_y - pad, high_x + pad, high_y + pad)))
-        if os.environ.get('STATIC_DEBUG'):
-            print(f'[path-fail] {aid} taxi={taxi} ({start.x:.1f},{start.y:.1f})->'
-                  f'({end.x:.1f},{end.y:.1f}) obstacles={len(shapes)} local={len(local)}', flush=True)
-        if len(local) == len(shapes):
-            return None
-        retry = planner.plan_between(start, end, obstacles=local, **extra)
-        if retry is None:
-            return None
-        # The corridor-reduced retry dropped distant obstacles to find a
-        # candidate; it only counts when the swept outline still clears the
-        # FULL obstacle set (the executor audit enforces exactly that).
-        swept = _sweep(scene, scene.aircraft_type(aid).name, retry.poses,
-                       margin=0., form=form)
-        if any(swept.intersects(shape) for shape in shapes):
-            return None
-        return retry
-
-    def reserve_tow(aid, poses, desired_start, duration):
-        """Serialise every tow (max_concurrent_movements=1) and reserve a real tractor."""
-        start_pose = nose_pose(aid, poses[0])
-        desired_start = max(desired_start, movement_clock[0])
-        best = None
-        for tug in tugs:
-            pose, free = tug_state[tug]
-            gap = math.hypot(start_pose.x - pose.x, start_pose.y - pose.y)
-            travel = gap / (mover_speed * 60.)
-            begin = max(desired_start, free + travel)
-            if best is None or begin < best[0]:
-                best = (begin, tug, travel)
-        begin, tug, travel = best
-        pose, free = tug_state[tug]
-        if travel > 1e-9:
-            mobile_tracks.append(dict(resourceID=tug, kind='empty', startMin=free,
-                                      endMin=free + travel,
-                                      poses=[[pose.x, pose.y, pose.heading_deg],
-                                             [start_pose.x, start_pose.y, start_pose.heading_deg]]))
-        movement_clock[0] = begin + duration + GAP
-        return begin, tug
-
-    def move(aid, kind, route, start, target, *, form='unfolded', tow=False, origin=None, runway=None):
-        poses = route.poses
-        length = sum(math.hypot(b.x - a.x, b.y - a.y) for a, b in zip(poses, poses[1:]))
-        tractor = None
-        if tow:
-            start, tractor = reserve_tow(aid, poses, start, route.duration_min)
-            nose = [nose_pose(aid, pose) for pose in poses]
-            end = start + route.duration_min
-            mobile_tracks.append(dict(resourceID=tractor, kind='tow', aircraftID=aid,
-                                      startMin=start, endMin=end,
-                                      poses=[[pose.x, pose.y, pose.heading_deg] for pose in nose]))
-            attachments.append(dict(resource_id=tractor, aircraft_id=aid,
-                                    start_min=start, end_min=end))
-            tug_state[tractor] = (nose[-1], end)
-        end = start + route.duration_min
-        moves[f'{kind}:{aid}'] = PlannedMovement(
-            aid, kind, start, end, poses, length, (origin, target), runway,
-            wing_form=form, motion_model='tow_reversible' if tow else 'taxi_forward',
-            engine_on=not tow, tractor_id=tractor)
-        return start, end
-
-    def fail(reason):
-        emit(reason)
-        allocation = _allocation(
-            scene, {}, {}, {}, started,
-            status='search_incomplete', solver_name=solver_name,
-        )
-        plan = diagnostic_plan(scene, allocation, reason=reason)
-        return ScenarioReport(str(source), scene, allocation, plan,
-                              PlanBuildFailure((), reason, 'static_deck', plan), None, None, (), 1,
-                              time.perf_counter() - started, notes=(reason,))
-
-    packed_mode = (spec or {}).get('parking_mode') == 'packed_forward'
-
-    try:
-        # --- rho1: recovery parking outside L, chosen from the finite route catalogue ---
-        # Build/cache the fixed-layout catalogue before injecting packed virtual
-        # poses.  The free poses are searched by the exact dynamic planner and
-        # must not multiply the fixed catalogue by every pose/type/runway.
-        taxi_networks, tow_networks = _networks(scene)
-        catalog, catalog_cache = _cached_route_catalog(
-            scene, taxi_networks, tow_networks
-        )
-        emit('静态路径目录缓存：' + ('命中' if catalog_cache['hit'] else '未命中'))
-        if packed_mode:
-            scene = _with_packed_slots(scene)
-        launch_runway = next((runway for runway in scene.runways
-                              if runway.id in declared_warm_sites(scene)), None)
-        if launch_runway is None:
-            return fail('没有同时具备放飞位与暖机能力的起飞跑道')
-        entry_pose, handoff_pose = _recovery_handoff(scene)
-        outbound_routes, inbound_guides = {}, {}
-        for key, value in catalog.items():
-            if key[2] != launch_runway.id:
-                continue
-            slot_key = (key[0], key[1])
-            current = outbound_routes.get(slot_key)
-            if current is None or value[1].duration_min < current.duration_min:
-                outbound_routes[slot_key] = value[1]
-            current_guide = inbound_guides.get(slot_key)
-            if current_guide is None or value[0].duration_min < current_guide[0]:
-                inbound_guides[slot_key] = (value[0].duration_min, value[0].poses)
-
-        def catalogue_entries(kind, runway_id):
-            """Inbound/outbound route pairs for one type and launch runway."""
-            inbound, outbound = {}, {}
-            for key, value in catalog.items():
-                if key[0] != kind or key[2] != runway_id:
-                    continue
-                site_id = key[1]
-                incoming, outgoing = value
-                if site_id not in inbound or incoming.duration_min < inbound[site_id].duration_min:
-                    inbound[site_id] = incoming
-                if site_id not in outbound or outgoing.duration_min < outbound[site_id].duration_min:
-                    outbound[site_id] = outgoing
-            return inbound, outbound
-
-        entry_gap = math.hypot(handoff_pose.x - entry_pose.x, handoff_pose.y - entry_pose.y)
-        tow_speed_net = max(1e-9, float((scene.metadata.get('batch') or {}).get('tow_speed_mps') or .75))
-        entry_extra_min = entry_gap / (tow_speed_net * 60.)
-
-        # --- common structures for the a+b flow --------------------------------
-        fleet_by_recovery = sorted(scene.fleet, key=lambda item: item.recovery_order)
-        fleet_ids = [plane.id for plane in fleet_by_recovery]
-        support_map = {plane.id: {site.id for site in _service_sites(scene, plane)}
-                       for plane in fleet_by_recovery}
-        all_support_ids = set().union(*support_map.values()) if support_map else set()
-        waiting_slots = [site for site in scene.slots
-                         if 'launch_staging' not in site.roles
-                         and site.id not in all_support_ids
-                         and site.id not in scene.deck_slot_ids]
-        launch_site = next((site for site in scene.slots if 'launch_staging' in site.roles
-                            and site.id in {runway.id for runway in scene.runways}
-                            and site.id in declared_warm_sites(scene)), None)
-        if launch_site is None:
-            return fail('没有同时具备放飞位与暖机能力的起飞阵位')
-        runway = next(item for item in scene.runways if item.id == launch_site.id)
-        levels = _departure_levels(scene)
-        instances = scene.metadata.get('layout_input', {}).get('task_instances', {})
-        plan_cache = {}
-        successful_dominance_cache = {}
-        chain_attempts = [0]
-
-        def tow_route(aid, start, goal, world, guide=None):
-            """Cache exact queries and reuse successful routes for obstacle subsets."""
-            if time.perf_counter() >= deadline:
-                raise _OutOfTime('静态调度搜索预算已用完')
-            obstacles = frozenset(
-                (other, round(pose.x, 2), round(pose.y, 2),
-                 round(pose.heading_deg), other_form)
-                for other, (pose, other_form) in world.items() if other != aid
-            )
-            pose_key = (
-                aid,
-                round(start.x, 2), round(start.y, 2), round(start.heading_deg),
-                round(goal.x, 2), round(goal.y, 2), round(goal.heading_deg),
-                guide is not None,
-            )
-            key = pose_key + (obstacles,)
-            if key in plan_cache:
-                return plan_cache[key]
-            for obstacle_superset, result in successful_dominance_cache.get(
-                    pose_key, ()):
-                if obstacle_superset >= obstacles:
-                    plan_cache[key] = result
-                    return result
-            answer = path(aid, start, goal, taxi=False, guide=guide, world=world)
-            plan_cache[key] = answer
-            # A successful route remains collision-free after obstacles are
-            # removed.  Planner failure is deliberately not generalized: a
-            # bounded search miss is not a physical infeasibility proof.
-            if answer is not None:
-                records = successful_dominance_cache.setdefault(pose_key, [])
-                if len(records) >= 400:
-                    del records[:200]
-                records.append((obstacles, answer))
-            return answer
-
-        def snapshot(world_positions):
-            return {**planned, **{aid: (site.pose, 'unfolded')
-                                  for aid, site in world_positions.items()}}
-
-        # --- rho1: parking assignment, self-support first, exit-pruned DFS -----
-        def parking_options(plane, world, taken_ids):
-            aid = plane.id
-            definition = scene.aircraft_type(aid)
-            options = []
-            for site in scene.compatible_slots(aid):
-                if site.id in occupied or site.id in taken_ids or 'launch_staging' in site.roles:
-                    continue
-                shape = aircraft_polygon(definition, site.pose, form='unfolded')
-                if region is not None and region.intersects(shape):
-                    continue
-                if shape.intersects(island_polygon(scene).buffer(scene.clearance_m)):
-                    continue
-                if any(shape.distance(aircraft_polygon(scene.aircraft_type(other), other_pose, form=form))
-                       < scene.clearance_m - 1e-9
-                       for other, (other_pose, form) in world.items()):
-                    continue
-                options.append(site)
-            if packed_mode:
-                # 前挤：东端优先（先到者停最深处），行内密封由西走廊 LIFO 纪律解除
-                options.sort(key=lambda site: -site.pose.x)
-            else:
-                options.sort(key=lambda site: (0 if site.id in support_map[aid] else 1,
-                                               0 if 'recovery_slot' in site.roles else 1,
-                                               math.hypot(site.pose.x - entry_pose.x,
-                                                          site.pose.y - entry_pose.y)))
-            return options
-
-        def dfs_parking(index, assignment, routes, world):
-            if time.perf_counter() >= deadline or chain_attempts[0] > CHAIN_LEAF_BUDGET:
-                return None
-            if index == len(fleet_by_recovery):
-                chain_attempts[0] += 1
-                try:
-                    return build_chain(assignment, routes)
-                except _OutOfTime:
-                    raise
-                except ValueError as exc:
-                    if os.environ.get('STATIC_DEBUG'):
-                        print(f'[chain-fail #{chain_attempts[0]}] {exc}', flush=True)
-                    return None
-            plane = fleet_by_recovery[index]
-            aid = plane.id
-            taken_ids = {site.id for site in assignment.values()}
-            for site in parking_options(plane, world, taken_ids):
-                hint = inbound_guides.get((plane.type_name, site.id))
-                attempt = tow_route(aid, entry_pose, site.pose, world,
-                                    guide=(hint[1] if hint else None))
-                if attempt is None:
-                    continue
-                swept = _sweep(scene, plane.type_name, attempt.poses, margin=0., form='unfolded')
-                if any(swept.intersects(aircraft_polygon(scene.aircraft_type(other), other_pose, form=form)
-                                        .buffer(scene.clearance_m - 1e-9))
-                       for other, (other_pose, form) in world.items()):
-                    continue
-                world[aid] = (site.pose, 'unfolded')
-                if not packed_mode and site.id not in support_map[aid]:
-                    # 出口剪枝：非自保障停放必须在当前世界至少有一条到空保障位的路
-                    free = [item for item in scene.slots
-                            if item.id in support_map[aid]
-                            and item.id not in taken_ids
-                            and item.id not in scene.deck_slot_ids]
-                    if not any(tow_route(aid, site.pose, item.pose, world) is not None
-                               for item in free):
-                        del world[aid]
-                        continue
-                assignment[aid] = site
-                routes[aid] = attempt
-                result = dfs_parking(index + 1, assignment, routes, world)
-                if result is not None:
-                    return result
-                del assignment[aid], routes[aid], world[aid]
-            return None
-
-        def build_chain(parking, rec_routes):
-            """Event-driven service chain and launches for one parking layout.
-
-            The geometric chain (which aircraft tows where, in which order) runs
-            first against frozen world snapshots; the timeline replay then turns
-            it into serial tug reservations, per-aircraft job calendars and
-            serial launches.  Raises ValueError when this leaf is infeasible.
-            """
-            l_moves, l_rows, l_events, l_wing = {}, {}, {}, []
-            l_tracks, l_fracs, l_mobile, l_attach = {}, {}, [], []
-            l_tugs = dict(tug_state)
-            l_clock = [0.]
-
-            def reserve(aid, poses, desired_start, duration):
-                start_pose = nose_pose(aid, poses[0])
-                desired_start = max(desired_start, l_clock[0])
-                best = None
-                for tug in tugs:
-                    pose, free = l_tugs[tug]
-                    travel = math.hypot(start_pose.x - pose.x, start_pose.y - pose.y) / (mover_speed * 60.)
-                    begin = max(desired_start, free + travel)
-                    if best is None or begin < best[0]:
-                        best = (begin, tug, travel)
-                begin, tug, travel = best
-                pose, free = l_tugs[tug]
-                if travel > 1e-9:
-                    l_mobile.append(dict(resourceID=tug, kind='empty', startMin=free,
-                                         endMin=free + travel,
-                                         poses=[[pose.x, pose.y, pose.heading_deg],
-                                                [start_pose.x, start_pose.y, start_pose.heading_deg]]))
-                l_clock[0] = begin + duration + GAP
-                return begin, tug
-
-            def do_move(aid, kind, route, start, target, *, origin=None):
-                poses = route.poses
-                length = sum(math.hypot(b.x - a.x, b.y - a.y) for a, b in zip(poses, poses[1:]))
-                start, tractor = reserve(aid, poses, start, route.duration_min)
-                nose = [nose_pose(aid, pose) for pose in poses]
-                end = start + route.duration_min
-                l_mobile.append(dict(resourceID=tractor, kind='tow', aircraftID=aid,
-                                     startMin=start, endMin=end,
-                                     poses=[[pose.x, pose.y, pose.heading_deg] for pose in nose]))
-                l_attach.append(dict(resource_id=tractor, aircraft_id=aid,
-                                     start_min=start, end_min=end))
-                l_tugs[tractor] = (nose[-1], end)
-                l_moves[f'{kind}:{aid}'] = PlannedMovement(
-                    aid, kind, start, end, poses, length, (origin, target), None,
-                    wing_form='unfolded', motion_model='tow_reversible', engine_on=False,
-                    tractor_id=tractor)
-                return start, end
-
-            # rho1 timeline replay -------------------------------------------------
-            clock = 0.
-            previous_arrival = -scene.recovery_interval_min
-            for plane in fleet_by_recovery:
-                aid = plane.id
-                site = parking[aid]
-                start = max(clock, plane.arrival_time_min,
-                            previous_arrival + scene.recovery_interval_min)
-                # The aircraft appears at the recovery point with the engine on,
-                # shuts down there, and only then is towed: F3 ends the rear
-                # protection at shutdown.
-                l_moves[f'landing:{aid}'] = PlannedMovement(
-                    aid, 'landing', start, start, (entry_pose,), 0.,
-                    ('recovery_entry', 'recovery_entry'), None, wing_form='unfolded',
-                    motion_model='taxi_forward', engine_on=True)
-                l_events[aid] = [EngineAction('shutdown', start, start + 1., site.id)]
-                _landing, end = do_move(aid, 'recovery', rec_routes[aid], start + 1. + GAP,
-                                        slot_node(site.id), origin='recovery_entry')
-                parked_at = end + 1.
-                l_rows[aid] = AircraftSchedule(aid, site.id, '', start, end, {}, {}, parked_at,
-                                               None, None, None, None, parked_at,
-                                               relocation_start_min=None, relocation_end_min=None)
-                clock, previous_arrival = parked_at + GAP, start
-            recovery_gate = max(row.recovery_end_min for row in l_rows.values())
-            emit(f'全批 {len(l_rows)} 架回收停放完成，停机时刻 {recovery_gate:.2f} 分钟；'
-                 f'L 于 {release:.2f} 分钟（末架出现在回收点）解除')
-
-            # geometric event chain（统一回溯搜索）--------------------------------
-            # 每个决策（转场认领 / 让位）都是一个分支点；失败状态记忆化剪枝。
-            # 甲板所有区域都是单行梳状结构，任何贪心侧规则最终都会自封，
-            # 因此让位目标选择必须与转场选择共享同一场搜索。
-            world = dict(parking)                    # aid -> site
-            selfsup = {aid for aid, site in parking.items() if site.id in support_map[aid]}
-            chain_memo = set()
-            chain_nodes = [0]
-
-            def _free_stand_options(world, pending):
-                taken_ids = {world[other].id for other in world} | set(scene.deck_slot_ids)
-                options = {}
-                for aid in pending:
-                    free = [item for item in scene.slots
-                            if item.id in support_map[aid]
-                            and item.id not in taken_ids
-                            and item in scene.compatible_slots(aid)]
-                    options[aid] = [item for item in free
-                                    if tow_route(aid, world[aid].pose, item.pose,
-                                                 snapshot(world)) is not None]
-                return options
-
-            def _chain_rec(world, pending, depth):
-                chain_nodes[0] += 1
-                if time.perf_counter() >= deadline:
-                    raise _OutOfTime('静态调度搜索预算已用完')
-                if chain_nodes[0] > 4000:
-                    return None
-                key = (frozenset((aid, world[aid].id) for aid in world), frozenset(pending))
-                if key in chain_memo:
-                    return None
-                if depth > 6 * len(fleet_ids) + 12:
-                    chain_memo.add(key)
-                    return None
-                if not pending:
-                    # 放飞顺序：阵位出发等级 departureLevel（0 最高）→ 弓侧优先
-                    sequence = sorted(world.items(),
-                                      key=lambda kv: (levels.get(kv[1].id, 0), -kv[1].pose.x))
-                    wait = dict(world)
-                    routes = []
-                    for aid, site in sequence:
-                        route = tow_route(aid, site.pose, launch_site.pose, snapshot(wait))
-                        if route is None:
-                            break
-                        routes.append((aid, site, route))
-                        wait.pop(aid)
-                    else:
-                        return [], routes, {aid: site.id for aid, site in world.items()}
-                    chain_memo.add(key)
-                    return None
-                options = _free_stand_options(world, pending)
-                branches = []
-                for aid in sorted((item for item in pending if options[item]),
-                                  key=lambda item: len(options[item])):
-                    for target in options[aid][:3]:
-                        route = tow_route(aid, world[aid].pose, target.pose, snapshot(world))
-                        branches.append(('to-stand', aid, target, route,
-                                         [p for p in pending if p != aid]))
-                if not branches:
-                    taken_ids = {world[other].id for other in world} | set(scene.deck_slot_ids)
-                    occupants = [other for other in world
-                                 if other not in pending
-                                 and world[other].id in support_map.get(other, set())]
-                    for owner in occupants[:4]:
-                        spots = [item for item in waiting_slots
-                                 if item.id not in taken_ids
-                                 and item in scene.compatible_slots(owner)]
-                        for spot in spots[:5]:
-                            route = tow_route(owner, world[owner].pose, spot.pose,
-                                              snapshot(world))
-                            if route is None:
-                                continue
-                            branches.append(('aside', owner, spot, route, list(pending)))
-                branches = _reorder_by_policy(branches, world, pending, depth)
-                jitter = os.environ.get('STATIC_CHAIN_JITTER')
-                if jitter and branch_policy is None:
-                    import random
-                    random.Random(
-                        f'{jitter}:{depth}:{len(pending)}:{len(branches)}'
-                    ).shuffle(branches)
-                try:
-                    branch_cap = int(os.environ.get('STATIC_CHAIN_BRANCH_CAP', '8'))
-                except ValueError as error:
-                    raise ValueError('STATIC_CHAIN_BRANCH_CAP 必须是正整数') from error
-                if branch_cap < 1:
-                    raise ValueError('STATIC_CHAIN_BRANCH_CAP 必须是正整数')
-                for kind, aid, target, route, rest in branches[:branch_cap]:
-                    saved = world[aid]
-                    world[aid] = target
-                    before = chain_nodes[0]
-                    result = _chain_rec(world, rest, depth + 1)
-                    if result is not None:
-                        events, routes, finals = result
-                        # 三方共识：delta=被选分支自身子树消耗（含其内部失败回溯，
-                        # 不含本层已失败兄弟——它们已计入 before）
-                        delta = chain_nodes[0] - before
-                        return ([(kind, aid, saved, target, route, delta)] + events,
-                                routes, finals)
-                    world[aid] = saved
-                chain_memo.add(key)
-                return None
-
-            def _reorder_by_policy(branches, world, pending, depth):
-                """RL 分支评分排序；显式 RL 模式失败时不得伪装启发式。"""
-                scorer = branch_policy
-                if scorer is None or not branches:
-                    return branches
-                try:
-                    from .rl.static_policy import candidate_features, global_features
-                    rows = [candidate_features(kind, world[aid].pose.x, world[aid].pose.y,
-                                               target.pose.x, target.pose.y,
-                                               len(pending), depth, depth)
-                            for kind, aid, target, _route, _rest in branches]
-                    glob = global_features(len(pending), len(world), len(scene.slots),
-                                           depth, depth, depth, 6 * len(fleet_ids) + 12)
-                    order = _score_static_branches(scorer, rows, glob)
-                    return [branches[i] for i in order]
-                except Exception as error:
-                    if require_branch_policy:
-                        raise ValueError(f'静态链策略分支评分失败：{error}') from error
-                    return branches
-
-            found = _chain_rec(world, [aid for aid in fleet_ids if aid not in selfsup], 0)
-            if found is None:
-                raise ValueError('保障链搜索穷尽（含让位回溯）')
-            chain, launch_routes, final_slots = found
-            aside_count = sum(1 for kind, *_ in chain if kind == 'aside')
-            emit(f'保障事件链：转场 {len(chain) - aside_count} 次、让位 {aside_count} 次'
-                 f'（搜索节点 {chain_nodes[0]}）；{len(selfsup)} 架原地保障；'
-                 f'放飞按阵位出发等级（departureLevel，弓侧优先）')
-
-            # rho2 timeline replay --------------------------------------------------
-            support_calendar = defaultdict(list)
-            resource_calendar = defaultdict(list)
-            mutex_calendar = defaultdict(list)
-            site_busy = {}
-            jobs, assignments = {}, {}
-
-            def schedule_jobs(aid, site, begin_floor):
-                plane = scene.aircraft_by_id[aid]
-                busy = max(begin_floor, site_busy.get(site.id, 0.))
-                starts, ends, chosen_ids = {}, {}, {}
-                for task in _topological(plane, rules):
-                    groups = rules.resources_for(task, site.id)
-                    release_time = max([busy] + [ends[other] for other in rules.predecessors(task, plane.tasks)
-                                                 if other in ends])
-                    for pair in mutex_pairs:
-                        if task in pair:
-                            release_time = max([release_time] + [value for key, value in
-                                                                 ((other, ends.get(other)) for other in pair if other != task)
-                                                                 if value is not None])
-                    duration = rules.duration(task, plane)
-                    pick = None
-                    for ids in (product(*groups) if groups else [()]):
-                        if len(set(ids)) != len(ids):
-                            continue
-                        guard_keys = tuple(f'@mutex:{index}' for index, pair in enumerate(mutex_pairs)
-                                           if task in pair) + ('@site',)
-                        calendars = dict(resource_calendar)
-                        for index, pair in enumerate(mutex_pairs):
-                            calendars[f'@mutex:{index}'] = mutex_calendar[tuple(sorted(pair))]
-                        calendars['@site'] = support_calendar[site.id]
-                        slot = _earliest_calendar_slot(calendars, tuple(ids) + guard_keys,
-                                                       release_time, duration)
-                        if pick is None or slot < pick[0]:
-                            pick = (slot, ids)
-                    if pick is None:
-                        raise ValueError(f'{aid}/{task} 没有可用保障资源组合')
-                    start, ids = pick
-                    starts[task], ends[task] = start, start + duration
-                    chosen_ids[task] = list(ids)
-                    support_calendar[site.id].append((start, ends[task]))
-                    for resource in ids:
-                        resource_calendar[resource].append((start, ends[task]))
-                    for pair in mutex_pairs:
-                        if task in pair:
-                            mutex_calendar[tuple(sorted(pair))].append((start, ends[task]))
-                    busy = ends[task]
-                site_busy[site.id] = max(ends.values()) if ends else busy
-                jobs[aid], assignments[aid] = starts, chosen_ids
-                return max(ends.values()) if ends else busy
-
-            def schedule_wings(aid, site, job_end):
-                starts = jobs[aid]
-                stage = max(job_end, release)
-                fold_end = stage + wing_minutes
-                unfold_end = fold_end + wing_minutes
-                l_wing.append(WingTask(aid, 'fold', stage, fold_end, site.pose, 'unfolded', 'folded',
-                                       job_id='W_FOLD', task_id=_task_id(instances, aid, 'W_FOLD')))
-                l_wing.append(WingTask(aid, 'unfold', fold_end, unfold_end, site.pose, 'folded', 'unfolded',
-                                       job_id='W_UNFOLD', task_id=_task_id(instances, aid, 'W_UNFOLD')))
-                starts['W_FOLD'], starts['W_UNFOLD'] = stage, fold_end
-                return unfold_end
-
-            service_ready = {}
-            service_site = {}
-            tow_times = {}
-            for aid in fleet_ids:
-                if aid in selfsup:
-                    service_site[aid] = parking[aid]
-                    job_end = schedule_jobs(aid, parking[aid], recovery_gate + 1. + GAP)
-                    service_ready[aid] = schedule_wings(aid, parking[aid], job_end)
-            for kind, aid, origin_site, target_site, route, _delta in chain:
-                if kind == 'to-stand':
-                    start, end = do_move(aid, 'relocate', route, max(l_clock[0], release),
-                                         slot_node(target_site.id), origin=slot_node(origin_site.id))
-                    tow_times[aid] = (start, end)
-                    service_site[aid] = target_site
-                    job_end = schedule_jobs(aid, target_site, end + 1.)
-                    service_ready[aid] = schedule_wings(aid, target_site, job_end)
-                else:
-                    desired = max(l_clock[0], release, service_ready.get(aid, 0.))
-                    do_move(aid, 'relocate_step', route, desired,
-                            slot_node(target_site.id), origin=slot_node(origin_site.id))
-            service_gate = max(service_ready.values())
-            emit(f'全批保障完成 T2 = {service_gate:.2f} 分钟')
-
-            # rho4 timeline -----------------------------------------------------------
-            departure_clock = 0.
-            for aid, site, route in launch_routes:
-                starts = dict(jobs[aid])
-                ends = {task: starts[task] + rules.duration(task, scene.aircraft_by_id[aid])
-                        for task in starts}
-                ready = max(ends.values())
-                stage = max(ready, service_gate, departure_clock, release)
-                _tow_start, tow_finish = do_move(aid, 'launch_tow', route, stage,
-                                                 slot_node(launch_site.id), origin=slot_node(site.id))
-                warm_start = tow_finish
-                l_events[aid].append(EngineAction('warmup', warm_start, warm_start + 3., launch_site.id))
-                roll_start = warm_start + 3.
-                l_moves[f'launch:{aid}'] = PlannedMovement(
-                    aid, 'launch', roll_start, roll_start, (launch_site.pose,), 0.,
-                    ('launch', runway.id), runway.id, wing_form='unfolded',
-                    motion_model='taxi_forward', engine_on=True)
-                l_tracks[aid], l_fracs[aid] = build_takeoff_track(runway, step_m=10.)
-                finish = roll_start + runway.launch_duration_min
-                rel = tow_times.get(aid, (None, None))
-                l_rows[aid] = AircraftSchedule(
-                    aid, parking[aid].id, runway.id, l_rows[aid].recovery_start_min,
-                    l_rows[aid].recovery_end_min, starts, ends, max(ends.values()),
-                    roll_start, roll_start, roll_start, finish, finish,
-                    launch_slot_id=launch_site.id,
-                    relocation_start_min=rel[0], relocation_end_min=rel[1])
-                departure_clock = finish + GAP
-                emit(f'{aid}：{parking[aid].id} → {service_site[aid].id} → {launch_site.id}，'
-                     f'{roll_start:.2f} 分钟离开放飞位')
-            return dict(moves=l_moves, rows=l_rows, events=l_events, wing=l_wing,
-                        tracks=l_tracks, fractions=l_fracs, mobile=l_mobile,
-                        attachments=l_attach, tugs=l_tugs, clock=l_clock[0],
-                        parking=parking, service_site=service_site,
-                        assignments=assignments, final_slots=final_slots,
-                        chain=[(kind, aid, origin_site.id, target_site.id, _delta)
-                               for kind, aid, origin_site, target_site, _route, _delta in chain],
-                        chain_nodes=chain_nodes[0])
-
-        bundle = dfs_parking(0, {}, {}, dict(planned))
-        if bundle is None:
-            return fail(f'停放回溯预算内未找到可行链（评估布局 {chain_attempts[0]} 个）')
-        trace_path = os.environ.get('STATIC_CHAIN_TRACE')
-        if trace_path:
-            with open(trace_path, 'a', encoding='utf-8') as handle:
-                handle.write(json.dumps(dict(
-                    parking={a: s.id for a, s in bundle['parking'].items()},
-                    chain=[list(item) for item in bundle['chain']],
-                    nodes=bundle['chain_nodes']), ensure_ascii=False) + '\n')
-        moves.update(bundle['moves'])
-        rows.update(bundle['rows'])
-        events.update(bundle['events'])
-        wing.extend(bundle['wing'])
-        tracks.update(bundle['tracks'])
-        fractions.update(bundle['fractions'])
-        mobile_tracks.extend(bundle['mobile'])
-        attachments.extend(bundle['attachments'])
-        tug_state.clear()
-        tug_state.update(bundle['tugs'])
-        movement_clock[0] = bundle['clock']
-        parking = bundle['parking']
-        service_site = bundle['service_site']
-        assignments = bundle['assignments']
-        final_slots = bundle['final_slots']
-    except (ValueError, _OutOfTime) as exc:
-        return fail(str(exc))
-
-    finish = max(row.finish_min for row in rows.values())
-    allocation = _allocation(scene, {aid: site.id for aid, site in parking.items()}, rows, {}, started,
-                             solver_name=solver_name)
-    allocation = replace(allocation, makespan_min=finish)
-    launch_order = [aid for aid, _ in sorted({aid: row.launch_start_min for aid, row in rows.items()}.items(),
-                                             key=lambda item: item[1])]
-    context = dict(
-        initial_wings={aid: 'unfolded' for aid in rows},
-        recovery_gate_min=max(row.recovery_end_min for row in rows.values()),
-        service_gate_min=max(max(row.task_ends.values()) for row in rows.values()),
-        objective_start_min=min(row.recovery_start_min for row in rows.values()),
-        objective_elapsed_min=finish - min(row.recovery_start_min for row in rows.values()),
-        launch_order=launch_order,
-        static_schedule_v1=dict(
-            restricted_left_of_x_m=(spec or {}).get('restricted_left_of_x_m'),
-            release_min=release, recovery_gate_min=max(row.recovery_end_min for row in rows.values()),
-            service_gate_min=max(max(row.task_ends.values()) for row in rows.values()),
-            global_mutex=[sorted(pair) for pair in mutex_pairs],
-            cmax_metric='last aircraft leaving the launch position',
-            final_slots=dict(final_slots),
-            departure_order_basis='slot departureLevel asc, bow-first tie-break',
-            branch_ordering=('learned_static_chain_policy'
-                             if branch_policy is not None else 'archive_heuristic'),
-            branch_policy_checkpoint=(getattr(branch_policy, 'checkpoint_metadata', None)
-                                      if branch_policy is not None else None),
-            route_catalog_cache=catalog_cache,
-        ),
-        ground_engine_events={aid: [asdict(action) for action in items] for aid, items in events.items()},
-        support_resource_assignments=assignments,
-        support_sites={aid: site.id for aid, site in service_site.items()},
-        tow_attachments=attachments,
-        static_curve_rrt=dict(stats))
-    plan = MissionPlan(scene, allocation, allocation, moves, finish, True, (), 1,
-                       time.perf_counter() - started, takeoff_tracks=tracks,
-                       takeoff_roll_fraction=fractions, wing_tasks=tuple(wing), batch_context=context,
-                       mobile_tracks=mobile_tracks)
-    audit = audit_plan(scene, plan)
-    clearance = build_clearance_report(scene, plan)
-    states = audit_ground_engine_states(plan, {aid: tuple(items) for aid, items in events.items()})
-    if states['status'] != 'PASS':
-        return fail('发动机状态审计未通过：' + '；'.join(states['issues'][:4]))
-    rear = audit_rear_sweeps(plan, states['protected_windows'],
-                             rear_zone=partial(rear_clearance, from_center=True))
-    if rear['status'] != 'PASS':
-        return fail('机后净空审计未通过：' + str(rear['conflicts'][:3]))
-    plan.batch_context['ground_engine_audit'] = states
-    plan.batch_context['rear_clearance_audit'] = rear
-    if (not audit.ok or not clearance.ok) and os.environ.get('STATIC_DEBUG'):
-        for aid, row in rows.items():
-            print(f'[sched] {aid} slot={row.slot_id} rec=({row.recovery_start_min:.2f},{row.recovery_end_min:.2f}) '
-                  f'tasks={ {k: (round(v,2), round(row.task_ends[k],2)) for k, v in row.task_starts.items()} } '
-                  f'tow=({row.relocation_start_min},{row.relocation_end_min}) roll={row.launch_start_min}', flush=True)
-        for key, move in moves.items():
-            print(f'[move] {key} ({move.start_min:.2f},{move.end_min:.2f}) engine={move.engine_on}', flush=True)
-        if clearance.violations:
-            from .simulator import DeckSimulatorV2
-            probe = DeckSimulatorV2(plan)
-            import re as _re
-            _m = _re.search(r'at ([0-9.]+) min', str(clearance.violations[0]))
-            stamp = float(_m.group(1)) if _m else 0.
-            print(f'[clearance@{stamp}] {clearance.violations[0]}', flush=True)
-            for aid in rows:
-                frame, _ = probe._batch_aircraft_frame(aid, stamp)
-                print(f'   {aid}: ({frame.x}, {frame.y}) wings={frame.wings}', flush=True)
-    if not audit.ok or not clearance.ok:
-        return fail('静态调度候选未通过执行审计：' + '；'.join((*audit.issues, *clearance.violations)[:5]))
-    emit(f'三级分配完成：C_max = {finish:.3f} 分钟（末架离开放飞位）')
-    return ScenarioReport(str(source), scene, allocation, plan, None, audit, clearance, (), 1,
-                          time.perf_counter() - started)
+    from .static_optional import solve
+    return solve(scene, _policy, source, started, budget, seed, emit,
+                 require_branch_policy=require_branch_policy)
 
 
 def _task_id(instances, aid, job):
@@ -1243,6 +499,9 @@ def _slow(scene, definition, speed=2.0):
 
 def audit_static_deck(plan):
     """Independent recheck of F1, F2, F4 and F6 for the static-schedule profile."""
+    from .static_contract import optional, audit_optional
+    if optional(plan):
+        return audit_optional(plan)
     scene = plan.scenario
     spec = profile(scene)
     if spec is None:

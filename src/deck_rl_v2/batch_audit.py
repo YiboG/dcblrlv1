@@ -76,6 +76,8 @@ def _nose(scene, aid, pose):
 
 def audit_batch_plan(plan):
     """Fail closed if the requested complete-batch contract is not proved."""
+    from .static_contract import optional
+    optional_wings = optional(plan)
     scene = plan.scenario
     issues = []
     rows = plan.schedule.schedules
@@ -192,16 +194,18 @@ def audit_batch_plan(plan):
                 or task.to_form==task.from_form or task.end_min<=task.start_min
                 or not all(math.isfinite(v) for v in (task.start_min,task.end_min,task.pose.x,task.pose.y,task.pose.heading_deg))):
             issues.append(f'{task.aircraft_id}: invalid physical wing operation')
-        if task.resource_ids or task.predecessors:
+        if not optional_wings and (task.resource_ids or task.predecessors):
             issues.append(f'{task.aircraft_id}: wing operation must be resource/predecessor free')
-        if task.start_min < gate-EPS:
+        if not optional_wings and task.start_min < gate-EPS:
             issues.append(f'{task.aircraft_id}: wing service precedes complete-batch recovery')
         item,_=simulator._batch_aircraft_frame(task.aircraft_id,task.start_min)
         from deck_rl.domain import Pose
         if item.x is None or not _same_pose(task.pose,Pose(item.x,item.y,item.heading_deg or 0.)):
             issues.append(f'{task.aircraft_id}: wing operation pose differs from the actual stationary aircraft')
         row = rows[task.aircraft_id]
-        if task.job_id:
+        if optional_wings:
+            pass  # Capabilities may execute zero or many times; static audit binds their source.
+        elif task.job_id:
             if task.job_id not in row.task_starts or task.job_id not in row.task_ends or abs(row.task_starts[task.job_id]-task.start_min)>EPS or abs(row.task_ends[task.job_id]-task.end_min)>EPS:
                 issues.append(f'{task.aircraft_id}/{task.job_id}: wing task and job schedule disagree')
             wing_jobs[(task.aircraft_id,task.job_id)] = task
@@ -214,7 +218,7 @@ def audit_batch_plan(plan):
         else:
             issues.append(f'{task.aircraft_id}: physical wing operation has no source job identity')
     for aid,tasks in wing_by_aircraft.items():
-        if sorted(task.operation for task in tasks) != ['fold','unfold']:
+        if not optional_wings and sorted(task.operation for task in tasks) != ['fold','unfold']:
             issues.append(f'{aid}: both explicit folding and unfolding operations are required')
         tasks.sort(key=lambda w:w.start_min)
         state = _initial_wings(plan,aid)
@@ -360,7 +364,7 @@ def audit_batch_plan(plan):
             'arrival_order':[a.id for a in ordered],'launch_order':launch_order,
             'objective_elapsed_min':max((row.launch_end_min for row in launch_rows),default=gate)-ordered[0].arrival_time_min,
             'objective_anchor_min':ordered[0].arrival_time_min,
-            'requirements':{'batch_recovery_before_service':all(start>=gate-EPS for row in rows.values() for start in row.task_starts.values()) and all(w.start_min>=gate-EPS for w in plan.wing_tasks),
+            'requirements':{'batch_recovery_before_service':all(start>=gate-EPS for row in rows.values() for start in row.task_starts.values()) and (optional_wings or all(w.start_min>=gate-EPS for w in plan.wing_tasks)),
                 'all_service_before_takeoff':len(launch_rows)==len(expected) and all(row.launch_start_min>=all_service_end-EPS for row in launch_rows),
                 'preset_orders_and_original_task_timing':not flow_issues,
                 'explicit_resource_free_wing_operations':not wing_issues,

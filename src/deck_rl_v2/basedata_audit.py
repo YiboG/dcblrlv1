@@ -45,6 +45,8 @@ def audit_support_jobs(plan) -> dict[str, Any]:
     """
     from .staged_audit import is_staged
     staged = is_staged(plan)
+    from .static_contract import optional, WINGS
+    optional_wings = optional(plan)
     base = _base(plan)
     jobs = {str(job['id']): job for job in base['job']}
     resources = {str(r['id']): r for r in base['fixres']}
@@ -101,7 +103,7 @@ def audit_support_jobs(plan) -> dict[str, Any]:
                 'taskID': f"{aircraft.id}:{j['id']}", 'jobID': str(j['id'])
             } for j in expected}
         statuses = task_statuses.get(aircraft.id, {})
-        active = {str(job['id']) for job in expected if statuses.get(str(job['id']), '0') == '0'}
+        active = {str(job['id']) for job in expected if statuses.get(str(job['id']), '0') == '0' and (not optional_wings or job['id'] not in WINGS)}
         expected_support = {j['id'] for j in expected if not j['bifOccupy'] and str(j['id']) in active}
         if set(aircraft.tasks) != expected_support:
             issues.append(f'{aircraft.id}: support task IDs differ from selected BaseData jobs')
@@ -121,6 +123,8 @@ def audit_support_jobs(plan) -> dict[str, Any]:
                 start, end, site = row.launch_start_min, row.launch_end_min, row.runway_id
             else:
                 start, end, site = row.task_starts.get(jid), row.task_ends.get(jid), row.slot_id
+                if optional_wings:
+                    site = plan.batch_context['support_sites'].get(aircraft.id, row.slot_id)
                 if staged and jid == 'W_UNFOLD':
                     site = row.launch_slot_id
             if start is None or end is None:
@@ -161,7 +165,7 @@ def audit_support_jobs(plan) -> dict[str, Any]:
                 arrival = movement.end_min if movement else math.inf
             if not launch and start < arrival - EPS:
                 issues.append(f'{aircraft.id}/{jid}: starts before support-site arrival')
-            if not launch:
+            if not launch and not optional_wings:
                 departure = row.launch_move_start_min if staged and jid == 'W_UNFOLD' else getattr(row, 'relocation_start_min', None)
                 if departure is None:
                     departure = getattr(row, 'launch_move_start_min', None)
@@ -188,6 +192,8 @@ def audit_support_jobs(plan) -> dict[str, Any]:
                 else:
                     candidates = [[rid] for rid in chosen]
             def related(field, job_field, rule_field):
+                if optional_wings:
+                    return [str(source_by_job[p]['taskID']) for p in getattr(plan.scenario.task_rules, rule_field, {}).get(jid, ()) if p in source_by_job and p in active]
                 inactive_task_ids = {
                     str(item['taskID']) for predecessor, item in source_by_job.items()
                     if statuses.get(str(predecessor), '0') != '0'
@@ -346,6 +352,18 @@ def audit_site_occupancy(plan) -> dict[str, Any]:
         if row is None:
             issues.append(f'{aircraft.id}: no actual schedule for site-occupancy audit')
             continue
+        from .static_contract import optional
+        if optional(plan):
+            site, first = row.slot_id, row.recovery_end_min
+            chain = sorted((m for m in plan.movements.values() if m.aircraft_id == aircraft.id
+                            and m.kind not in {'landing', 'recovery', 'launch'}), key=lambda m:m.start_min)
+            by_node = {'slot:'+s.id:s.id for s in scene.slots}
+            for move in chain:
+                occupy(aircraft.id, site, 'stationary', first, move.start_min)
+                site = by_node.get(move.node_ids[-1])
+                first = move.end_min
+            occupy(aircraft.id, site, 'departure', first, row.launch_end_min)
+            continue
         if staged:
             support_move = plan.movement(aircraft.id, 'support_transfer')
             pre_move = plan.movement(aircraft.id, 'prelaunch_transfer')
@@ -452,6 +470,10 @@ def audit_stage_intervals(plan) -> dict[str, Any]:
     moves = sorted((move for move in plan.movements.values()
                     if move.kind in {'recovery_tow', 'support_hop'}),
                    key=lambda move: (move.start_min, move.end_min, move.aircraft_id))
+    from .static_contract import optional
+    if optional(plan):
+        moves=sorted((m for m in plan.movements.values() if m.motion_model=='tow_reversible'),
+                     key=lambda m:(m.start_min,m.end_min,m.aircraft_id))
     previous = None
     for move in moves:
         item = dict(aircraftID=move.aircraft_id, kind=move.kind,

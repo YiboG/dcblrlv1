@@ -947,9 +947,9 @@ def layout_to_scenario_dict(
         if settings.get('launch_order', expected_order) != expected_order:
             _error('baseData.geometry.batch.launch_order', 'conflicts with aircraft postOrder')
         for jid in ('W_FOLD','W_UNFOLD'):
-            if jid not in cat.jobs or rules['required_resource_types'][jid] or rules['precedence'][jid]:
+            if jid not in cat.jobs or (static_profile is None and (rules['required_resource_types'][jid] or rules['precedence'][jid])):
                 _error('baseData.job',f'batch requires resource-free, predecessor-free {jid}')
-            if any(jid not in a['tasks'] for a in fleet):
+            if static_profile is None and any(jid not in a['tasks'] for a in fleet):
                 _error(f'{lp}.aircrafts.tasks', f'every batch aircraft requires explicit {jid}')
         if staged_flow is not None:
             for jid in staged_flow['final_support_jobs']:
