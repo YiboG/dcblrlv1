@@ -34,6 +34,31 @@ def _overlap(a, b):
     return min(a[1], b[1]) > max(a[0], b[0]) + EPS
 
 
+def _static_visits(plan, row):
+    """Stationary visits from physical transfers, independent of row aliases."""
+    from .parking_heading import allowed
+    scene = plan.scenario
+    recovery = plan.movement(row.aircraft_id, 'recovery')
+    if recovery is None or not recovery.poses:
+        raise ValueError('missing recovery endpoint for static visits')
+    pose, node = recovery.poses[-1], 'slot:' + row.slot_id
+    first = row.recovery_end_min
+    visits = []
+    moves = sorted((m for m in plan.movements.values() if m.aircraft_id == row.aircraft_id
+                    and m.kind not in {'landing', 'recovery', 'launch'}), key=lambda m:m.start_min)
+    for move in [*moves, None]:
+        site = scene.slot_by_id.get(node.removeprefix('slot:'))
+        end = move.start_min if move is not None else row.launch_end_min
+        if site is None or not allowed(scene, pose, site.pose) or end < first-EPS:
+            raise ValueError('invalid actual static visit location or interval')
+        visits.append((site.id, first, end))
+        if move is not None:
+            if not move.poses or not move.node_ids:
+                raise ValueError('missing static transfer endpoint')
+            pose, node, first = move.poses[-1], move.node_ids[-1], move.end_min
+    return visits
+
+
 def audit_support_jobs(plan) -> dict[str, Any]:
     """Check original job duration, precedence, mutex and physical coverage.
 
@@ -59,7 +84,8 @@ def audit_support_jobs(plan) -> dict[str, Any]:
     explicit_instances = 'layout_input' in plan.scenario.metadata
     cp_resources = (plan.batch_context or {}).get("support_resource_assignments",
                                                  (plan.batch_context or {}).get("cp_support_resources"))
-    multi = uses_support_visits(plan.scenario)
+    static = bool(plan.batch_context.get('static_schedule_v1'))
+    multi = uses_support_visits(plan.scenario) and not static
     if explicit_instances and not isinstance(selected_instances, dict):
         return dict(status='FAIL', issues=['Selected layout task instances are missing or invalid.'],
                     assumptions=[], task_instances=[], instance_calendar={})
@@ -68,6 +94,12 @@ def audit_support_jobs(plan) -> dict[str, Any]:
         if row is None:
             issues.append(f'{aircraft.id}: no actual schedule')
             continue
+        if static:
+            try:
+                static_visits = _static_visits(plan, row)
+            except ValueError as exc:
+                issues.append(f'{aircraft.id}: {exc}')
+                continue
         if multi:
             from .batch_visits import actual_visits
             try:
@@ -130,6 +162,15 @@ def audit_support_jobs(plan) -> dict[str, Any]:
             if start is None or end is None:
                 issues.append(f'{aircraft.id}/{jid}: missing actual times')
                 continue
+            if static and not launch:
+                matching = [(sid, first, last) for sid, first, last in static_visits
+                            if start >= first-EPS and end <= last+EPS]
+                if len(matching) != 1:
+                    issues.append(f'{aircraft.id}/{jid}: task is not contained in one actual stationary support visit')
+                    continue
+                site, _, _ = matching[0]
+                if site != plan.batch_context.get('support_sites', {}).get(aircraft.id):
+                    issues.append(f'{aircraft.id}/{jid}: declared support site differs from actual visit')
             if multi and not launch:
                 matching = [index for index, (_, first, last) in enumerate(visits)
                             if start >= first - EPS and end <= last + EPS]
@@ -165,7 +206,7 @@ def audit_support_jobs(plan) -> dict[str, Any]:
                 arrival = movement.end_min if movement else math.inf
             if not launch and start < arrival - EPS:
                 issues.append(f'{aircraft.id}/{jid}: starts before support-site arrival')
-            if not launch and not optional_wings:
+            if not launch and not static:
                 departure = row.launch_move_start_min if staged and jid == 'W_UNFOLD' else getattr(row, 'relocation_start_min', None)
                 if departure is None:
                     departure = getattr(row, 'launch_move_start_min', None)
@@ -352,17 +393,12 @@ def audit_site_occupancy(plan) -> dict[str, Any]:
         if row is None:
             issues.append(f'{aircraft.id}: no actual schedule for site-occupancy audit')
             continue
-        from .static_contract import optional
-        if optional(plan):
-            site, first = row.slot_id, row.recovery_end_min
-            chain = sorted((m for m in plan.movements.values() if m.aircraft_id == aircraft.id
-                            and m.kind not in {'landing', 'recovery', 'launch'}), key=lambda m:m.start_min)
-            by_node = {'slot:'+s.id:s.id for s in scene.slots}
-            for move in chain:
-                occupy(aircraft.id, site, 'stationary', first, move.start_min)
-                site = by_node.get(move.node_ids[-1])
-                first = move.end_min
-            occupy(aircraft.id, site, 'departure', first, row.launch_end_min)
+        if plan.batch_context.get('static_schedule_v1'):
+            try:
+                for site, first, last in _static_visits(plan, row):
+                    occupy(aircraft.id, site, 'stationary', first, last)
+            except ValueError as exc:
+                issues.append(f'{aircraft.id}: {exc}')
             continue
         if staged:
             support_move = plan.movement(aircraft.id, 'support_transfer')
@@ -470,8 +506,8 @@ def audit_stage_intervals(plan) -> dict[str, Any]:
     moves = sorted((move for move in plan.movements.values()
                     if move.kind in {'recovery_tow', 'support_hop'}),
                    key=lambda move: (move.start_min, move.end_min, move.aircraft_id))
-    from .static_contract import optional
-    if optional(plan):
+    static = bool(plan.batch_context.get('static_schedule_v1'))
+    if static:
         moves=sorted((m for m in plan.movements.values() if m.motion_model=='tow_reversible'),
                      key=lambda m:(m.start_min,m.end_min,m.aircraft_id))
     previous = None
@@ -483,16 +519,22 @@ def audit_stage_intervals(plan) -> dict[str, Any]:
             issues.append(f"{previous['aircraftID']}/{previous['kind']} -> {move.aircraft_id}/{move.kind}: "
                           f'actual transport gap is below timeIntervalTransport={transport:.6f} min')
         previous = item
-    ordered = sorted((row for row in plan.schedule.schedules.values()
-                      if getattr(row, 'relocation_start_min', None) is not None),
-                     key=lambda row: (row.relocation_start_min, row.aircraft_id))
+    if static:
+        ordered = sorted((m.aircraft_id, m.start_min, plan.schedule.schedules[m.aircraft_id].launch_end_min)
+                         for m in plan.movements.values() if m.kind == 'launch_tow')
+        ordered.sort(key=lambda item:(item[1],item[0]))
+        if {aid for aid, _, _ in ordered} != {a.id for a in plan.scenario.fleet if a.launch_required}:
+            issues.append('Static departure audit requires every actual launch_tow')
+    else:
+        ordered = sorted(((row.aircraft_id, row.relocation_start_min, row.launch_end_min)
+                          for row in plan.schedule.schedules.values()
+                          if getattr(row, 'relocation_start_min', None) is not None), key=lambda item:(item[1],item[0]))
     previous = None
-    for row in ordered:
-        item = dict(aircraftID=row.aircraft_id, relocationStartMin=row.relocation_start_min,
-                    launchEndMin=row.launch_end_min)
+    for aid, start, end in ordered:
+        item = dict(aircraftID=aid, relocationStartMin=start, launchEndMin=end)
         departures.append(item)
-        if previous is not None and row.relocation_start_min < previous['launchEndMin'] + departure - EPS:
-            issues.append(f"{previous['aircraftID']} -> {row.aircraft_id}: actual departure gap is below "
+        if previous is not None and start < previous['launchEndMin'] + departure - EPS:
+            issues.append(f"{previous['aircraftID']} -> {aid}: actual departure gap is below "
                           f'timeIntervalDeparture={departure:.6f} min')
         previous = item
     return dict(status='FAIL' if issues else 'PASS', issues=issues,
