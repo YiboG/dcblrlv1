@@ -22,7 +22,7 @@ from deck_rl_v2.batch_solver import _allocation, _construct, _launch_order, _net
 from deck_rl_v2.batch_visits import HOP
 from deck_rl_v2.clearance import build_clearance_report
 from deck_rl_v2.geometry import aircraft_polygon
-from deck_rl_v2.algorithms import algorithm_entry
+from deck_rl_v2.algorithms import algorithm_entry, UnsupportedAlgorithmError
 from deck_rl_v2.ground_actions import (audit_ground_engine_states, audit_rear_sweeps,
                                        declared_warm_sites,
                                        insert_ground_engine_events, rear_clearance)
@@ -784,9 +784,47 @@ def solve_static_deck_scenario(scene, *, scenario_path='<memory>', time_limit_se
 
     emit = progress or (lambda _: None)
     started = time.perf_counter()
-    checkpoint = json.loads(files('deck_rl_v2').joinpath('ppo_rrt_policy.json').read_text(encoding='utf-8'))
-    policy = MaskedPPO(seed).eval()
-    policy.load_state_dict({name: torch.tensor(values, dtype=tensor.dtype)
-                            for name, tensor in policy.state_dict().items()
-                            for values in [checkpoint['weights'][name]]}, strict=True)
-    return solve_static_deck(scene, policy, scenario_path, started, time_limit_seconds, seed, emit)
+    return solve_static_deck(
+        scene, None, scenario_path, started, time_limit_seconds, seed, emit
+    )
+
+
+@algorithm_entry('static_deck_rl_v1')
+def solve_static_deck_rl_scenario(
+    scene,
+    *,
+    scenario_path='<memory>',
+    time_limit_seconds=20.,
+    seed=7,
+    progress=None,
+    algorithm='static_deck_rl_v1',
+    rl_policy_path=None,
+):
+    """Run the same exact static search with learned branch ordering."""
+    from .rl.static_policy import load_policy
+    from .static_deck import solve_static_deck
+
+    if not rl_policy_path:
+        raise UnsupportedAlgorithmError(
+            scene,
+            algorithm,
+            'static_deck_rl_v1 要求显式 rl_policy_path；不会静默回退启发式',
+        )
+    try:
+        policy = load_policy(rl_policy_path)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise UnsupportedAlgorithmError(
+            scene, algorithm, f'静态链策略检查点加载失败：{error}'
+        ) from error
+    emit = progress or (lambda _: None)
+    started = time.perf_counter()
+    return solve_static_deck(
+        scene,
+        policy,
+        scenario_path,
+        started,
+        time_limit_seconds,
+        seed,
+        emit,
+        require_branch_policy=True,
+    )

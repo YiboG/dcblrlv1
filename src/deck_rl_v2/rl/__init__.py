@@ -101,6 +101,16 @@ from .train_four_stage_bc import (
 )
 from .observation import SlotObservation, build_observation
 from .policy import SlotActorCritic, load_policy
+from .static_env import ChainOutcome, StaticChainEnv
+from .static_policy import (
+    STATIC_CHAIN_CHECKPOINT_VERSION,
+    STATIC_CHAIN_FEATURE_SCHEMA_VERSION,
+    ChainPolicyValue,
+    candidate_features as static_candidate_features,
+    global_features as static_global_features,
+    load_policy as load_static_chain_policy,
+    save_policy as save_static_chain_policy,
+)
 
 __all__ = [
     "SlotAllocationEnv",
@@ -191,4 +201,13 @@ __all__ = [
     "evaluate_behavior_clone",
     "evaluate_learned_rollouts",
     "train_behavior_clone",
+    "ChainOutcome",
+    "StaticChainEnv",
+    "STATIC_CHAIN_CHECKPOINT_VERSION",
+    "STATIC_CHAIN_FEATURE_SCHEMA_VERSION",
+    "ChainPolicyValue",
+    "static_candidate_features",
+    "static_global_features",
+    "load_static_chain_policy",
+    "save_static_chain_policy",
 ]

@@ -36,6 +36,8 @@ class ChainOutcome:
 class StaticChainEnv:
     """Masked sequential decision env over the a+b service chain."""
 
+    policy_candidate_limit = 24
+
     def __init__(self, scene: ScenarioV2, parking: dict[str, str]):
         self.scene = scene
         self.parking = dict(parking)
@@ -60,6 +62,8 @@ class StaticChainEnv:
         self.tows = 0
         self.asides = 0
         self.dead = False
+        self.complete_legal_action_count = 0
+        self.candidate_catalog_truncated = False
         return self.observation()
 
     # ------------------------------------------------------- L1 proxy checks
@@ -80,8 +84,8 @@ class StaticChainEnv:
         return True
 
     # ----------------------------------------------------------- action space
-    def actions(self):
-        """Masked composite actions: ('to-stand'|'aside', aid, slot_id)."""
+    def _all_actions(self):
+        """Complete proxy-legal composite action catalogue."""
         taken = {s.id for s in self.world.values()} | set(self.scene.deck_slot_ids)
         acts = []
         for aid in self.pending:
@@ -104,7 +108,16 @@ class StaticChainEnv:
                         continue
                     if self._proxy_reach(owner, self.world[owner].pose, spot.pose):
                         acts.append(('aside', owner, spot.id))
-        return acts[:24]
+        return acts
+
+    def actions(self):
+        """Policy catalogue, bounded exactly as in the imported prototype."""
+        actions = self._all_actions()
+        self.complete_legal_action_count = len(actions)
+        self.candidate_catalog_truncated = (
+            len(actions) > self.policy_candidate_limit
+        )
+        return actions[: self.policy_candidate_limit]
 
     def step(self, action):
         kind, aid, slot_id = action
@@ -158,4 +171,6 @@ class StaticChainEnv:
                          1.0 if self.selfsup and aid in self.selfsup else 0.0])
         return dict(pending_count=len(self.pending), fleet=len(self.fleet_ids),
                     tows=self.tows, asides=self.asides,
-                    occupancy=len(taken) / max(1, len(self.scene.slots)))
+                    occupancy=len(taken) / max(1, len(self.scene.slots)),
+                    complete_legal_action_count=self.complete_legal_action_count,
+                    candidate_catalog_truncated=self.candidate_catalog_truncated)

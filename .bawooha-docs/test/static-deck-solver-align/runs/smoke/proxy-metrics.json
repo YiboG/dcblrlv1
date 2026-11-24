@@ -1,0 +1,36 @@
+{
+ "config": {
+  "input": "[WindowsPath('.bawooha-docs/imports/static-deck-solver-7c4f1e1b/13ac_input.json')]",
+  "bc_episodes": "4",
+  "ppo_iters": "1",
+  "ppo_episodes": "2",
+  "jitter": "0.1",
+  "out": "tmp\\static-align-smoke\\chain-policy.pt",
+  "metrics": "tmp\\static-align-smoke\\metrics.json"
+ },
+ "results": {
+  "29阵位-15机回收任务": {
+   "rule": {
+    "success": 44,
+    "total": 50,
+    "rate": 0.88,
+    "avg_tows": 3.12,
+    "avg_asides": 4.24
+   },
+   "random": {
+    "success": 47,
+    "total": 50,
+    "rate": 0.94,
+    "avg_tows": 3.18,
+    "avg_asides": 5.3
+   },
+   "policy": {
+    "success": 49,
+    "total": 50,
+    "rate": 0.98,
+    "avg_tows": 3.22,
+    "avg_asides": 5.98
+   }
+  }
+ }
+}

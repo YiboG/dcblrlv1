@@ -822,6 +822,7 @@ class DeckDemoGUI:
         refresh_scenario_choices()
         self.scenario_var = tk.StringVar(value=list(SCENARIOS)[0])
         self.mode_var = tk.StringVar(value=ALGORITHMS["batch_cmax_cp"]["label"])
+        self.static_policy_var = tk.StringVar(value="")
         self.time_limit_var = tk.StringVar(value="20")
         self.seed_var = tk.StringVar(value="7")
         self.status_var = tk.StringVar(value="就绪")
@@ -909,7 +910,7 @@ class DeckDemoGUI:
         mode_box = ttk.Combobox(
             top,
             textvariable=self.mode_var,
-            values=[ALGORITHMS[key]["label"] for key in ("batch_cmax_cp", "masked_ppo_curve_rrt", "static_deck_v1")],
+            values=[ALGORITHMS[key]["label"] for key in ("batch_cmax_cp", "masked_ppo_curve_rrt", "static_deck_v1", "static_deck_rl_v1")],
             width=24,
             state="readonly",
         )
@@ -934,6 +935,13 @@ class DeckDemoGUI:
         actions.grid(row=1, column=0, sticky="ew")
         self.run_button = ttk.Button(actions, text="运行算法", command=self._run, width=10)
         self.run_button.pack(side="left", padx=(4, 8))
+        ttk.Label(actions, text="静态RL策略").pack(side="left", padx=(4, 2))
+        ttk.Entry(actions, textvariable=self.static_policy_var, width=34).pack(
+            side="left", padx=(0, 4)
+        )
+        ttk.Button(
+            actions, text="选择策略", command=self._choose_static_policy, width=8
+        ).pack(side="left", padx=(0, 8))
         self.play_button = ttk.Button(
             actions, text="播放", command=self._toggle_play, state="disabled", width=8
         )
@@ -1109,6 +1117,15 @@ class DeckDemoGUI:
             return
         SCENARIO_DIRECTORY = directory
         self._refresh_scenario_menu(reload_preview=True)
+
+    def _choose_static_policy(self):
+        selected = filedialog.askopenfilename(
+            parent=self.root,
+            title="选择静态链 RL 策略检查点",
+            filetypes=(("PyTorch checkpoint", "*.pt"), ("All files", "*.*")),
+        )
+        if selected:
+            self.static_policy_var.set(selected)
 
     def _refresh_scenario_menu(self, *, reload_preview=False):
         if self.running:
@@ -1453,6 +1470,13 @@ class DeckDemoGUI:
             messagebox.showerror('请选择算法与输入','请选择配置文件和明确的求解算法；历史结果不能恢复缺失的算法选择。')
             return
         selection = SCENARIO_SELECTIONS.get(self.scenario_var.get(), {})
+        static_policy_path = self.static_policy_var.get().strip() or None
+        if selected_algorithm == 'static_deck_rl_v1' and static_policy_path is None:
+            messagebox.showerror(
+                '缺少策略',
+                'static_deck_rl_v1 要求选择版本化静态链策略检查点。',
+            )
+            return
         motion_backend = "document_custom_v1" if selected_algorithm=="document_control_search" else "legacy"
         two_phase = selected_algorithm!="single_phase_hybrid"
         try:
@@ -1509,6 +1533,7 @@ class DeckDemoGUI:
                 selection.get("layout_id"),
                 motion_backend,
                 selected_algorithm,
+                static_policy_path,
             ),
             daemon=True,
         )
@@ -1526,6 +1551,7 @@ class DeckDemoGUI:
         layout_id=None,
         motion_backend: str = "legacy",
         algorithm: str | None = None,
+        static_policy_path: str | None = None,
     ) -> None:
         def progress(message: str) -> None:
             self.event_queue.put(("log", message))
@@ -1587,8 +1613,13 @@ class DeckDemoGUI:
                 )
             if contingencies:
                 raise UnsupportedAlgorithmError(scenario,selected_algorithm,'特情覆盖尚未注册为独立算法')
+            algorithm_options = (
+                {'rl_policy_path': static_policy_path}
+                if selected_algorithm == 'static_deck_rl_v1' else {}
+            )
             report=solve_with_algorithm(scenario,algorithm=selected_algorithm,
-                scenario_path=str(scenario_path),time_limit_seconds=limit,seed=seed,progress=progress)
+                scenario_path=str(scenario_path),time_limit_seconds=limit,seed=seed,
+                progress=progress,**algorithm_options)
             execution = report.execution
             if (execution.get("selected_algorithm") != selected_algorithm
                     or execution.get("executed_algorithm") != selected_algorithm):
@@ -1685,7 +1716,7 @@ class DeckDemoGUI:
                               + (' · 自定义动力学模型' if custom else '')
                               + (' · ' + _flow_label(report.scenario, report.plan) if _flow_label(report.scenario, report.plan) else ''))
         selected=execution_record(report).get('selected_algorithm')
-        if selected in {'batch_cmax_cp', 'masked_ppo_curve_rrt'}:
+        if selected in ALGORITHMS:
             self.mode_var.set(ALGORITHMS[selected]['label'])
         self.preview_scenario = report.scenario
         if 'civil_airport' in report.scenario.metadata:

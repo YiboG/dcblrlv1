@@ -37,16 +37,21 @@ from .recovery_parking import FREE_RECOVERY_ROLE
 from .scenario import SlotV2
 from deck_rl.domain import Pose
 
-METHOD = 'masked_ppo_curve_rrt'
+HEURISTIC_METHOD = 'static_deck_v1'
+RL_METHOD = 'static_deck_rl_v1'
 PARKING_MANOEUVER_M = 4.0
 EPS = 1e-7
 CHAIN_LEAF_BUDGET = 40
 _POLICY_MODEL = None
 
 
-def _chain_policy():
-    """Optional RL branch scorer, enabled via STATIC_CHAIN_POLICY=<path.pt>."""
+def _chain_policy(explicit=None):
+    """Resolve an explicit scorer, retaining the archive environment fallback."""
     global _POLICY_MODEL
+    if explicit is not None:
+        if getattr(explicit, 'static_chain_policy_schema_version', None) != 1:
+            raise ValueError('静态链策略与 feature schema v1 不兼容')
+        return explicit
     path = os.environ.get('STATIC_CHAIN_POLICY')
     if not path:
         return None
@@ -54,6 +59,26 @@ def _chain_policy():
         from .rl.static_policy import load_policy
         _POLICY_MODEL = load_policy(path)
     return _POLICY_MODEL
+
+
+def _score_static_branches(policy, candidate_rows, global_row):
+    """Return a finite, stable descending score order for exact branches."""
+    import torch
+
+    if not candidate_rows:
+        return ()
+    candidates = torch.tensor(candidate_rows, dtype=torch.float32)
+    global_features = torch.tensor(global_row, dtype=torch.float32)
+    with torch.no_grad():
+        scores, _value = policy(candidates, global_features)
+    if scores.shape != (len(candidate_rows),) or not torch.isfinite(scores).all():
+        raise ValueError('静态链策略返回的候选分数无效')
+    return tuple(
+        sorted(
+            range(len(candidate_rows)),
+            key=lambda index: (-float(scores[index]), index),
+        )
+    )
 
 
 class _OutOfTime(Exception):
@@ -256,9 +281,20 @@ def _service_sites(scene, plane):
     return options
 
 
-def solve_static_deck(scene, _policy, source, started, budget, seed, emit):
-    """Tiered heuristic allocation; `_policy` is accepted for dispatch only and is unused."""
+def solve_static_deck(scene, _policy, source, started, budget, seed, emit, *,
+                      require_branch_policy=False):
+    """Archive-authoritative a+b search with optional learned branch ordering."""
     from .paper_ppo_rrt import CurveRRT
+
+    explicit = (
+        _policy
+        if getattr(_policy, 'static_chain_policy_schema_version', None) == 1
+        else None
+    )
+    branch_policy = _chain_policy(explicit)
+    if require_branch_policy and branch_policy is None:
+        raise ValueError('static_deck_rl_v1 要求显式静态链策略检查点')
+    solver_name = RL_METHOD if branch_policy is not None else HEURISTIC_METHOD
 
     spec = profile(scene)
     region = restricted_region(scene, spec)
@@ -400,7 +436,10 @@ def solve_static_deck(scene, _policy, source, started, budget, seed, emit):
 
     def fail(reason):
         emit(reason)
-        allocation = _allocation(scene, {}, {}, {}, started, status='search_incomplete', solver_name=METHOD)
+        allocation = _allocation(
+            scene, {}, {}, {}, started,
+            status='search_incomplete', solver_name=solver_name,
+        )
         plan = diagnostic_plan(scene, allocation, reason=reason)
         return ScenarioReport(str(source), scene, allocation, plan,
                               PlanBuildFailure((), reason, 'static_deck', plan), None, None, (), 1,
@@ -733,12 +772,11 @@ def solve_static_deck(scene, _policy, source, started, budget, seed, emit):
                 return None
 
             def _reorder_by_policy(branches, world, pending, depth):
-                """RL 分支评分排序（v2 设计）；任何失败都回退手工顺序。"""
-                scorer = _chain_policy()
+                """RL 分支评分排序；显式 RL 模式失败时不得伪装启发式。"""
+                scorer = branch_policy
                 if scorer is None or not branches:
                     return branches
                 try:
-                    import torch
                     from .rl.static_policy import candidate_features, global_features
                     rows = [candidate_features(kind, world[aid].pose.x, world[aid].pose.y,
                                                target.pose.x, target.pose.y,
@@ -746,16 +784,11 @@ def solve_static_deck(scene, _policy, source, started, budget, seed, emit):
                             for kind, aid, target, _route, _rest in branches]
                     glob = global_features(len(pending), len(world), len(scene.slots),
                                            depth, depth, depth, 6 * len(fleet_ids) + 12)
-                    with torch.no_grad():
-                        scores, value = scorer(torch.tensor(rows, dtype=torch.float32),
-                                               torch.tensor(glob, dtype=torch.float32))
-                    if os.environ.get('STATIC_CHAIN_VALUE') == '1':
-                        # 搜索成本对齐：按预测子树代价（V=归一化节点数）升序
-                        order = torch.argsort(value).tolist()
-                    else:
-                        order = torch.argsort(scores, descending=True).tolist()
+                    order = _score_static_branches(scorer, rows, glob)
                     return [branches[i] for i in order]
-                except Exception:
+                except Exception as error:
+                    if require_branch_policy:
+                        raise ValueError(f'静态链策略分支评分失败：{error}') from error
                     return branches
 
             found = _chain_rec(world, [aid for aid in fleet_ids if aid not in selfsup], 0)
@@ -921,7 +954,7 @@ def solve_static_deck(scene, _policy, source, started, budget, seed, emit):
 
     finish = max(row.finish_min for row in rows.values())
     allocation = _allocation(scene, {aid: site.id for aid, site in parking.items()}, rows, {}, started,
-                             solver_name=METHOD)
+                             solver_name=solver_name)
     allocation = replace(allocation, makespan_min=finish)
     launch_order = [aid for aid, _ in sorted({aid: row.launch_start_min for aid, row in rows.items()}.items(),
                                              key=lambda item: item[1])]
@@ -940,6 +973,10 @@ def solve_static_deck(scene, _policy, source, started, budget, seed, emit):
             cmax_metric='last aircraft leaving the launch position',
             final_slots=dict(final_slots),
             departure_order_basis='slot departureLevel asc, bow-first tie-break',
+            branch_ordering=('learned_static_chain_policy'
+                             if branch_policy is not None else 'archive_heuristic'),
+            branch_policy_checkpoint=(getattr(branch_policy, 'checkpoint_metadata', None)
+                                      if branch_policy is not None else None),
         ),
         ground_engine_events={aid: [asdict(action) for action in items] for aid, items in events.items()},
         support_resource_assignments=assignments,

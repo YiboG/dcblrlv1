@@ -76,7 +76,7 @@ def rule_action(env, scene):
 
 
 def rollout(env, scene, policy=None, rng=None, greedy=False):
-    """Returns trajectory [(cand, glob, chosen_idx)], terminal reward, info."""
+    """Return proxy transitions with behavior log-probability/value evidence."""
     traj = []
     while True:
         if not env.pending:
@@ -88,19 +88,22 @@ def rollout(env, scene, policy=None, rng=None, greedy=False):
             return traj, reward, info
         cand, glob = env.featurize(actions)
         if policy is None:
-            idx_list = list(range(len(actions)))
             choice = (rule_action(env, scene) if rng is None
                       else rng.choice(actions))
             idx = actions.index(choice)
+            old_logp = None
+            old_value = None
         else:
             with torch.no_grad():
-                scores, _ = policy(cand, glob)
+                scores, value = policy(cand, glob)
             probs = torch.softmax(scores, dim=0).clamp_min(1e-8)
             if greedy or rng is None:
                 idx = int(torch.argmax(probs))
             else:
                 idx = int(torch.multinomial(probs, 1))
-        traj.append((cand, glob, idx, len(actions)))
+            old_logp = torch.log(probs[idx]).detach()
+            old_value = value.detach()
+        traj.append((cand, glob, idx, len(actions), old_logp, old_value))
         reward, done, info = env.step(actions[idx])
         if done:
             return traj, reward, info
@@ -115,7 +118,7 @@ def bc_train(policy, scenes, episodes, rng, jitter, opt):
             continue
         env = StaticChainEnv(scene, parking)
         traj, _, info = rollout(env, scene, None, None)  # rule expert
-        for cand, glob, idx, _n in traj:
+        for cand, glob, idx, _n, _old_logp, _old_value in traj:
             scores, _ = policy(cand, glob)
             losses.append(F.cross_entropy(scores.unsqueeze(0), torch.tensor([idx])))
         if not info['valid']:
@@ -127,7 +130,7 @@ def bc_train(policy, scenes, episodes, rng, jitter, opt):
     loss.backward()
     torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
     opt.step()
-    return float(loss)
+    return float(loss.detach())
 
 
 def ppo_train(policy, scenes, episodes, rng, jitter, opt, clip=0.2, entropy=0.01):
@@ -139,27 +142,27 @@ def ppo_train(policy, scenes, episodes, rng, jitter, opt, clip=0.2, entropy=0.01
             continue
         env = StaticChainEnv(scene, parking)
         traj, reward, info = rollout(env, scene, policy, rng)
-        for cand, glob, idx, n in traj:
-            with torch.no_grad():
-                scores, value = policy(cand, glob)
-            logp = torch.log_softmax(scores, dim=0)[idx]
-            batch.append((cand, glob, idx, logp, reward, value, n))
+        for cand, glob, idx, n, old_logp, old_value in traj:
+            if old_logp is None or old_value is None:
+                continue
+            batch.append((cand, glob, idx, old_logp, reward, old_value, n))
     if not batch:
         return None
     stats = []
-    for cand, glob, idx, old_logp, ret, value, n in batch:
+    for cand, glob, idx, old_logp, ret, old_value, n in batch:
         scores, v = policy(cand, glob)
         logp = torch.log_softmax(scores, dim=0)[idx]
         ratio = torch.exp(logp - old_logp)
-        adv = ret - float(v)
+        target = torch.as_tensor(ret, dtype=v.dtype, device=v.device)
+        adv = target - old_value.to(v.device)
         surr = torch.min(ratio * adv, torch.clamp(ratio, 1 - clip, 1 + clip) * adv)
-        ent = -(torch.softmax(scores, dim=0) * torch.log_softmax(scores, dim=0)).mean()
-        loss = -surr + 0.5 * (float(v) - ret) ** 2 - entropy * ent
+        ent = -(torch.softmax(scores, dim=0) * torch.log_softmax(scores, dim=0)).sum()
+        loss = -surr + 0.5 * (v - target).pow(2) - entropy * ent
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
         opt.step()
-        stats.append(float(loss))
+        stats.append(float(loss.detach()))
     return float(np.mean(stats))
 
 
@@ -221,7 +224,21 @@ def main():
     for scene in scenes:
         print(f'-- {scene.name} --')
         results[scene.name] = evaluate(scene, policy, list(range(100, 150)), 0.5)
-    save_policy(policy, args.out)
+    save_policy(
+        policy,
+        args.out,
+        training_config={
+            'bc_episodes': args.bc_episodes,
+            'ppo_iters': args.ppo_iters,
+            'ppo_episodes': args.ppo_episodes,
+            'jitter': args.jitter,
+            'seed': 7,
+        },
+        dataset_identity='static-chain-proxy-v1',
+        scenario_identities=tuple(scene.name for scene in scenes),
+        metrics=results,
+    )
+    args.metrics.parent.mkdir(parents=True, exist_ok=True)
     args.metrics.write_text(json.dumps(
         dict(config={k: str(v) for k, v in vars(args).items()}, results=results),
         ensure_ascii=False, indent=1), encoding='utf-8')

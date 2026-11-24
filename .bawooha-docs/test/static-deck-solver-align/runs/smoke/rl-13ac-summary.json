@@ -1,0 +1,33 @@
+{
+  "algorithm": "static_deck_rl_v1",
+  "size": 13,
+  "feasible": false,
+  "allocation_status": "search_incomplete",
+  "allocation_solver": "static_deck_rl_v1",
+  "makespan_min": 0.0,
+  "wall_seconds": 601.7709500000055,
+  "execution": {
+    "schema": "deck.algorithm-execution.v1",
+    "selected_algorithm": "static_deck_rl_v1",
+    "executed_algorithm": "static_deck_rl_v1",
+    "business_flow": {
+      "id": "static_deck",
+      "label": "静态调度 v1：回收停放→拆分保障→暖机放飞",
+      "source_scheduling_mode": "batch"
+    },
+    "status": "failed",
+    "reason": null,
+    "source_sha256": "a82a6d92c20802df5cca63bc6ca06dd672d5f78695246f5ca1da64cc2f1aba94",
+    "business_input_sha256": "c71694ea5bb7a51cd66d6e4147d86668c5060c3f62453fd812770334e5fde4b6",
+    "stages": [
+      "archive a+b parking and service-chain branch catalogue",
+      "versioned learned branch ordering",
+      "curve RRT",
+      "execution audit"
+    ],
+    "provenance": "explicit_selection"
+  },
+  "notes": [
+    "静态调度搜索预算已用完"
+  ]
+}

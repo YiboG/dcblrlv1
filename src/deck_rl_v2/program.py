@@ -61,6 +61,8 @@ class ProgramOptions:
             raise ValueError('document_custom_v1 requires a compatible algorithm; two_phase=False矛盾')
         if self.algorithm is not None and self.motion_backend=='document_custom_v1' and selected!='document_control_search':
             raise ValueError('algorithm与motion_backend参数矛盾')
+        if selected == 'static_deck_rl_v1' and not self.rl_policy_path:
+            raise ValueError('static_deck_rl_v1 requires options.rl_policy_path')
         object.__setattr__(self,'algorithm',selected)
         object.__setattr__(self,'motion_backend','document_custom_v1' if selected=='document_control_search' else 'legacy')
         object.__setattr__(self,'two_phase',selected!='single_phase_hybrid')
@@ -364,6 +366,8 @@ class DeckProgram:
             algorithm_options={}
             if self.options.algorithm=='single_phase_hybrid':
                 algorithm_options['max_repairs']=self.options.max_repairs
+            elif self.options.algorithm=='static_deck_rl_v1':
+                algorithm_options['rl_policy_path']=self.options.rl_policy_path
             elif self.options.max_repairs!=3:
                 raise UnsupportedAlgorithmError(self.scenario,self.options.algorithm,
                     '旧max_repairs选项仅适用于单阶段混合搜索，不能覆盖当前算法的内部策略')

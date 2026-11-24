@@ -27,6 +27,9 @@ ALGORITHMS={
     'static_deck_v1':dict(label='纯启发式三级分配 + 曲率 RRT 路径规划',module='paper_ppo_rrt',function='solve_static_deck_scenario',
         flows={'static_deck'},stages=['finite route catalogue','recovery parking / split support / launch staging allocation',
             'curve RRT','execution audit']),
+    'static_deck_rl_v1':dict(label='静态链 RL 分支排序 + 精确回溯执行',module='paper_ppo_rrt',function='solve_static_deck_rl_scenario',
+        flows={'static_deck'},stages=['archive a+b parking and service-chain branch catalogue',
+            'versioned learned branch ordering','curve RRT','execution audit']),
     'occupancy_route_cp':dict(label='占用避障 CP 分配与重规划',module='staged_solver',function='solve_staged_scenario',
         flows={'four_stage'},stages=['route catalog and access corridor','CP assignment with occupancy-aware route repair',
             'serial support policy and final prelaunch work','forward departure and execution audit']),
@@ -101,22 +104,23 @@ def validate_selection(scene,selected):
             scene,selected,
             '逐机/阵位保障可用时间窗及阶段间隔当前由 PPO + 曲率 RRT 的事件调度器执行；路径目录 Cmax CP-SAT 尚未接入该约束')
     from .recovery_parking import continuous_free_recovery
-    if flow == 'static_deck' and selected != 'static_deck_v1':
+    static_algorithms = {'static_deck_v1', 'static_deck_rl_v1'}
+    if flow == 'static_deck' and selected not in static_algorithms:
         raise UnsupportedAlgorithmError(
             scene,selected,
-            '输入声明了 static_schedule_v1，只能由「纯启发式三级分配 + 曲率 RRT 路径规划」执行；其它算法会忽略 F1–F6 约束')
-    if selected == 'static_deck_v1' and flow != 'static_deck':
+            '输入声明了 static_schedule_v1，只能由已注册的静态启发式或静态链 RL 算法执行；其它算法会忽略 F1–F6 约束')
+    if selected in static_algorithms and flow != 'static_deck':
         raise UnsupportedAlgorithmError(scene,selected,'该算法要求输入包含 baseData.geometry.static_schedule_v1')
-    if continuous_free_recovery(scene) and selected not in {'batch_cmax_cp','masked_ppo_curve_rrt','static_deck_v1'}:
+    if continuous_free_recovery(scene) and selected not in {'batch_cmax_cp','masked_ppo_curve_rrt',*static_algorithms}:
         raise UnsupportedAlgorithmError(scene,selected,'该算法未接入连续自由回收位姿采样')
     geometry=scene.metadata.get('layout_input',{}).get('source_payload',{}).get('baseData',{}).get('geometry',{})
-    if geometry.get('batch', {}).get('multi_site_support') and selected not in {'batch_cmax_cp','masked_ppo_curve_rrt','static_deck_v1'}:
+    if geometry.get('batch', {}).get('multi_site_support') and selected not in {'batch_cmax_cp','masked_ppo_curve_rrt',*static_algorithms}:
         raise UnsupportedAlgorithmError(scene,selected,'该算法未接入多阵位保障访问链、任务站位选择与资源复核')
-    if geometry.get('batch', {}).get('fixed_heading_alternatives',1)>1 and selected not in {'batch_cmax_cp','batch_route_rl','masked_ppo_curve_rrt','static_deck_v1'}:
+    if geometry.get('batch', {}).get('fixed_heading_alternatives',1)>1 and selected not in {'batch_cmax_cp','batch_route_rl','masked_ppo_curve_rrt',*static_algorithms}:
         raise UnsupportedAlgorithmError(scene,selected,'该算法不支持多个停放朝向候选')
     if geometry.get('staged_flow') and flow!='four_stage':
         raise UnsupportedAlgorithmError(scene,selected,'staged_flow四阶段约束与业务流程标识不一致，不能忽略这些约束')
-    if geometry.get('parking_heading') and selected not in {'batch_cmax_cp','batch_route_rl','masked_ppo_curve_rrt','static_deck_v1'}:
+    if geometry.get('parking_heading') and selected not in {'batch_cmax_cp','batch_route_rl','masked_ppo_curve_rrt',*static_algorithms}:
         raise UnsupportedAlgorithmError(scene,selected,'该算法未接入自由停放朝向搜索，不能静默按固定朝向处理此输入')
     if flow not in ALGORITHMS[selected]['flows']:
         missing=('缺少独立保障站与起飞前停位分配、两次转场、最后保障及阶段门限建模能力'

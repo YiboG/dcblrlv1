@@ -110,7 +110,8 @@ def _run_one(args: argparse.Namespace) -> int:
         scene=prepare_custom_scenario(scene)
     scene=prepare_execution_scenario(scene)
     report=solve_with_algorithm(scene,algorithm=args.algorithm,scenario_path=args.scenario,
-        time_limit_seconds=args.time_limit,seed=args.seed)
+        time_limit_seconds=args.time_limit,seed=args.seed,
+        **({'rl_policy_path': args.rl_policy} if args.algorithm == 'static_deck_rl_v1' else {}))
     paths = export_report(report, args.output_dir, dt_min=args.dt)
     if not args.no_figure:
         paths["figure"] = write_layout_svg(
@@ -300,6 +301,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="draw silhouettes only, without the aircraft pictures",
     )
     run.add_argument("--algorithm",choices=tuple(ALGORITHMS),default="single_phase_hybrid")
+    run.add_argument("--rl-policy", default=None,
+                     help="versioned policy checkpoint required by static_deck_rl_v1")
     run.set_defaults(handler=_run_one)
 
     program = sub.add_parser(
@@ -326,7 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
     program.add_argument(
         "--rl-policy",
         default=None,
-        help="path to a deck-v2-slot-policy checkpoint",
+        help="path to the checkpoint required by the selected RL algorithm",
     )
     program.add_argument(
         "--rl-candidate",
