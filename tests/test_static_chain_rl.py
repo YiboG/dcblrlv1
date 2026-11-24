@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 import torch
 
+from deck_rl.domain import Pose
 from deck_rl_v2.algorithms import (
     ALGORITHMS,
     algorithm_help,
@@ -11,6 +15,9 @@ from deck_rl_v2.algorithms import (
 )
 from deck_rl_v2.gui import DEMO_ALGORITHM_IDS
 from deck_rl_v2.program import ProgramOptions
+from deck_rl_v2.layout_input import compile_layout_input
+from deck_rl_v2.path_network import PathResult
+from deck_rl_v2.rl import dagger_static
 from deck_rl_v2.rl.static_policy import (
     CAND_DIM,
     GLOBAL_DIM,
@@ -20,7 +27,15 @@ from deck_rl_v2.rl.static_policy import (
     load_policy,
     save_policy,
 )
-from deck_rl_v2.static_deck import _chain_policy, _score_static_branches
+from deck_rl_v2.static_deck import (
+    _catalog_cache_identity,
+    _load_catalog_cache,
+    _store_catalog_cache,
+    _chain_policy,
+    _score_static_branches,
+    _with_packed_slots,
+)
+from deck_rl_v2.rl.train_static_v2 import parking_options_for
 
 
 def _policy() -> ChainPolicyValue:
@@ -94,6 +109,121 @@ def test_exact_branch_scorer_uses_stable_descending_order() -> None:
     rows = [[0.0] * CAND_DIM for _ in range(3)]
     assert _chain_policy(policy) is policy
     assert _score_static_branches(policy, rows, [0.0] * GLOBAL_DIM) == (1, 2, 0)
+
+
+def test_static_route_catalog_cache_uses_stable_content_hash_and_safe_json(
+    tmp_path,
+) -> None:
+    first = SimpleNamespace(metadata={
+        "layout_input": {"source_payload": {"b": [2, 3], "a": 1}}
+    })
+    reordered = SimpleNamespace(metadata={
+        "layout_input": {"source_payload": {"a": 1, "b": [2, 3]}}
+    })
+    changed = SimpleNamespace(metadata={
+        "layout_input": {"source_payload": {"a": 1, "b": [2, 4]}}
+    })
+    identity = _catalog_cache_identity(first)
+    assert identity == _catalog_cache_identity(reordered)
+    assert identity != _catalog_cache_identity(changed)
+
+    incoming = PathResult(
+        ("entry", "slot"),
+        (Pose(0.0, 0.0, 0.0), Pose(1.0, 2.0, 30.0)),
+        3.0,
+        0.5,
+        True,
+    )
+    outgoing = PathResult(
+        ("slot", "runway"),
+        (Pose(1.0, 2.0, 30.0), Pose(5.0, 2.0, 0.0)),
+        4.0,
+        0.75,
+        False,
+    )
+    catalog = {("A", "S01", "R01"): (incoming, outgoing)}
+    cache_path = tmp_path / "catalog.json"
+    assert _store_catalog_cache(cache_path, identity, catalog)
+    assert _load_catalog_cache(cache_path, identity) == catalog
+    assert _load_catalog_cache(cache_path, "wrong-identity") is None
+    assert cache_path.read_text(encoding="utf-8").startswith("{")
+
+
+def test_packed_training_scene_uses_only_virtual_recovery_poses() -> None:
+    source = (
+        Path(__file__).resolve().parents[1]
+        / ".bawooha-docs"
+        / "imports"
+        / "static-deck-solver-7c4f1e1b"
+        / "13ac_input.json"
+    )
+    scene = _with_packed_slots(compile_layout_input(source))
+    packed = [
+        site for site in scene.slots
+        if site.id.startswith("__free_recovery__:PK")
+    ]
+    assert len(packed) >= len(scene.fleet)
+    plane = min(scene.fleet, key=lambda item: item.recovery_order)
+    options = parking_options_for(scene, plane, {}, set(scene.deck_slot_ids))
+    assert options
+    assert all(site.id.startswith("__free_recovery__:PK")
+               for site, _shape, _support in options)
+
+
+def test_dagger_trace_uses_stepwise_cost_targets_and_value_gradients(
+    monkeypatch,
+) -> None:
+    slots = {
+        "T1": SimpleNamespace(id="T1", pose=Pose(10.0, 0.0, 0.0)),
+        "T2": SimpleNamespace(id="T2", pose=Pose(20.0, 0.0, 0.0)),
+    }
+    scene = SimpleNamespace(slot_by_id=slots, slots=tuple(slots.values()))
+
+    class FakeEnv:
+        def __init__(self, _scene, _parking):
+            self.scene = _scene
+            self.pending = ["P1", "P2"]
+            self.world = {
+                "P1": SimpleNamespace(id="O1", pose=Pose(0.0, 0.0, 0.0)),
+                "P2": SimpleNamespace(id="O2", pose=Pose(1.0, 0.0, 0.0)),
+            }
+            self.tows = 0
+            self.asides = 0
+            self.steps = 0
+            self.max_steps = 8
+
+        def actions(self):
+            target = "T1" if self.pending[0] == "P1" else "T2"
+            return [("to-stand", self.pending[0], target)]
+
+        def step(self, action):
+            _kind, aid, target = action
+            self.world[aid] = self.scene.slot_by_id[target]
+            self.pending.remove(aid)
+            self.tows += 1
+            self.steps += 1
+            return 0.0, not self.pending, {}
+
+    monkeypatch.setattr(dagger_static, "StaticChainEnv", FakeEnv)
+    trace = {
+        "parking": {"P1": "O1", "P2": "O2"},
+        "chain": [
+            ["to-stand", "P1", "O1", "T1", 2.0],
+            ["to-stand", "P2", "O2", "T2", 1.0],
+        ],
+    }
+    samples = dagger_static.replay_trace(scene, trace)
+    assert [sample[3] for sample in samples] == pytest.approx([1.0, 1.0 / 3.0])
+
+    model = _policy()
+    loss = dagger_static.training_loss(model, *samples[0])
+    loss.backward()
+    value_gradient = sum(
+        float(parameter.grad.abs().sum())
+        for parameter in model.value.parameters()
+        if parameter.grad is not None
+    )
+    assert value_gradient > 0.0
 
 
 def test_static_rl_is_an_explicit_algorithm_with_required_checkpoint() -> None:

@@ -18,7 +18,19 @@ import torch.nn.functional as F
 from ..layout_input import compile_layout_input
 from .static_env import StaticChainEnv
 from .static_policy import ChainPolicyValue, candidate_features, global_features, load_policy, save_policy
-from .train_static_v2 import evaluate
+from .train_static_v2 import evaluate, prepare_training_scene
+
+
+def training_loss(policy, cand, glob, idx, node_target):
+    """Differentiable branch classification and search-cost regression loss."""
+    scores, value = policy(cand, glob)
+    loss = F.cross_entropy(scores.unsqueeze(0), torch.tensor([idx]))
+    if node_target is not None:
+        target = torch.as_tensor(
+            node_target, dtype=value.dtype, device=value.device
+        )
+        loss = loss + 0.5 * F.mse_loss(value, target)
+    return loss
 
 
 def replay_trace(scene, trace, node_target=None):
@@ -45,9 +57,10 @@ def replay_trace(scene, trace, node_target=None):
         glob = global_features(len(env.pending), len({s.id for s in env.world.values()}),
                                len(env.scene.slots), tows, asides,
                                env.steps, env.max_steps)
+        target = ctg if node_target is None else float(node_target)
         samples.append((torch.tensor(rows, dtype=torch.float32),
                         torch.tensor(glob, dtype=torch.float32),
-                        actions.index(chosen), node_target))
+                        actions.index(chosen), target))
         env.step(chosen)  # 专家动作在 env 语义下必然可执行
     return samples
 
@@ -61,12 +74,16 @@ def main():
     parser.add_argument('--out', type=Path,
                         default=Path(r'.bawooha-docs/test/static-schedule-ship/runs/chain-policy-v22.pt'))
     parser.add_argument('--epochs', type=int, default=8)
+    parser.add_argument('--packed', action='store_true',
+                        help='前挤模式：向场景注入梳状自由位姿格')
     parser.add_argument('--lr', type=float, default=1e-4)
     args = parser.parse_args()
 
     scenes = {}
     for path in args.inputs:
-        scene = compile_layout_input(path)
+        scene = prepare_training_scene(
+            compile_layout_input(path), packed=args.packed
+        )
         scenes[scene.name] = scene
     policy = load_policy(args.policy)
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
@@ -83,22 +100,29 @@ def main():
     for epoch in range(args.epochs):
         total = 0.
         for cand, glob, idx, node_target in samples:
-            scores, value = policy(cand, glob)
-            loss = F.cross_entropy(scores.unsqueeze(0), torch.tensor([idx]))
-            if node_target is not None:
-                loss = loss + 0.5 * (float(value) - float(node_target)) ** 2
+            loss = training_loss(policy, cand, glob, idx, node_target)
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
             opt.step()
-            total += float(loss)
+            total += float(loss.detach())
         print(f'  epoch {epoch}: loss {total / max(1, len(samples)):.4f}')
     policy.eval()
     print('== 微调后 held-out 评测 ==')
     for scene in scenes.values():
         print(f'-- {scene.name} --')
         evaluate(scene, policy, list(range(100, 150)), 0.5)
-    save_policy(policy, args.out)
+    save_policy(
+        policy,
+        args.out,
+        training_config={
+            'epochs': args.epochs,
+            'learning_rate': args.lr,
+            'packed': args.packed,
+        },
+        dataset_identity='static-chain-dagger-search-cost-v1',
+        scenario_identities=tuple(sorted(scenes)),
+    )
     print(f'已保存 {args.out}')
 
 

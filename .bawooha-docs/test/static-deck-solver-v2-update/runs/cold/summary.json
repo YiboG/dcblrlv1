@@ -1,0 +1,31 @@
+{
+  "algorithm": "static_deck_v1",
+  "size": 1,
+  "feasible": true,
+  "allocation_status": "feasible",
+  "allocation_solver": "static_deck_v1",
+  "makespan_min": 83.36717438183352,
+  "wall_seconds": 82.12820750000537,
+  "execution": {
+    "schema": "deck.algorithm-execution.v1",
+    "selected_algorithm": "static_deck_v1",
+    "executed_algorithm": "static_deck_v1",
+    "business_flow": {
+      "id": "static_deck",
+      "label": "静态调度 v1：回收停放→拆分保障→暖机放飞",
+      "source_scheduling_mode": "batch"
+    },
+    "status": "passed",
+    "reason": null,
+    "source_sha256": "61e71dc1cd845c69fa85f1352b5c453fe6701adb2b9db41c14a5aae7aa13ed68",
+    "business_input_sha256": "3118bc2913e1e87f185311aac49590fe7cc3d1414b5ca3151cc8ed91a55be23d",
+    "stages": [
+      "finite route catalogue",
+      "recovery parking / split support / launch staging allocation",
+      "curve RRT",
+      "execution audit"
+    ],
+    "provenance": "explicit_selection"
+  },
+  "notes": []
+}

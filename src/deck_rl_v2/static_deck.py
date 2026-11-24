@@ -13,9 +13,12 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, replace
 from functools import partial
 from itertools import product
+import hashlib
 import json
 import math
 import os
+from pathlib import Path
+import tempfile
 import time
 
 from shapely.geometry import Polygon, box
@@ -31,7 +34,7 @@ from .ground_actions import (EngineAction, audit_ground_engine_states, audit_rea
                              declared_warm_sites, rear_clearance, swept_outline)
 from .landing_route import poses_before
 from .mission import MissionPlan, PlanBuildFailure, PlannedMovement, WingTask, diagnostic_plan
-from .path_network import PathNetwork, build_takeoff_track, runway_node, slot_node
+from .path_network import PathNetwork, PathResult, build_takeoff_track, runway_node, slot_node
 from .pipeline import ScenarioReport, audit_plan
 from .recovery_parking import FREE_RECOVERY_ROLE
 from .scenario import SlotV2
@@ -42,7 +45,154 @@ RL_METHOD = 'static_deck_rl_v1'
 PARKING_MANOEUVER_M = 4.0
 EPS = 1e-7
 CHAIN_LEAF_BUDGET = 40
+STATIC_DECK_CATALOG_CACHE_VERSION = 1
 _POLICY_MODEL = None
+_OUTLINE_CACHE = {}
+
+
+def _buffered_outline(scene, kind, pose, form, radius):
+    """Cache a buffered footprint without mixing different aircraft geometry."""
+    definition = scene.aircraft_types[kind]
+    key = (
+        definition,
+        round(pose.x, 1),
+        round(pose.y, 1),
+        round(pose.heading_deg),
+        form,
+        round(radius, 2),
+    )
+    shape = _OUTLINE_CACHE.get(key)
+    if shape is None:
+        shape = aircraft_polygon(definition, pose, form=form).buffer(radius)
+        if len(_OUTLINE_CACHE) >= 30000:
+            _OUTLINE_CACHE.clear()
+        _OUTLINE_CACHE[key] = shape
+    return shape
+
+
+def _catalog_cache_identity(scene):
+    """Stable content identity for the static route catalogue."""
+    source_payload = scene.metadata.get('layout_input', {}).get('source_payload', {})
+    encoded = json.dumps(
+        {
+            'cache_version': STATIC_DECK_CATALOG_CACHE_VERSION,
+            'source_payload': source_payload,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(',', ':'),
+        default=str,
+        allow_nan=False,
+    ).encode('utf-8')
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _catalog_cache_path(identity):
+    root = Path(
+        os.environ.get('STATIC_DECK_CACHE')
+        or (Path(tempfile.gettempdir()) / 'static-deck-cache')
+    )
+    return root / f'catalog-v{STATIC_DECK_CATALOG_CACHE_VERSION}-{identity}.json'
+
+
+def _path_result_payload(result):
+    return {
+        'node_ids': list(result.node_ids),
+        'poses': [[pose.x, pose.y, pose.heading_deg] for pose in result.poses],
+        'length_m': result.length_m,
+        'duration_min': result.duration_min,
+        'direct': result.direct,
+    }
+
+
+def _path_result_from_payload(payload):
+    return PathResult(
+        node_ids=tuple(str(item) for item in payload['node_ids']),
+        poses=tuple(Pose(float(x), float(y), float(heading))
+                    for x, y, heading in payload['poses']),
+        length_m=float(payload['length_m']),
+        duration_min=float(payload['duration_min']),
+        direct=bool(payload.get('direct', False)),
+    )
+
+
+def _load_catalog_cache(path, identity):
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+        if (payload.get('schema') != 'static-deck-route-catalog/1'
+                or payload.get('identity') != identity):
+            return None
+        catalog = {}
+        for item in payload['entries']:
+            key = tuple(item['key'])
+            if len(key) not in (3, 4):
+                return None
+            catalog[key] = (
+                _path_result_from_payload(item['incoming']),
+                _path_result_from_payload(item['outgoing']),
+            )
+        return catalog
+    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return None
+
+
+def _store_catalog_cache(path, identity, catalog):
+    payload = {
+        'schema': 'static-deck-route-catalog/1',
+        'identity': identity,
+        'entries': [
+            {
+                'key': list(key),
+                'incoming': _path_result_payload(value[0]),
+                'outgoing': _path_result_payload(value[1]),
+            }
+            for key, value in sorted(catalog.items(), key=lambda item: item[0])
+        ],
+    }
+    temporary = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode='w',
+            encoding='utf-8',
+            dir=path.parent,
+            prefix=path.name + '.',
+            suffix='.tmp',
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump(payload, handle, ensure_ascii=False, separators=(',', ':'),
+                      allow_nan=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+    finally:
+        if temporary is not None and temporary.exists():
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+
+
+def _cached_route_catalog(scene, taxi_networks, tow_networks):
+    identity = _catalog_cache_identity(scene)
+    path = _catalog_cache_path(identity)
+    catalog = _load_catalog_cache(path, identity) if path.exists() else None
+    if catalog is not None:
+        return catalog, {'hit': True, 'identity': identity, 'path': str(path)}
+    catalog = _route_catalog(
+        scene, taxi_networks, tow_networks, progress=lambda _: None
+    )[0]
+    stored = _store_catalog_cache(path, identity, catalog)
+    return catalog, {
+        'hit': False,
+        'stored': stored,
+        'identity': identity,
+        'path': str(path),
+    }
 
 
 def _chain_policy(explicit=None):
@@ -222,6 +372,17 @@ def restricted_region(scene, spec=None):
     return unary_union(pieces) if pieces else None
 
 
+def _with_packed_slots(scene):
+    """Inject the deterministic packed-forward pose grid once."""
+    if any(site.id.startswith('__free_recovery__:PK') for site in scene.slots):
+        return scene
+    region = restricted_region(scene, profile(scene))
+    return replace(
+        scene,
+        slots=scene.slots + _packed_pseudo_slots(scene, region, len(scene.fleet)),
+    )
+
+
 def release_min(scene):
     """T1: the moment the last aircraft appears at the recovery point."""
     return max(plane.arrival_time_min for plane in scene.fleet)
@@ -352,7 +513,10 @@ def solve_static_deck(scene, _policy, source, started, budget, seed, emit, *,
         world = stationary if world is None else world
         if time.perf_counter() >= deadline:
             raise _OutOfTime('静态调度搜索预算已用完')
-        shapes = [aircraft_polygon(scene.aircraft_type(other), pose, form=other_form).buffer(scene.clearance_m + .15)
+        shapes = [_buffered_outline(
+            scene, scene.aircraft_type(other).name, pose, other_form,
+            scene.clearance_m + .15,
+        )
                   for other, (pose, other_form) in world.items() if other != aid]
         shapes.append(island_polygon(scene).buffer(scene.clearance_m + .15))
         planner = planner_for(aid, taxi=taxi, form=form)
@@ -446,17 +610,19 @@ def solve_static_deck(scene, _policy, source, started, budget, seed, emit, *,
                               time.perf_counter() - started, notes=(reason,))
 
     packed_mode = (spec or {}).get('parking_mode') == 'packed_forward'
-    if packed_mode:
-        # 前挤自由停放（用户口径：机数超出固定阵位容量时不用现有阵位，尽量前挤，
-        # 降落跑道留足停机空间）——向场景注入梳状自由位后走同一套流程。
-        scene = replace(scene, slots=scene.slots
-                        + _packed_pseudo_slots(scene, region, len(scene.fleet)))
 
     try:
         # --- rho1: recovery parking outside L, chosen from the finite route catalogue ---
+        # Build/cache the fixed-layout catalogue before injecting packed virtual
+        # poses.  The free poses are searched by the exact dynamic planner and
+        # must not multiply the fixed catalogue by every pose/type/runway.
         taxi_networks, tow_networks = _networks(scene)
-        catalog, _catalog_shapes, _catalog_in, _catalog_out, _catalog_static = _route_catalog(
-            scene, taxi_networks, tow_networks, progress=lambda _: None)
+        catalog, catalog_cache = _cached_route_catalog(
+            scene, taxi_networks, tow_networks
+        )
+        emit('静态路径目录缓存：' + ('命中' if catalog_cache['hit'] else '未命中'))
+        if packed_mode:
+            scene = _with_packed_slots(scene)
         launch_runway = next((runway for runway in scene.runways
                               if runway.id in declared_warm_sites(scene)), None)
         if launch_runway is None:
@@ -511,19 +677,43 @@ def solve_static_deck(scene, _policy, source, started, budget, seed, emit, *,
         levels = _departure_levels(scene)
         instances = scene.metadata.get('layout_input', {}).get('task_instances', {})
         plan_cache = {}
+        successful_dominance_cache = {}
         chain_attempts = [0]
 
         def tow_route(aid, start, goal, world, guide=None):
-            """Cached tow plan against a frozen world snapshot (mover excluded)."""
+            """Cache exact queries and reuse successful routes for obstacle subsets."""
             if time.perf_counter() >= deadline:
                 raise _OutOfTime('静态调度搜索预算已用完')
-            key = (aid, round(start.x, 2), round(start.y, 2), round(start.heading_deg),
-                   round(goal.x, 2), round(goal.y, 2), round(goal.heading_deg), guide is not None,
-                   tuple(sorted((other, round(pose.x, 2), round(pose.y, 2), round(pose.heading_deg))
-                                for other, (pose, _form) in world.items() if other != aid)))
-            if key not in plan_cache:
-                plan_cache[key] = path(aid, start, goal, taxi=False, guide=guide, world=world)
-            return plan_cache[key]
+            obstacles = frozenset(
+                (other, round(pose.x, 2), round(pose.y, 2),
+                 round(pose.heading_deg), other_form)
+                for other, (pose, other_form) in world.items() if other != aid
+            )
+            pose_key = (
+                aid,
+                round(start.x, 2), round(start.y, 2), round(start.heading_deg),
+                round(goal.x, 2), round(goal.y, 2), round(goal.heading_deg),
+                guide is not None,
+            )
+            key = pose_key + (obstacles,)
+            if key in plan_cache:
+                return plan_cache[key]
+            for obstacle_superset, result in successful_dominance_cache.get(
+                    pose_key, ()):
+                if obstacle_superset >= obstacles:
+                    plan_cache[key] = result
+                    return result
+            answer = path(aid, start, goal, taxi=False, guide=guide, world=world)
+            plan_cache[key] = answer
+            # A successful route remains collision-free after obstacles are
+            # removed.  Planner failure is deliberately not generalized: a
+            # bounded search miss is not a physical infeasibility proof.
+            if answer is not None:
+                records = successful_dominance_cache.setdefault(pose_key, [])
+                if len(records) >= 400:
+                    del records[:200]
+                records.append((obstacles, answer))
+            return answer
 
         def snapshot(world_positions):
             return {**planned, **{aid: (site.pose, 'unfolded')
@@ -755,7 +945,19 @@ def solve_static_deck(scene, _policy, source, started, budget, seed, emit, *,
                                 continue
                             branches.append(('aside', owner, spot, route, list(pending)))
                 branches = _reorder_by_policy(branches, world, pending, depth)
-                for kind, aid, target, route, rest in branches[:8]:
+                jitter = os.environ.get('STATIC_CHAIN_JITTER')
+                if jitter and branch_policy is None:
+                    import random
+                    random.Random(
+                        f'{jitter}:{depth}:{len(pending)}:{len(branches)}'
+                    ).shuffle(branches)
+                try:
+                    branch_cap = int(os.environ.get('STATIC_CHAIN_BRANCH_CAP', '8'))
+                except ValueError as error:
+                    raise ValueError('STATIC_CHAIN_BRANCH_CAP 必须是正整数') from error
+                if branch_cap < 1:
+                    raise ValueError('STATIC_CHAIN_BRANCH_CAP 必须是正整数')
+                for kind, aid, target, route, rest in branches[:branch_cap]:
                     saved = world[aid]
                     world[aid] = target
                     before = chain_nodes[0]
@@ -977,6 +1179,7 @@ def solve_static_deck(scene, _policy, source, started, budget, seed, emit, *,
                              if branch_policy is not None else 'archive_heuristic'),
             branch_policy_checkpoint=(getattr(branch_policy, 'checkpoint_metadata', None)
                                       if branch_policy is not None else None),
+            route_catalog_cache=catalog_cache,
         ),
         ground_engine_events={aid: [asdict(action) for action in items] for aid, items in events.items()},
         support_resource_assignments=assignments,

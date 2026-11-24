@@ -19,7 +19,7 @@ import torch.nn.functional as F
 
 from ..layout_input import compile_layout_input
 from ..geometry import aircraft_polygon, island_polygon
-from ..static_deck import _service_sites, profile, restricted_region
+from ..static_deck import _service_sites, _with_packed_slots, profile, restricted_region
 from .static_env import StaticChainEnv
 from .static_policy import ChainPolicyValue, save_policy
 
@@ -30,8 +30,14 @@ def parking_options_for(scene, plane, world_shapes, occupied):
     support = {s.id for s in _service_sites(scene, plane)}
     entry = next(k for k in scene.keypoints if k.id == 'recovery_entry')
     options = []
+    packed_slots = {
+        site.id for site in scene.slots
+        if site.id.startswith('__free_recovery__:PK')
+    }
     for site in scene.compatible_slots(plane.id):
         if site.id in occupied or 'launch_staging' in site.roles:
+            continue
+        if packed_slots and site.id not in packed_slots:
             continue
         shape = aircraft_polygon(scene.aircraft_type(plane.id), site.pose, form='unfolded')
         if region is not None and region.intersects(shape):
@@ -41,10 +47,19 @@ def parking_options_for(scene, plane, world_shapes, occupied):
         if any(shape.distance(o) < scene.clearance_m for o in world_shapes.values()):
             continue
         options.append((site, shape, support))
-    options.sort(key=lambda t: (0 if t[0].id in t[2] else 1,
-                                0 if 'recovery_slot' in t[0].roles else 1,
-                                math.hypot(t[0].pose.x - entry.pose.x, t[0].pose.y - entry.pose.y)))
+    if packed_slots:
+        options.sort(key=lambda item: -item[0].pose.x)
+    else:
+        options.sort(key=lambda t: (0 if t[0].id in t[2] else 1,
+                                    0 if 'recovery_slot' in t[0].roles else 1,
+                                    math.hypot(t[0].pose.x - entry.pose.x,
+                                               t[0].pose.y - entry.pose.y)))
     return options
+
+
+def prepare_training_scene(scene, *, packed=False):
+    """Apply the solver's deterministic packed-forward pose grid for training."""
+    return _with_packed_slots(scene) if packed else scene
 
 
 def build_parking(scene, rng=None, jitter=0.0):
@@ -200,6 +215,8 @@ def main():
     parser.add_argument('--ppo-iters', type=int, default=60)
     parser.add_argument('--ppo-episodes', type=int, default=16)
     parser.add_argument('--jitter', type=float, default=0.35)
+    parser.add_argument('--packed', action='store_true',
+                        help='前挤模式：向场景注入梳状自由位姿格')
     parser.add_argument('--out', type=Path,
                         default=Path(r'.bawooha-docs/test/static-schedule-ship/runs/chain-policy.pt'))
     parser.add_argument('--metrics', type=Path,
@@ -207,7 +224,10 @@ def main():
     args = parser.parse_args()
     torch.manual_seed(7)
     rng = random.Random(7)
-    scenes = [compile_layout_input(path) for path in args.input]
+    scenes = [
+        prepare_training_scene(compile_layout_input(path), packed=args.packed)
+        for path in args.input
+    ]
     policy = ChainPolicyValue()
     opt = torch.optim.Adam(policy.parameters(), lr=3e-4)
     print('== BC（规则专家）==')
