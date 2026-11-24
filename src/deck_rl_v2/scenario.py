@@ -965,17 +965,21 @@ def _validate_scenario(scenario: ScenarioV2) -> None:
         raise ValueError("scenario defines no slot rows")
     if not any(point.id == "recovery_entry" for point in scenario.keypoints):
         raise ValueError("scenario keypoints must include recovery_entry")
+    task_statuses = (scenario.metadata.get("layout_input", {})
+                     .get("task_statuses", {}))
     for aircraft in scenario.fleet:
         if rules.required_resource_types:
             present = set(aircraft.tasks)
+            completed = {task for task, state in task_statuses.get(aircraft.id, {}).items()
+                         if state == "1"}
             for task in aircraft.tasks:
                 if task not in rules.durations_min or task not in rules.required_resource_types:
                     raise ValueError(f'{aircraft.id}: incomplete generic task {task}')
-                missing = set(rules.precedence.get(task, ())) - present
+                missing = set(rules.precedence.get(task, ())) - present - completed
                 if missing:
                     raise ValueError(f'{aircraft.id}: missing predecessors for {task}: {sorted(missing)}')
-            done: set[str] = set()
-            while done != present:
+            done: set[str] = set(completed)
+            while not present <= done:
                 ready = {task for task in present - done
                          if set(rules.precedence.get(task, ())) <= done}
                 if not ready:

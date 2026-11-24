@@ -77,6 +77,30 @@ def _integer(value: Any, path: str, *, minimum: int = 0) -> int:
     return int(result)
 
 
+def _availability_windows(value: Any, path: str) -> tuple[tuple[float, float], ...]:
+    """Read optional aircraft support-work availability windows in minutes."""
+    windows = []
+    for index, item in enumerate(_array(value, path)):
+        if not isinstance(item, dict):
+            _error(f"{path}[{index}]", "expected an object")
+        start, end = item.get("start", item.get("startMin")), item.get("end", item.get("endMin"))
+        if start in (None, "") and end in (None, ""):
+            continue
+        if isinstance(start, str):
+            start = float(start)
+        if isinstance(end, str):
+            end = float(end)
+        start = _number(start, f"{path}[{index}].start", minimum=0.)
+        end = _number(end, f"{path}[{index}].end", minimum=0.)
+        if end <= start:
+            _error(f"{path}[{index}]", "end must be later than start")
+        windows.append((start, end))
+    windows.sort()
+    if any(right > later + 1e-9 for (_, right), (later, _) in zip(windows, windows[1:])):
+        _error(path, "availability windows must not overlap")
+    return tuple(windows)
+
+
 def _strings(value: Any, path: str, *, allow_empty: bool = True) -> list[str]:
     values = _array(value, path)
     result = []
@@ -227,6 +251,17 @@ class _Catalogue:
                         _error(f"{prefix}.{field}", f"unknown job {other!r}")
                     if other == jid:
                         _error(f"{prefix}.{field}", "a job cannot reference itself")
+        for kind, definition in self.types.items():
+            if "default_support_job_ids" not in definition:
+                continue
+            path = f"baseData.aircraft[{kind}].default_support_job_ids"
+            defaults = _strings(definition["default_support_job_ids"], path, allow_empty=False)
+            if len(defaults) != len(set(defaults)):
+                _error(path, "duplicate default support job IDs")
+            for jid in defaults:
+                job = self.jobs.get(jid)
+                if job is None or job.get("bifOccupy") or kind not in job["vjzjTypes"] or jid in ("W_FOLD", "W_UNFOLD"):
+                    _error(path, f"{jid!r} is not an ordinary support job for this aircraft type")
         # Outages refer to concrete catalogue entities. Unlike the legacy
         # location fields, site outages must use ssitesID, never a name/alias.
         self.unavailable_sites = set(_strings(
@@ -313,8 +348,8 @@ class _Catalogue:
                         tids.add(tid)
                         global_tasks.add(tid)
                         self.job(task, kind, tp)
-                        if str(task.get("statue", "0")) not in ("0", "1"):
-                            _error(f"{tp}.statue", "expected 0 (not started) or 1 (in progress)")
+                        if str(task.get("statue", "0")) not in ("0", "1", "2"):
+                            _error(f"{tp}.statue", "expected 0 (pending), 1 (completed), or 2 (skipped)")
                         for field in ("resourceID", "auxResourceID"):
                             if task.get(field) not in (None, ""):
                                 rid = _identity(task[field], f"{tp}.{field}")
@@ -481,6 +516,31 @@ def layout_to_scenario_dict(
     if mode not in ('two_phase', 'rolling_serial', 'batch', 'staged_batch'):
         _error('baseData.geometry.simulation.scheduling_mode', 'expected two_phase, rolling_serial, batch or staged_batch')
     batch_mode = mode in ('batch', 'staged_batch')
+    batch_geometry = geom.get('batch')
+    if isinstance(batch_geometry, dict) and 'multi_site_support' in batch_geometry:
+        multi_site = _flag(batch_geometry['multi_site_support'], 'baseData.geometry.batch.multi_site_support')
+        if multi_site and mode != 'batch':
+            _unsupported('baseData.geometry.batch.multi_site_support', 'requires the batch Cmax workflow')
+    if isinstance(batch_geometry, dict) and 'fixed_heading_alternatives' in batch_geometry:
+        field = 'baseData.geometry.batch.fixed_heading_alternatives'
+        heading_limit = _integer(batch_geometry['fixed_heading_alternatives'], field, minimum=1)
+        if heading_limit > 1 and (mode != 'batch' or batch_geometry.get('multi_site_support')):
+            _unsupported(field, 'heading alternatives currently require the fixed-slot one-stop Cmax workflow')
+    free_config = batch_geometry.get('free_recovery_parking') if isinstance(batch_geometry, dict) else None
+    if free_config is not None:
+        field = 'baseData.geometry.batch.free_recovery_parking'
+        _object(free_config, field)
+        if mode != 'batch':
+            _unsupported(field, 'requires the batch workflow')
+        if free_config != {'mode': 'continuous'}:
+            if set(free_config) != {'box_m', 'spacing_m', 'headings_deg'}:
+                _error(field, 'expected mode=continuous or box_m, spacing_m and headings_deg')
+            for key, expected in (('box_m', 4), ('spacing_m', 2), ('headings_deg', None)):
+                values = _array(free_config[key], f'{field}.{key}')
+                if (expected is not None and len(values) != expected) or not values:
+                    _error(f'{field}.{key}', 'invalid number of values')
+                for index, value in enumerate(values):
+                    _number(value, f'{field}.{key}[{index}]', minimum=.01 if key=='spacing_m' else -math.inf)
     staged_flow = None
     if mode == 'staged_batch':
         staged_flow = _object(geom.get('staged_flow'), 'baseData.geometry.staged_flow')
@@ -498,15 +558,65 @@ def layout_to_scenario_dict(
         if not final_jobs or len(final_jobs) != len(set(final_jobs)) or set(final_jobs) - set(cat.jobs):
             _error('baseData.geometry.staged_flow.final_support_jobs', 'expected nonempty distinct known job IDs')
         _flag(staged_flow.get('reuse_recovery_for_prelaunch'), 'baseData.geometry.staged_flow.reuse_recovery_for_prelaunch')
+    static_profile = None
+    if geom.get('static_schedule_v1') is not None:
+        field = 'baseData.geometry.static_schedule_v1'
+        raw_static = _object(geom.get('static_schedule_v1'), field)
+        if not batch_mode:
+            _unsupported(field, 'requires the batch workflow')
+        if raw_static.get('schema') != 'static_schedule_v1':
+            _error(f'{field}.schema', 'expected static_schedule_v1')
+        left_of = raw_static.get('restricted_left_of_x_m')
+        areas = raw_static.get('restricted_areas_m')
+        site_list = raw_static.get('restricted_slot_ids')
+        if left_of is None and not areas and not site_list:
+            _error(field, 'expected restricted_left_of_x_m, restricted_areas_m or restricted_slot_ids')
+        if left_of is not None:
+            left_of = _number(left_of, f'{field}.restricted_left_of_x_m', minimum=-math.inf)
+        polygons = []
+        for a_index, ring in enumerate(_array(areas or [], f'{field}.restricted_areas_m')):
+            vertices = _array(ring, f'{field}.restricted_areas_m[{a_index}]')
+            if len(vertices) < 3:
+                _error(f'{field}.restricted_areas_m[{a_index}]', 'expected at least three vertices')
+            polygon = []
+            for v_index, vertex in enumerate(vertices):
+                pair = _array(vertex, f'{field}.restricted_areas_m[{a_index}][{v_index}]')
+                if len(pair) != 2:
+                    _error(f'{field}.restricted_areas_m[{a_index}][{v_index}]', 'expected [x, y]')
+                polygon.append([_number(value, f'{field}.restricted_areas_m[{a_index}][{v_index}][{axis}]',
+                                       minimum=-math.inf) for axis, value in zip('xy', pair)])
+            polygons.append(polygon)
+        mutex = []
+        for m_index, pair in enumerate(_array(raw_static.get('global_mutex', []), f'{field}.global_mutex')):
+            ids = _strings(pair, f'{field}.global_mutex[{m_index}]')
+            if len(ids) != 2 or len(set(ids)) != 2 or set(ids) - set(cat.jobs):
+                _error(f'{field}.global_mutex[{m_index}]', 'expected two distinct known job IDs')
+            mutex.append(sorted(ids))
+        restricted_sites = _strings(raw_static.get('restricted_slot_ids', []),
+                                    f'{field}.restricted_slot_ids')
+        for sid in restricted_sites:
+            cat.site(sid, f'{field}.restricted_slot_ids')
+        static_profile = {
+            'schema': 'static_schedule_v1', 'restricted_left_of_x_m': left_of,
+            'restricted_areas_m': polygons, 'restricted_slot_ids': restricted_sites,
+            'global_mutex': mutex,
+            'recovery_rollout_exempt': _flag(raw_static.get('recovery_rollout_exempt', True),
+                                             f'{field}.recovery_rollout_exempt'),
+        }
     for field in ("keypoints", "rows"):
         _array(geom.get(field), f"baseData.geometry.{field}")
+    stage_intervals = {
+        "transport": _number(payload.get("timeIntervalTransport", 0), "timeIntervalTransport"),
+        "departure": _number(payload.get("timeIntervalDeparture", 0), "timeIntervalDeparture"),
+    }
     _require_zero(payload, (
-        "timeIntervalLayout", "timeIntervalTransport", "timeIntervalDeparture",
+        "timeIntervalLayout",
         *(('timeSpanEwingDeploy', 'timeSpanEwingRetract') if not batch_mode else ()), "timeSpanArrival",
         "timeSpanHelDeparture", "timeSpanHelArrival", "curTime", "sceEndTime",
     ), "")
     _require_zero(layout, ("time",), lp)
     site_interference = {"folded": {}, "unfolded": {}, "transfer": {}}
+    site_availability_windows = {}
     for sid, site in cat.sites.items():
         sp = f"baseData.cursite[{sid}]"
         # The user's execution policy uses actual outlines, occupancy and paths.
@@ -522,9 +632,8 @@ def layout_to_scenario_dict(
                 _error(sp, "a site cannot interfere with itself")
             if targets:
                 site_interference[kind][sid] = sorted(targets)
-        for index, interval in enumerate(site.get("vloTimeIntervals", [])):
-            if any(_nonempty(v) for v in _object(interval, f"{sp}.vloTimeIntervals[{index}]").values()):
-                _unsupported(f"{sp}.vloTimeIntervals[{index}]", "site availability windows are not implemented")
+        site_availability_windows[sid] = _availability_windows(
+            site.get("vloTimeIntervals", []), f"{sp}.vloTimeIntervals")
     for rid, resource in cat.fixed.items():
         _require_zero(resource, ("fzresid", "time"), f"baseData.fixres[{rid}]")
     for rid, resource in cat.mobile.items():
@@ -618,21 +727,46 @@ def layout_to_scenario_dict(
     aircrafts = layout["aircrafts"]
     local_tasks: dict[str, tuple[str, str]] = {}
     task_instances: dict[str, list[dict]] = {}
-    selected_jobs, launch_jobs = {}, {}
+    selected_jobs, launch_jobs, task_statuses = {}, {}, {}
+    generated_task_aircraft = []
+    used_task_ids = {str(task["taskID"]) for aircraft in aircrafts for task in aircraft.get("tasks", [])}
     for ai, aircraft in enumerate(aircrafts):
         aid, kind = str(aircraft["sid"]), str(aircraft["stype"])
         task_instances[aid] = copy.deepcopy(aircraft.get("tasks", []))
+        defaults = cat.types[kind].get("default_support_job_ids")
+        if "tasks" not in aircraft and defaults is not None:
+            ap = f"{lp}.aircrafts[{ai}]"
+            if mode != "batch" or aircraft.get("pointType", 0) != 0 or not aircraft.get("launchRequired"):
+                _unsupported(ap, "automatic task generation requires batch inbound recovery with mandatory departure")
+            if aircraft.get("ewingStatus") not in ("展开", "unfolded"):
+                _unsupported(f"{ap}.ewingStatus", "batch recovery requires an initially unfolded aircraft")
+            takeoff_jobs = [jid for jid, job in cat.jobs.items() if job.get("bifOccupy") and kind in job["vjzjTypes"]]
+            if len(takeoff_jobs) != 1:
+                _error(ap, f"expected exactly one compatible takeoff job for {kind}")
+            for jid in (*defaults, "W_FOLD", "W_UNFOLD", takeoff_jobs[0]):
+                digest = hashlib.sha256(json.dumps([str(batch["batchID"]), str(layout["layoutID"]), aid, jid]).encode()).hexdigest()
+                tid = f"auto-{digest[:24]}"
+                if tid in used_task_ids:
+                    _error(ap, f"generated taskID {tid} conflicts with an existing task")
+                used_task_ids.add(tid)
+                task_instances[aid].append({"taskID": tid, "jobID": jid, "statue": "0"})
+            generated_task_aircraft.append(aid)
         job_ids = []
-        for ti, task in enumerate(aircraft.get("tasks", [])):
+        for ti, task in enumerate(task_instances[aid]):
             jid = cat.job(task, kind, f"{lp}.aircrafts[{ai}].tasks[{ti}]")
             task_instances[aid][ti]["jobID"] = jid
             if jid in job_ids:
                 _unsupported(f"{lp}.aircrafts[{ai}].tasks[{ti}]", f"repeated instances of BaseData job {jid} on one aircraft cannot be represented")
             job_ids.append(jid)
             local_tasks[str(task["taskID"])] = (aid, jid)
+        statuses = {jid: str(task.get("statue", "0")) for jid, task in
+                    zip(job_ids, task_instances[aid])}
+        task_statuses[aid] = statuses
         selected_jobs[aid] = job_ids
-        launch_jobs[aid] = [jid for jid in job_ids if cat.jobs[jid].get("bifOccupy", False)]
+        launch_jobs[aid] = [jid for jid in job_ids
+                            if statuses[jid] == "0" and cat.jobs[jid].get("bifOccupy", False)]
     fleet, static, flight_sites, eligible_sites = [], [], {}, {}
+    availability_windows = {}
     effective_graphs: dict[str, tuple[frozenset, frozenset]] = {}
     launch_durations = set()
     rows = copy.deepcopy(geom["rows"])
@@ -644,23 +778,33 @@ def layout_to_scenario_dict(
     for ai, aircraft in enumerate(aircrafts):
         ap = f"{lp}.aircrafts[{ai}]"
         aid, kind = str(aircraft["sid"]), str(aircraft["stype"])
-        _require_zero(aircraft, ("vusableTimeIntervals",) + (() if batch_mode else ('postOrder',)), ap)
+        if not batch_mode:
+            _require_zero(aircraft, ("vusableTimeIntervals", "postOrder"), ap)
+        availability_windows[aid] = _availability_windows(
+            aircraft.get("vusableTimeIntervals", []), f"{ap}.vusableTimeIntervals")
         if aircraft.get("launchDeadlineMin") is not None:
             _unsupported(f"{ap}.launchDeadlineMin", "a hard takeoff deadline is not implemented consistently across V2 routes")
         selected = set(selected_jobs[aid])
+        statuses = task_statuses[aid]
+        pending = {jid for jid, state in statuses.items() if state == "0"}
+        completed = {jid for jid, state in statuses.items() if state == "1"}
+        skipped = {jid for jid, state in statuses.items() if state == "2"}
+        if set(statuses.values()) - {"0", "1", "2"}:
+            _error(ap, "task statue must be 0 (pending), 1 (completed), or 2 (skipped)")
         launch_required = aircraft.get("launchRequired", bool(launch_jobs[aid]))
         if launch_required != bool(launch_jobs[aid]):
             _error(f"{ap}.launchRequired", "must agree with the selected BaseData takeoff task")
         if len(launch_jobs[aid]) > 1:
             _unsupported(f"{ap}.tasks", "more than one takeoff task per aircraft is not supported")
-        for ti, task in enumerate(aircraft.get("tasks", [])):
+        for ti, task in enumerate(task_instances[aid]):
             tp = f"{ap}.tasks[{ti}]"
             jid = local_tasks[str(task["taskID"])][1]
             _require_zero(cat.jobs[jid], ("engineOff", "needelec"), f"baseData.job[{jid}]")
             if not cat.jobs[jid].get("bifOccupy", False):
                 _require_zero(cat.jobs[jid], ("engineOn",), f"baseData.job[{jid}]")
-            if str(task.get("statue", "0")) != "0":
-                _unsupported(f"{tp}.statue", "in-progress work and remaining duration require contingency scheduling")
+            state = statuses[jid]
+            if state != "0":
+                continue
             _require_zero(task, ("TODotime", "resourceID", "auxResourceID", "startTime", "endTime", "parameter"), tp)
             if "jPeriod" in task and str(task["jPeriod"]) != str(cat.jobs[jid].get("jPeriod", "")):
                 _error(f"{tp}.jPeriod", "conflicts with the BaseData job phase")
@@ -679,6 +823,8 @@ def layout_to_scenario_dict(
             missing = predecessors - selected
             if missing:
                 _error(f"{tp}.trigger", f"missing mandatory BaseData predecessors {sorted(missing)}; completed work cannot be assumed")
+            if predecessors & skipped:
+                _error(f"{tp}.trigger", f"active work depends on skipped jobs {sorted(predecessors & skipped)}")
             if not cat.jobs[jid].get("bifOccupy") and any(cat.jobs[v].get("bifOccupy") for v in predecessors):
                 _unsupported(f"{tp}.trigger", "support work after a takeoff task cannot be represented")
             graph = (frozenset(predecessors), frozenset(mutex))
@@ -689,7 +835,7 @@ def layout_to_scenario_dict(
             rules["mutex"][jid] = sorted(mutex)
         # Check the entire instance graph, including takeoff tasks, before the
         # runway job is removed from support work.
-        remaining, complete = set(selected), set()
+        remaining, complete = set(pending), set(completed)
         while remaining:
             ready = {jid for jid in remaining if set(rules["precedence"][jid]) <= complete}
             if not ready:
@@ -764,7 +910,7 @@ def layout_to_scenario_dict(
             if aid in flight_sites and flight_sites[aid] not in eligible:
                 _error(f"{ap}.flightSite", "is excluded by eligibleFlightSites")
             eligible_sites[aid] = eligible
-        support = [jid for jid in selected_jobs[aid] if not cat.jobs[jid].get("bifOccupy", False)]
+        support = [jid for jid in pending if not cat.jobs[jid].get("bifOccupy", False)]
         mobile_kinds = {str(r["type"]) for r in cat.mobile.values()}
         for jid in support:
             mobile_requirements = set(rules["required_resource_types"][jid]) & mobile_kinds
@@ -820,6 +966,16 @@ def layout_to_scenario_dict(
                     _error(prefix+key, f'conflicts with {job} mtime')
     if len({a["recovery_order"] for a in fleet}) != len(fleet):
         _error(f"{lp}.aircrafts.preOrder", "active inbound aircraft must have distinct recovery orders")
+    from .recovery_parking import FIXED_PARKING_LIMIT, append_free_recovery_slots
+    if free_config is not None and len(fleet)>FIXED_PARKING_LIMIT:
+        entry = next((point['pose'] for point in geom['keypoints'] if point['id']=='recovery_entry'), None)
+        if not isinstance(entry,list) or len(entry)!=3:
+            _error('baseData.geometry.keypoints.recovery_entry','expected an explicit recovery pose')
+        if free_config.get('mode') != 'continuous':
+            try:
+                append_free_recovery_slots(layout['layoutID'], free_config, entry, base['deck']['polygon_m'], slots, rows, types)
+            except ValueError as exc:
+                _error('baseData.geometry.batch.free_recovery_parking', str(exc))
     if len(launch_durations) > 1:
         _unsupported("baseData.job.mtime", "type-dependent takeoff durations need per-aircraft runway intervals")
     launch_duration = next(iter(launch_durations), float(payload.get("timeSpanDeparture", 0)))
@@ -834,7 +990,8 @@ def layout_to_scenario_dict(
         launch_duration = next(iter(durations))
     runway_defaults = _object(geom.get("runway_defaults"), "baseData.geometry.runway_defaults")
     for field in ("width_m", "takeoff_roll_m", "climb_out_m"):
-        _number(runway_defaults.get(field), f"baseData.geometry.runway_defaults.{field}", minimum=1e-9)
+        minimum = 0.0 if field == "takeoff_roll_m" else 1e-9
+        _number(runway_defaults.get(field), f"baseData.geometry.runway_defaults.{field}", minimum=minimum)
     runways = []
     for sid in launch_ids:
         pose = _location(cat.sites[sid]["location"], f"baseData.cursite[{sid}].location")
@@ -856,6 +1013,7 @@ def layout_to_scenario_dict(
         "metadata": {
             "batch": copy.deepcopy(geom.get('batch', {})),
             "staged_flow": copy.deepcopy(staged_flow),
+            "static_schedule_v1": copy.deepcopy(static_profile),
             "custom_dynamics": copy.deepcopy(geom.get('custom_dynamics')),
             "required_motion_backend": 'document_custom_v1' if geom.get('custom_dynamics') else None,
             "slot_catalogue_mode": "alternatives", "two_phase_slots": {"recovery": list(staged_flow['recovery_slot_ids']) if staged_flow is not None else support_ids, "launch": launch_ids},
@@ -864,7 +1022,14 @@ def layout_to_scenario_dict(
                 "source_path": source_path, "source_sha256": source_sha256,
                 "batch_id": str(batch["batchID"]), "layout_id": str(layout["layoutID"]),
                 "source_payload": copy.deepcopy(payload), "task_instances": task_instances,
+                "generated_task_aircraft": generated_task_aircraft,
                 "selected_job_ids": selected_jobs, "launch_job_ids": launch_jobs,
+                "task_statuses": task_statuses,
+                "availability_windows_min": {aid: [list(window) for window in windows]
+                                             for aid, windows in availability_windows.items()},
+                "site_availability_windows_min": {sid: [list(window) for window in windows]
+                                                    for sid, windows in site_availability_windows.items()},
+                "stage_intervals_min": stage_intervals,
                 "flight_sites": flight_sites, "eligible_flight_sites": eligible_sites,
                 "site_interference": site_interference,
                 "site_interference_policy": "reference only; declared BaseData interference does not constrain execution; actual geometry, occupancy and paths determine feasibility",
@@ -875,7 +1040,9 @@ def layout_to_scenario_dict(
                     "declared_site_interference": False,
                     "inbound_recovery": True, "static_site_occupants": True, "static_free_points": True,
                     "active_on_deck_tasks": False, "in_progress_tasks": False,
-                    "cross_aircraft_dependencies": False, "time_windows": False,
+                    "cross_aircraft_dependencies": False,
+                    "time_windows": "aircraft and support-site windows",
+                    "stage_intervals": "transport and departure",
                     "explicit_mobile_dispatch": simulation.get('mobile_dispatch', False),
                     "wing_changes": 'explicit resource-free operations and stateful geometry' if batch_mode else "instantaneous only; parking and towing use folded outlines, inbound/launch movements use simulation.collision_wings",
                     "engine_state": "takeoff inherently runs with engines on; independent engine-state transitions and electrical flags are unsupported",

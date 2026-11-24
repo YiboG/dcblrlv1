@@ -129,6 +129,14 @@ def collision_form_for_state(
     return "folded"
 
 
+def display_form_for_state(state: str, collision_wings: str = "folded", *, wings: str | None = None) -> str:
+    """Display the source silhouette until a wing operation completes."""
+    form = collision_form_for_state(state, collision_wings, wings=wings)
+    if form == "transition":
+        return "folded" if state == "unfolding" else "unfolded"
+    return form
+
+
 def collision_form_for_movement(kind: str, collision_wings: str = "folded") -> str:
     if collision_wings == "unfolded" and kind != "relocate":
         return "unfolded"

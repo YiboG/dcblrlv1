@@ -15,11 +15,13 @@ from shapely.geometry import Point, Polygon
 from shapely.validation import explain_validity
 
 from .scenario import _parse_aircraft_types, load_scenario_v2
-from .layout_editor_io import build_unified_output, load_editor_document
+from .case_editor import CaseDialog, CaseDraft, validate_case
+from .layout_editor_io import _editor_data, build_unified_output, load_editor_document
 from .layout_input import DEFAULT_LAYOUT_INPUT
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT = ROOT / "configs" / "deck_v2_4ac.yaml"
+CASE_DIRECTORY = DEFAULT_LAYOUT_INPUT.parent / "算例"
 AIRCRAFT_LAYER = "飞机轮廓"
 OUTLINE_FIELDS = {"folded": "outline_points_m", "unfolded": "unfolded_outline_points_m"}
 
@@ -30,7 +32,9 @@ class LayoutDocument:
     def __init__(self, path):
         self.source = Path(path).resolve()
         self.data, self.unified_payload = load_editor_document(self.source)
-        self.saved = copy.deepcopy(self.data)
+        self.case_algorithm = None
+        self.case_template = None
+        self.saved = self.snapshot()
         self.undo_stack = []
         self.redo_stack = []
         self.destination = None
@@ -91,22 +95,30 @@ class LayoutDocument:
 
     @property
     def dirty(self):
-        return self.data != self.saved
+        return (self.data, self.unified_payload, self.case_algorithm) != self.saved
+
+    def snapshot(self):
+        return copy.deepcopy(self.data), self.unified_payload, self.case_algorithm
+
+    def apply_case(self, payload, algorithm):
+        edited = _editor_data(payload)
+        self.checkpoint()
+        self.data, self.unified_payload, self.case_algorithm = edited, payload, algorithm
 
     def checkpoint(self):
-        self.undo_stack.append(copy.deepcopy(self.data))
+        self.undo_stack.append(self.snapshot())
         self.undo_stack = self.undo_stack[-100:]
         self.redo_stack.clear()
 
     def undo(self):
         if self.undo_stack:
-            self.redo_stack.append(copy.deepcopy(self.data))
-            self.data = self.undo_stack.pop()
+            self.redo_stack.append(self.snapshot())
+            self.data, self.unified_payload, self.case_algorithm = self.undo_stack.pop()
 
     def redo(self):
         if self.redo_stack:
-            self.undo_stack.append(copy.deepcopy(self.data))
-            self.data = self.redo_stack.pop()
+            self.undo_stack.append(self.snapshot())
+            self.data, self.unified_payload, self.case_algorithm = self.redo_stack.pop()
 
     def objects(self, layer):
         if layer == AIRCRAFT_LAYER:
@@ -366,6 +378,8 @@ class LayoutDocument:
         if errors:
             raise ValueError("\n".join(errors))
         destination = Path(destination).resolve()
+        if destination == self.case_template:
+            raise ValueError("请为新算例选择不同的文件名，不能覆盖模板。")
         is_json = destination.suffix.lower() == ".json"
         if destination.suffix.lower() not in (".json", ".yaml", ".yml"):
             raise ValueError("请选择 .json、.yaml 或 .yml 文件")
@@ -383,7 +397,10 @@ class LayoutDocument:
                 else:
                     yaml.safe_dump(self.data, stream, allow_unicode=True, sort_keys=False)
             if is_json:
-                load_editor_document(temporary)
+                if self.case_algorithm:
+                    validate_case(temporary, self.case_algorithm)
+                else:
+                    load_editor_document(temporary)
             else:
                 load_scenario_v2(temporary)
             os.replace(temporary, destination)
@@ -393,7 +410,7 @@ class LayoutDocument:
         self.destination = destination
         if is_json and template_path is not None:
             self.json_template_path = template_path
-        self.saved = copy.deepcopy(self.data)
+        self.saved = self.snapshot()
         return destination
 
 
@@ -704,7 +721,8 @@ class LayoutEditor(tk.Toplevel):
         bar.pack(fill="x")
         actions = ttk.Frame(bar)
         actions.pack(fill="x")
-        for label, command in (("打开…", self.open), ("保存", self.save), ("另存为…", lambda: self.save(True)),
+        for label, command in (("打开…", self.open), ("从模板新建…", self.new_case), ("编排算例…", self.edit_case),
+                               ("保存", self.save), ("另存为…", lambda: self.save(True)),
                                ("导出统一 JSON…", self.export_json),
                                ("撤销", lambda: self.history(False)), ("重做", lambda: self.history(True)),
                                ("检查布局", self.check), ("适应窗口", self.fit)):
@@ -818,7 +836,7 @@ class LayoutEditor(tk.Toplevel):
             for variable in self.coords:
                 variable.set("")
         self.update_slot_actions()
-        self.title(f"甲板布局编辑器{' *' if self.doc.dirty else ''} — {self.doc.destination or self.doc.source}")
+        self.title(f"甲板算例编辑器{' *' if self.doc.dirty else ''} — {self.doc.destination or self.doc.source}")
         self.draw()
 
     def change_layer(self):
@@ -937,7 +955,7 @@ class LayoutEditor(tk.Toplevel):
         layer = self.layer.get()
         label = f"{layer} · {self.doc.aircraft_type} · {self.wing_choice.get()}" if layer == AIRCRAFT_LAYER else layer
         self.status.set(f"{label} · {len(self.doc.objects(layer))} 个点 · 坐标单位：米 · {'有未保存修改' if self.doc.dirty else '已载入／已保存'}")
-        self.title(f"甲板布局编辑器{' *' if self.doc.dirty else ''} — {self.doc.destination or self.doc.source}")
+        self.title(f"甲板算例编辑器{' *' if self.doc.dirty else ''} — {self.doc.destination or self.doc.source}")
 
     def press(self, e):
         self.canvas.focus_set()
@@ -1217,6 +1235,11 @@ class LayoutEditor(tk.Toplevel):
 
     def check(self):
         errors,warnings = self.doc.validate()
+        if not errors and self.doc.case_algorithm:
+            try:
+                validate_case(build_unified_output(self.doc.data, self.doc.unified_payload), self.doc.case_algorithm)
+            except (ValueError, TypeError, KeyError) as exc:
+                errors.append(str(exc))
         messagebox.showinfo("布局检查", "\n".join(errors+warnings) if errors else "轮廓检查通过。\n"+"\n".join(warnings), parent=self)
 
     def export_json(self):
@@ -1229,8 +1252,9 @@ class LayoutEditor(tk.Toplevel):
         if save_as or path is None:
             path = filedialog.asksaveasfilename(
                 parent=self, title="保存统一 layout JSON" if unified else "保存布局",
-                initialdir=self.doc.source.parent,
-                initialfile="edited_layout.json" if unified else "edited_layout.yaml",
+                initialdir=CASE_DIRECTORY if self.doc.case_algorithm and CASE_DIRECTORY.is_dir() else self.doc.source.parent,
+                initialfile=(f'{self.doc.unified_payload["schemeID"]}.json' if self.doc.case_template and self.doc.case_algorithm
+                             else "edited_layout.json" if unified else "edited_layout.yaml"),
                 defaultextension=".json" if unified else ".yaml",
                 filetypes=[("统一 layout JSON", "*.json")] if unified else [("YAML", "*.yaml *.yml"), ("统一 layout JSON", "*.json")])
         if not path:
@@ -1257,6 +1281,47 @@ class LayoutEditor(tk.Toplevel):
     def can_discard(self):
         return not self.doc.dirty or messagebox.askyesno("未保存修改", "放弃未保存的修改？",parent=self)
 
+    def new_case(self):
+        self.release()
+        if not self.can_discard():
+            return
+        path = filedialog.askopenfilename(parent=self, title="选择完整的算例 JSON 模板",
+                                          initialdir=CASE_DIRECTORY, filetypes=[("算例 JSON", "*.json")])
+        if not path:
+            return
+        try:
+            doc = LayoutDocument(path)
+            draft = CaseDraft(doc.unified_payload, new=True)
+            result = CaseDialog(self, draft).result
+            if not result:
+                return
+            doc.apply_case(*result)
+            doc.case_template = doc.source
+            doc.undo_stack.clear()
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            messagebox.showerror("无法新建算例", str(exc), parent=self)
+            return
+        self.show_document(doc)
+        self.status.set("算例校验通过，尚未保存。请保存到「算例」目录。")
+
+    def edit_case(self):
+        self.release()
+        if self.doc.unified_payload is None:
+            messagebox.showinfo("算例编排", "请打开完整的算例 JSON，或从 JSON 模板新建。", parent=self)
+            return
+        try:
+            draft = CaseDraft(build_unified_output(self.doc.data, self.doc.unified_payload))
+            result = CaseDialog(self, draft, self.doc.case_algorithm).result
+            if not result:
+                return
+            self.doc.apply_case(*result)
+        except (ValueError, TypeError, KeyError, OSError) as exc:
+            messagebox.showerror("无法编排算例", str(exc), parent=self)
+            return
+        self.selected = None
+        self.refresh()
+        self.status.set("算例校验通过，尚未保存。")
+
     def open(self):
         if not self.can_discard():
             return
@@ -1269,6 +1334,9 @@ class LayoutEditor(tk.Toplevel):
         except Exception as exc:
             messagebox.showerror("打开失败",str(exc),parent=self)
             return
+        self.show_document(doc)
+
+    def show_document(self, doc):
         self.doc = doc
         self.aircraft_choice.set(doc.aircraft_type)
         self.wing_choice.set("折叠")
@@ -1288,7 +1356,18 @@ def main():
     root = tk.Tk()
     root.withdraw()
     try:
-        editor = LayoutEditor(root, sys.argv[1] if len(sys.argv)>1 else DEFAULT_LAYOUT_INPUT)
+        source = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_LAYOUT_INPUT
+        if len(sys.argv) == 1 and not DEFAULT_LAYOUT_INPUT.is_file():
+            source = filedialog.askopenfilename(
+                parent=root,
+                title="选择甲板算例或布局文件",
+                initialdir=CASE_DIRECTORY if CASE_DIRECTORY.is_dir() else DEFAULT_LAYOUT_INPUT.parent,
+                filetypes=[("布局文件", ("*.json", "*.yaml", "*.yml")), ("所有文件", "*")],
+            )
+            if not source:
+                root.destroy()
+                return
+        editor = LayoutEditor(root, source)
     except Exception as exc:
         messagebox.showerror("布局编辑器", str(exc), parent=root)
         root.destroy()

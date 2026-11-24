@@ -14,13 +14,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-from deck_rl.domain import Pose
 
 from .figure import aircraft_image_box, aircraft_image_manifest, write_layout_svg
 from .labels import STATE_LABELS, TASK_LABELS
 from .pipeline import ScenarioReport
 from .simulator import DeckSimulatorV2
-from .geometry import aircraft_polygon
+from .geometry import display_form_for_state
 
 _AIRCRAFT_COLORS = [
     "#dc2626", "#2563eb", "#16a34a", "#ea580c", "#7c3aed",
@@ -83,6 +82,8 @@ def _frames(report: ScenarioReport, dt_min: float | None) -> tuple[list[dict], f
                         "runway": item.runway_id,
                         "task": item.task,
                         "wings": item.wings,
+                        "display_wings": display_form_for_state(item.state, scenario.collision_wings, wings=item.wings)
+                        if scenario.collision_wings == "stateful" and item.x is not None else None,
                         "wing_progress": getattr(item, 'wing_progress', None),
                     }
                     for aircraft_id, item in frame.aircraft.items()
@@ -204,10 +205,6 @@ def write_viewer(
         "execution": execution_record(report),
         "execution_label": execution_label(report),
         "stateful_wings": scenario.collision_wings == 'stateful',
-        "transition_outlines": {
-            name: [[x, y] for x, y in aircraft_polygon(kind, Pose(0, 0, 0), form='transition').exterior.coords[:-1]]
-            for name, kind in scenario.aircraft_types.items()
-        } if scenario.collision_wings == 'stateful' else {},
         "batch_context": report.plan.batch_context if report.plan else {},
         "scenario": scenario.name,
         "makespan_min": makespan,
@@ -376,7 +373,7 @@ for (const id of DATA.aircraft) {
   group.appendChild(label);
   group.appendChild(title);
   dynamicLayer.appendChild(group);
-  actors[id] = {group, image, silhouette, tractor, dot, label, title, info, typeName};
+  actors[id] = {group, image, silhouette, tractor, dot, label, title, info};
 }
 
 if (DATA.mobile_dispatch) {
@@ -466,7 +463,7 @@ function render(index) {
     const heading = item.h || 0.0;
     const moving = DATA.moving_states.indexOf(item.state) >= 0;
     const staticForm = DATA.static_forms[id];
-    const unfolded = DATA.stateful_wings ? item.wings !== 'folded' : staticForm
+    const unfolded = DATA.stateful_wings ? item.display_wings === 'unfolded' : staticForm
       ? staticForm === 'unfolded'
       : DATA.unfolded_states.indexOf(item.state) >= 0;
     const px = projectX(item.x), py = projectY(item.y);
@@ -475,9 +472,7 @@ function render(index) {
       const width = (
         unfolded ? actor.info.width_unfolded_m : actor.info.width_m
       ) * DATA.scale;
-      const outline = item.wings === 'transition' && DATA.stateful_wings
-        ? DATA.transition_outlines[actor.typeName]
-        : unfolded ? actor.info.outline_unfolded : actor.info.outline_folded;
+      const outline = unfolded ? actor.info.outline_unfolded : actor.info.outline_folded;
       actor.image.setAttribute(
         'href', unfolded ? actor.info.href_unfolded : actor.info.href_folded
       );

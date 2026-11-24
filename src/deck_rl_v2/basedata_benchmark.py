@@ -105,12 +105,22 @@ def _write_execution_snapshot(scene, raw: dict, output_path: Path) -> None:
     """Save a replay snapshot; the solver receives the in-memory scene."""
     snapshot = copy.deepcopy(raw)
     active = {slot.id: slot for slot in scene.slots}
+    original_slots = {item['id'] for item in snapshot['slots']}
     snapshot['slots'] = [dict(item, supported_types=list(active[item['id']].supported_types),
                               index=active[item['id']].index_in_row)
                          for item in snapshot['slots'] if item['id'] in active]
+    snapshot['slots'].extend(dict(id=slot.id, zone=slot.zone, row=slot.row, index=slot.index_in_row,
+                                  pose=[slot.pose.x, slot.pose.y, slot.pose.heading_deg],
+                                  supported_types=list(slot.supported_types), roles=list(slot.roles),
+                                  envelope_length_m=slot.envelope_length_m, envelope_width_m=slot.envelope_width_m)
+                             for slot in scene.slots if slot.id not in original_slots)
     rows = {row.id: row for row in scene.rows}
+    original_rows = {item['id'] for item in snapshot['rows']}
     snapshot['rows'] = [dict(item, slot_ids=list(rows[item['id']].slot_ids))
                         for item in snapshot['rows'] if item['id'] in rows]
+    snapshot['rows'].extend(dict(id=row.id, zone=row.zone, slot_ids=list(row.slot_ids),
+                                 entrance_pose=[row.entrance_pose.x, row.entrance_pose.y, row.entrance_pose.heading_deg])
+                            for row in scene.rows if row.id not in original_rows)
     snapshot['task_rules']['fixed_resources'] = [
         dict(resource, slot_ids=list(resource['slot_ids'])) for resource in scene.task_rules.fixed_resources
     ]

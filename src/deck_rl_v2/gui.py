@@ -1,4 +1,4 @@
-"""Desktop demo GUI for the V2 layout / two-phase / path pipeline.
+﻿"""Desktop demo GUI for the V2 layout / two-phase / path pipeline.
 
 Run from the project root:
 
@@ -11,7 +11,10 @@ and replays the fixed-step simulator with a time slider.
 
 from __future__ import annotations
 
-from .algorithms import ALGORITHMS, execution_text, algorithm_id, solve_with_algorithm, validate_selection, execution_label, execution_record, UnsupportedAlgorithmError, export_rejection
+from .algorithms import (ALGORITHMS, algorithm_capability, execution_text, algorithm_id,
+                         solve_with_algorithm, validate_selection, execution_label,
+                         execution_record, UnsupportedAlgorithmError, export_rejection)
+from .batch_visits import HOP
 
 import math
 import json
@@ -23,13 +26,14 @@ import tkinter as tk
 import yaml
 from dataclasses import dataclass
 from pathlib import Path
+from tkinter import filedialog
 from tkinter import messagebox, ttk
 
 from .figure import write_layout_svg
 from .geometry import (
     aircraft_polygon,
     deck_polygon,
-    collision_form_for_state,
+    display_form_for_state,
     island_polygon,
     slot_envelope,
     tow_polygon,
@@ -86,7 +90,20 @@ HISTORICAL_SCENARIOS.update({label: BASEDATA_ROOT / f"scenario_{count}ac.yaml"
                   if (BASEDATA_ROOT / f"scenario_{count}ac.yaml").exists()})
 SCENARIOS: dict[str, Path] = {}
 SCENARIO_SELECTIONS: dict[str, dict] = {}
-SCENARIO_DIRECTORY = Path(os.environ.get('DECK_V2_CONFIG_DIR', str(DEFAULT_LAYOUT_INPUT.parent))).resolve()
+SCENARIO_DIRECTORY_SETTING = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / ".deck_rl_v2" / "scenario_directory.txt"
+
+
+def _initial_scenario_directory() -> Path:
+    try:
+        saved = SCENARIO_DIRECTORY_SETTING.read_text(encoding="utf-8")
+        if saved and Path(saved).is_absolute() and Path(saved).is_dir():
+            return Path(saved)
+    except (OSError, ValueError):
+        pass
+    return Path(os.environ.get("DECK_V2_CONFIG_DIR", str(DEFAULT_LAYOUT_INPUT.parent / "算例"))).resolve()
+
+
+SCENARIO_DIRECTORY = _initial_scenario_directory()
 
 
 def refresh_scenario_choices(directory: Path | None = None) -> None:
@@ -147,6 +164,8 @@ def _flow_label(scenario, plan=None):
     if mode == 'staged_batch':
         return STAGED_FLOW_LABEL
     if mode == 'batch' or (mode is None and plan is not None and plan.batch_context):
+        if scenario.metadata.get('batch', {}).get('multi_site_support'):
+            return '整批回收→多阵位保障→顺序放飞'
         return '整批回收→整批保障→顺序放飞'
     if mode == 'rolling_serial':
         return '原位滚动一站式'
@@ -802,7 +821,7 @@ class DeckDemoGUI:
 
         refresh_scenario_choices()
         self.scenario_var = tk.StringVar(value=list(SCENARIOS)[0])
-        self.mode_var = tk.StringVar(value=ALGORITHMS["two_phase_cp"]["label"])
+        self.mode_var = tk.StringVar(value=ALGORITHMS["batch_cmax_cp"]["label"])
         self.time_limit_var = tk.StringVar(value="20")
         self.seed_var = tk.StringVar(value="7")
         self.status_var = tk.StringVar(value="就绪")
@@ -861,7 +880,7 @@ class DeckDemoGUI:
         self.demo_menu = tk.Menu(menu, tearoff=False)
         self.demo_menu.add_command(label="V2 布局—路径—调度", command=self.root.lift)
         self.demo_menu.add_command(label="route-json-interface", command=self._open_route_demo)
-        self.demo_menu.add_command(label="甲板布局编辑器", command=self._open_layout_editor)
+        self.demo_menu.add_command(label="甲板算例编辑器", command=self._open_layout_editor)
         self.demo_menu.add_separator()
         self.demo_menu.add_command(label="特情处置演示 · B07 与 TO_INTERSECTION 不可用",
                                    command=self._open_contingency_demo)
@@ -885,11 +904,12 @@ class DeckDemoGUI:
         scenario_box.configure(postcommand=self._refresh_scenario_menu)
         scenario_box.pack(side="left", padx=(4, 12))
         scenario_box.bind("<<ComboboxSelected>>", self._on_scenario_selected)
+        ttk.Button(top, text="选择目录", command=self._choose_scenario_directory).pack(side="left", padx=(0, 12))
         ttk.Label(top, text="算法").pack(side="left")
         mode_box = ttk.Combobox(
             top,
             textvariable=self.mode_var,
-            values=[item["label"] for item in ALGORITHMS.values()],
+            values=[ALGORITHMS[key]["label"] for key in ("batch_cmax_cp", "masked_ppo_curve_rrt", "static_deck_v1")],
             width=24,
             state="readonly",
         )
@@ -1072,7 +1092,25 @@ class DeckDemoGUI:
         self.notebook.select(self.playback_tab)
         self._update_source_controls()
 
-    def _refresh_scenario_menu(self):
+    def _choose_scenario_directory(self):
+        global SCENARIO_DIRECTORY
+        if self.running:
+            return
+        selected = filedialog.askdirectory(parent=self.root, title="选择场景扫描目录",
+                                           initialdir=SCENARIO_DIRECTORY, mustexist=True)
+        if not selected:
+            return
+        directory = Path(selected).resolve()
+        try:
+            SCENARIO_DIRECTORY_SETTING.parent.mkdir(parents=True, exist_ok=True)
+            SCENARIO_DIRECTORY_SETTING.write_text(str(directory), encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror("无法保存扫描目录", str(exc), parent=self.root)
+            return
+        SCENARIO_DIRECTORY = directory
+        self._refresh_scenario_menu(reload_preview=True)
+
+    def _refresh_scenario_menu(self, *, reload_preview=False):
         if self.running:
             return
         previous = self.scenario_var.get()
@@ -1081,6 +1119,8 @@ class DeckDemoGUI:
         self.scenario_tooltip.bind_dropdown()
         if previous not in SCENARIOS:
             self.scenario_var.set(next(iter(SCENARIOS)))
+            reload_preview = True
+        if reload_preview:
             self._on_scenario_selected()
 
     def _select_basedata_input(self, count: int, batch_id=None) -> None:
@@ -1135,7 +1175,24 @@ class DeckDemoGUI:
             variable.set("-")
         self.notebook.select(self.playback_tab)
         self._preview()
-        self.status_var.set("场景输入预览")
+        try:
+            scenario = self._load_selected_scenario()
+            capability = algorithm_capability(scenario, self.mode_var.get())
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            self.execution_var.set("场景加载失败：未进入算法能力检查")
+            self.status_var.set("场景加载失败")
+            self._append_log(str(error), "error")
+            return
+        if capability["status"] == "ready":
+            self.execution_var.set("场景已加载；所选算法可进入求解。实际算法将在求解返回后核验。")
+            self.status_var.set("场景输入预览；算法可执行")
+        else:
+            self.execution_var.set(
+                "场景已加载；所选算法能力不匹配。"
+                + execution_text(capability["execution"])
+            )
+            self.status_var.set("场景已加载；算法能力不匹配")
+            self._append_log(capability["reason"], "error")
 
     def _on_mode_selected(self, _event=None) -> None:
         if self.running:
@@ -1476,6 +1533,14 @@ class DeckDemoGUI:
         selected_algorithm=algorithm_id(algorithm) if algorithm is not None else (
             'document_control_search' if motion_backend=='document_custom_v1' else
             'two_phase_cp' if two_phase else 'single_phase_hybrid')
+
+        def input_error(title: str, label: str, error: Exception) -> None:
+            self.event_queue.put(("execution", {
+                "selected_algorithm": selected_algorithm, "executed_algorithm": None,
+                "status": "rejected", "business_flow": {"label": label},
+            }))
+            self.event_queue.put(("error", f"{scenario_path.name}：{error}", "", title))
+
         motion_backend='document_custom_v1' if selected_algorithm=='document_control_search' else 'legacy'
         try:
             if motion_backend not in {"legacy", "document_custom_v1"}:
@@ -1484,7 +1549,11 @@ class DeckDemoGUI:
             if custom and contingencies:
                 raise ValueError("自定义动力学模型暂不支持特情重规划；不会降级为旧运动模型")
             progress(f"加载场景：{scenario_path.name}")
-            scenario = load_gui_scenario(scenario_path, batch_id=batch_id, layout_id=layout_id)
+            try:
+                scenario = load_gui_scenario(scenario_path, batch_id=batch_id, layout_id=layout_id)
+            except (OSError, ValueError, yaml.YAMLError) as exc:
+                input_error("场景加载失败", "场景未加载", exc)
+                return
             validate_selection(scenario,selected_algorithm)
             if custom:
                 if deck_aircraft:
@@ -1498,7 +1567,11 @@ class DeckDemoGUI:
                 if deck_aircraft or contingencies:
                     raise ValueError("统一输入任务请在 layout_input.json 中编辑已有飞机与特情，不能叠加历史界面输入")
                 from .execution_input import prepare_execution_scenario
-                scenario = prepare_execution_scenario(scenario)
+                try:
+                    scenario = prepare_execution_scenario(scenario)
+                except ValueError as exc:
+                    input_error("场景准备失败", "执行候选无效", exc)
+                    return
                 info = scenario.metadata.get("execution_projection", {})
                 progress(f"纯内存执行候选过滤：保留 {len(scenario.slots)} 个候选；完整阵位声明保留在统一输入。{info}")
             elif scenario.metadata.get("basedata") and not custom:
@@ -1516,6 +1589,19 @@ class DeckDemoGUI:
                 raise UnsupportedAlgorithmError(scenario,selected_algorithm,'特情覆盖尚未注册为独立算法')
             report=solve_with_algorithm(scenario,algorithm=selected_algorithm,
                 scenario_path=str(scenario_path),time_limit_seconds=limit,seed=seed,progress=progress)
+            execution = report.execution
+            if (execution.get("selected_algorithm") != selected_algorithm
+                    or execution.get("executed_algorithm") != selected_algorithm):
+                selected_label = ALGORITHMS[selected_algorithm]["label"]
+                returned = execution.get("executed_algorithm")
+                returned_label = ALGORITHMS.get(returned, {}).get("label", returned or "缺失")
+                self.event_queue.put(("execution", {
+                    "selected_algorithm": selected_algorithm, "executed_algorithm": "未确认",
+                    "business_flow": {"label": "返回结果未通过身份校验"},
+                }))
+                self.event_queue.put(("error", f"界面所选算法：{selected_label}；返回的执行算法：{returned_label}",
+                                      "", "算法执行记录不匹配"))
+                return
             progress(execution_label(report))
             progress("导出 JSON / SVG 产物")
             from datetime import datetime
@@ -1531,10 +1617,16 @@ class DeckDemoGUI:
             self.event_queue.put(("done", report, paths))
         except UnsupportedAlgorithmError as exc:
             from datetime import datetime
+
             directory=OUTPUT_ROOT / ('rejected_'+selected_algorithm+'_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
-            path=export_rejection(exc,directory)
+            message = str(exc)
+            try:
+                path = export_rejection(exc, directory)
+                message += f"；拒绝记录：{path}"
+            except OSError as export_error:
+                message += f"；拒绝记录保存失败：{export_error}"
             self.event_queue.put(('execution',exc.execution))
-            self.event_queue.put(('error',str(exc)+'；拒绝记录：'+str(path),''))
+            self.event_queue.put(("error", message, "", "算法能力不匹配"))
         except Exception as exc:  # pragma: no cover - GUI safety
             import traceback
 
@@ -1556,7 +1648,7 @@ class DeckDemoGUI:
                     self.demo_result_button.configure(state="normal")
                     self._on_done(event[1], event[2])
                 elif kind == "error":
-                    self._on_error(event[1], event[2])
+                    self._on_error(*event[1:])
         except queue.Empty:
             pass
         self.poll_after = self.root.after(100, self._poll_queue)
@@ -1593,8 +1685,11 @@ class DeckDemoGUI:
                               + (' · 自定义动力学模型' if custom else '')
                               + (' · ' + _flow_label(report.scenario, report.plan) if _flow_label(report.scenario, report.plan) else ''))
         selected=execution_record(report).get('selected_algorithm')
-        self.mode_var.set(ALGORITHMS[selected]['label'] if selected in ALGORITHMS else '历史结果：用户算法选择未知')
+        if selected in {'batch_cmax_cp', 'masked_ppo_curve_rrt'}:
+            self.mode_var.set(ALGORITHMS[selected]['label'])
         self.preview_scenario = report.scenario
+        if 'civil_airport' in report.scenario.metadata:
+            self.root.title('民用机场地面调度演示')
         if custom:
             self.phase_var.set(f"文档六状态铰接模型 · {len(report.scenario.fleet)}架 · 整批回收→保障→顺序放飞")
         self.simulator = DeckSimulatorV2(report.plan) if report.plan is not None else None
@@ -1639,8 +1734,13 @@ class DeckDemoGUI:
                 self.status_var.set("飞机几何通过；完整资源执行未认证")
                 self._append_log("飞机重放和间距通过。固定资源与移动资源审计分别列示；完整 BaseData 执行尚未通过。BaseData 声明干涉仅供参考，不参与算法。", "phase")
         elif report.feasible:
-            self.status_var.set("完成：可行")
-            self._append_log("完成：整体可行，间距审计通过。", "ok")
+            civil = report.plan.batch_context.get('civil_airport_audit')
+            if civil:
+                self.status_var.set('完成：机后净空、资源和离场顺序通过')
+                self._append_log('离场顺序 ' + ' → '.join(civil['actual_departure_order']), 'ok')
+            else:
+                self.status_var.set("完成：可行")
+                self._append_log("完成：整体可行，间距审计通过。", "ok")
         elif report.plan is not None:
             self.status_var.set("完成：有未通过项")
             issues = list(report.plan.issues)
@@ -1666,10 +1766,11 @@ class DeckDemoGUI:
                 )
                 + f"（{solver_label(report.allocation.solver)}）"
             )
-            if report.plan.batch_context or _source_scheduling_mode(report.scenario) == 'staged_batch':
+            if ((report.plan.batch_context or _source_scheduling_mode(report.scenario) == 'staged_batch')
+                    and 'civil_airport' not in report.scenario.metadata):
                 self._append_log(_flow_summary(report.scenario, report.plan))
 
-    def _on_error(self, message: str, trace: str) -> None:
+    def _on_error(self, message: str, trace: str, title: str = "运行失败") -> None:
         self.running = False
         self.progress.stop()
         self.run_button.configure(state="normal")
@@ -1679,10 +1780,10 @@ class DeckDemoGUI:
             and self.report.scenario.metadata.get("layout_input", {}).get("source_payload")
             and self.report.scenario.metadata.get('motion_backend') != 'document_custom_v1'
         ) else "disabled")
-        self.status_var.set("运行失败")
-        self._append_log(f"错误：{message}", "error")
+        self.status_var.set(title)
+        self._append_log(f"{title}：{message}", "error")
         self._append_log(trace.strip().splitlines()[-1] if trace else "", "error")
-        messagebox.showerror("运行失败", message)
+        messagebox.showerror(title, message)
 
     def _update_metrics(self) -> None:
         report = self.report
@@ -1825,7 +1926,11 @@ class DeckDemoGUI:
         self._update_source_controls()
         self.metrics_vars["BaseData 声明干涉"].set("仅参考，不参与算法" if self.preview_scenario.metadata.get("basedata") else "—")
         selection = SCENARIO_SELECTIONS.get(self.scenario_var.get())
-        if selection:
+        if 'civil_airport' in self.preview_scenario.metadata:
+            self.root.title('民用机场地面调度演示')
+            self.phase_var.set(f'{self.scenario_var.get()} · {len(self.preview_scenario.fleet)} 架 · 进场、保障和顺序离场')
+        elif selection:
+            self.root.title('舰载机甲板布局—路径—调度演示')
             self.phase_var.set(f"{SCENARIOS[self.scenario_var.get()].name} · {selection['batch_id']} · {len(self.preview_scenario.fleet)} 架任务飞机")
             flow = _flow_label(self.preview_scenario)
             if flow:
@@ -2093,6 +2198,22 @@ class DeckDemoGUI:
                     self.canvas.create_oval(px-12, py-12, px+12, py+12, outline='#dc2626', width=2, tags=('dynamic',))
         simulator = self.simulator or DeckSimulatorV2(self.report.plan)
         frame = simulator.frame_at(time_min)
+        context = self.report.plan.batch_context
+        windows = context.get('civil_airport_audit', {}).get('engine', {}).get('protected_windows', {})
+        if windows:
+            from .ground_actions import rear_clearance
+            for aid, intervals in windows.items():
+                pose = frame.pose(aid)
+                if pose is None or not any(start <= time_min < end for start, end in intervals):
+                    continue
+                region = rear_clearance(scenario.aircraft_type(aid), pose, wing_form=frame.aircraft[aid].wings)
+                self.canvas.create_polygon(_polygon_coords(region, projection), fill='#fde68a', stipple='gray50',
+                                           outline='#d97706', tags=('dynamic','rear_clearance'))
+                action = next((event['kind'] for event in context['ground_engine_events'][aid]
+                               if event['start_min'] <= time_min < event['end_min']), None)
+                label = {'shutdown':'关机', 'warmup':'暖机'}.get(action, '机后净空')
+                self.canvas.create_text(projection.px(region.centroid.x), projection.py(region.centroid.y)-12,
+                                        text=label, fill='#92400e', tags=('dynamic','rear_clearance'))
         from .viewer import _has_mobile_display
         if _has_mobile_display(self.report.plan):
             from .mobile_dispatch import mobile_resource_states, mobile_resource_footprint
@@ -2122,7 +2243,7 @@ class DeckDemoGUI:
                 continue
             type_name = scenario.type_name_for(aircraft_id)
             occupant = scenario.deck_by_id.get(aircraft_id)
-            form = collision_form_for_state(
+            form = display_form_for_state(
                 item.state, scenario.collision_wings,
                 wings=occupant.wings if occupant is not None else item.wings,
             )
@@ -2311,14 +2432,19 @@ class DeckDemoGUI:
                                           fill="#0f172a", font=("Microsoft YaHei UI", 6),
                                           tags=("support_label",))
             bar(schedule.recovery_start_min, schedule.recovery_end_min, _color_for(color_index[aircraft.id]))
+            task_sites = plan.batch_context.get('support_task_sites', {}).get(aircraft.id, {})
             for task in aircraft.tasks:
                 if task in schedule.task_starts:
                     bar(
                         schedule.task_starts[task],
                         schedule.task_ends[task],
                         TASK_COLORS.get(task, ("#bfdbfe", "#fde68a", "#bbf7d0", "#ddd6fe")[aircraft.tasks.index(task) % 4]),
-                        label=task if task in scenario.task_rules.names else None,
+                        label=f'{task} · {task_sites[task]}' if task in task_sites else
+                        task if task in scenario.task_rules.names else None,
                     )
+            for movement in plan.movements.values():
+                if movement.aircraft_id == aircraft.id and movement.kind == HOP:
+                    bar(movement.start_min, movement.end_min, '#0891b2', label='保障转场')
             if _source_scheduling_mode(scenario) == 'staged_batch':
                 for movement in plan.movements.values():
                     if movement.aircraft_id == aircraft.id and movement.kind in {'support_transfer', 'prelaunch_transfer'}:
@@ -2376,7 +2502,7 @@ class DeckDemoGUI:
             LayoutEditor(self.root, SCENARIOS[self.scenario_var.get()],
                          lambda path: self._layout_saved(path, selection=selection))
         except Exception as exc:
-            messagebox.showerror("布局编辑器", str(exc), parent=self.root)
+            messagebox.showerror("算例编辑器", str(exc), parent=self.root)
 
     def _layout_saved(self, path, *, selection=None):
         path = Path(path).resolve()
@@ -2561,3 +2687,4 @@ def main(argv: list[str] | None = None) -> None:
 
 if __name__ == "__main__":
     main()
+

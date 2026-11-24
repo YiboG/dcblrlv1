@@ -1,0 +1,2945 @@
+{
+  "beam_evaluations": 0,
+  "best_of_n_evaluations": 0,
+  "checkpoint": "D:\\workshop-D\\dcblrlv1\\.bawooha-docs\\test\\four-stage-end-to-end-rl\\runs\\p3-minimal\\four_stage_bc.pt",
+  "checkpoint_round_trip": {
+    "argmax_equal": true,
+    "logits_bitwise_equal": true,
+    "value_bitwise_equal": true
+  },
+  "checkpoint_sha256": "e2a7f5a89169497a467a515a4d786d786c45379f0c43f22441e615127628dc9e",
+  "created_at": "2026-11-23T14:41:52.375331+00:00",
+  "dataset_identity": "5c03ef2ddb5ec85e7c832d10d8d28da778695de7789e5d1e9b743fcf3e615dde",
+  "dataset_sha256": "29011f422a07c702591f8bdbc9b6d2f5f85bb03a97910929654436d857cf7b0c",
+  "expert_data": {
+    "business_audit_statuses": [
+      "PASS",
+      "PASS"
+    ],
+    "candidate_coverage_failure_count": 0,
+    "candidate_coverage_failure_ratio": 0.0,
+    "maximum_training_candidate_count": 2,
+    "physical_audit_statuses": [
+      "PASS",
+      "PASS"
+    ],
+    "source": "semantic_deterministic_rule",
+    "successful_expert_episodes": 2,
+    "train_samples": 10,
+    "validation_samples": 10
+  },
+  "network_config": {
+    "dropout": 0.0,
+    "heads": 2,
+    "hidden_dim": 16,
+    "num_layers": 1
+  },
+  "optimization_claim": "Classification accuracy is reported separately and is not a makespan-optimality claim.",
+  "ppo_updates": 0,
+  "schema_version": 1,
+  "scope": "P3 behavior cloning only",
+  "split_contract": {
+    "test_layout_families": [
+      "p3-threshold-13-layout"
+    ],
+    "test_samples_used_for_selection": 0,
+    "train_layout_families": [
+      "p3-turning-horizontal-layout"
+    ],
+    "validation_layout_families": [
+      "p3-vertical-heldout-layout",
+      "p3-threshold-12-layout"
+    ],
+    "validation_used_for_checkpoint_selection": false
+  },
+  "training_config": {
+    "batch_size": 4,
+    "device": "cpu",
+    "epochs": 20,
+    "learning_rate": 0.003,
+    "max_grad_norm": 0.5,
+    "reset_parameters": true,
+    "top_k": [
+      1,
+      3
+    ],
+    "training_seed": 5,
+    "weight_decay": 0.0
+  },
+  "training_result": {
+    "coverage_failure_count": 0,
+    "coverage_failure_ratio": 0.0,
+    "final_train_metrics": {
+      "by_action_type": {
+        "ADVANCE": {
+          "accuracy": 1.0,
+          "correct": 5,
+          "total": 5
+        },
+        "CHANGE_STATE": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "LAUNCH": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "MOVE": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "RECOVER": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "START_TASK": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        }
+      },
+      "by_stage": {
+        "LAUNCH": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        },
+        "PRELAUNCH": {
+          "accuracy": 1.0,
+          "correct": 4,
+          "total": 4
+        },
+        "RECOVERY": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        },
+        "SUPPORT": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        }
+      },
+      "loss": 1.4983827804826433e-05,
+      "sample_count": 10,
+      "top1_accuracy": 1.0,
+      "topk_accuracy": {
+        "1": 1.0,
+        "3": 1.0
+      }
+    },
+    "final_validation_metrics": {
+      "by_action_type": {
+        "ADVANCE": {
+          "accuracy": 1.0,
+          "correct": 5,
+          "total": 5
+        },
+        "CHANGE_STATE": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "LAUNCH": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "MOVE": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "RECOVER": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "START_TASK": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        }
+      },
+      "by_stage": {
+        "LAUNCH": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        },
+        "PRELAUNCH": {
+          "accuracy": 1.0,
+          "correct": 4,
+          "total": 4
+        },
+        "RECOVERY": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        },
+        "SUPPORT": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        }
+      },
+      "loss": 0.0,
+      "sample_count": 10,
+      "top1_accuracy": 1.0,
+      "topk_accuracy": {
+        "1": 1.0,
+        "3": 1.0
+      }
+    },
+    "history": [
+      {
+        "epoch": 1,
+        "mean_update_loss": 0.22898407777150473,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.20425760746002197,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 2,
+        "mean_update_loss": 0.22545262177785239,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.19461338520050048,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 3,
+        "mean_update_loss": 0.2572760035594304,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.17688735723495483,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 4,
+        "mean_update_loss": 0.1455134799083074,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.1436947226524353,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 5,
+        "mean_update_loss": 0.15145617226759592,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.09862005412578582,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 6,
+        "mean_update_loss": 0.09197964270909627,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.05295105203986168,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 7,
+        "mean_update_loss": 0.04067405437429746,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.021639085561037063,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 8,
+        "mean_update_loss": 0.01613949704915285,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.007077644392848015,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 9,
+        "mean_update_loss": 0.00558710206920902,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0025391564471647144,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 10,
+        "mean_update_loss": 0.0016941495705395937,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0010629084077663719,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 11,
+        "mean_update_loss": 0.000842340086819604,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.00044779616873711345,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 12,
+        "mean_update_loss": 0.0003469015258209159,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0002076877048239112,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 13,
+        "mean_update_loss": 0.00014754884371844432,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.00010937285842373967,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 14,
+        "mean_update_loss": 8.909785598613477e-05,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 6.47171436867211e-05,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 15,
+        "mean_update_loss": 5.216279411494421e-05,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 4.275434948795009e-05,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 16,
+        "mean_update_loss": 5.264429940628664e-05,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 3.097927692579106e-05,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 17,
+        "mean_update_loss": 2.581606531748548e-05,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 2.3971034897840583e-05,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 18,
+        "mean_update_loss": 2.127722048802146e-05,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 1.9656285076052882e-05,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 19,
+        "mean_update_loss": 1.5684959180362057e-05,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 1.689097025519004e-05,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      },
+      {
+        "epoch": 20,
+        "mean_update_loss": 1.3599036871407103e-05,
+        "train": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 1.4983827804826433e-05,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        },
+        "validation": {
+          "by_action_type": {
+            "ADVANCE": {
+              "accuracy": 1.0,
+              "correct": 5,
+              "total": 5
+            },
+            "CHANGE_STATE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "MOVE": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "RECOVER": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            },
+            "START_TASK": {
+              "accuracy": 1.0,
+              "correct": 1,
+              "total": 1
+            }
+          },
+          "by_stage": {
+            "LAUNCH": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "PRELAUNCH": {
+              "accuracy": 1.0,
+              "correct": 4,
+              "total": 4
+            },
+            "RECOVERY": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            },
+            "SUPPORT": {
+              "accuracy": 1.0,
+              "correct": 2,
+              "total": 2
+            }
+          },
+          "loss": 0.0,
+          "sample_count": 10,
+          "top1_accuracy": 1.0,
+          "topk_accuracy": {
+            "1": 1.0,
+            "3": 1.0
+          }
+        }
+      }
+    ],
+    "initial_train_metrics": {
+      "by_action_type": {
+        "ADVANCE": {
+          "accuracy": 1.0,
+          "correct": 5,
+          "total": 5
+        },
+        "CHANGE_STATE": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "LAUNCH": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "MOVE": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "RECOVER": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "START_TASK": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        }
+      },
+      "by_stage": {
+        "LAUNCH": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        },
+        "PRELAUNCH": {
+          "accuracy": 1.0,
+          "correct": 4,
+          "total": 4
+        },
+        "RECOVERY": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        },
+        "SUPPORT": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        }
+      },
+      "loss": 0.20686525106430054,
+      "sample_count": 10,
+      "top1_accuracy": 1.0,
+      "topk_accuracy": {
+        "1": 1.0,
+        "3": 1.0
+      }
+    },
+    "initial_validation_metrics": {
+      "by_action_type": {
+        "ADVANCE": {
+          "accuracy": 1.0,
+          "correct": 5,
+          "total": 5
+        },
+        "CHANGE_STATE": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "LAUNCH": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "MOVE": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "RECOVER": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        },
+        "START_TASK": {
+          "accuracy": 1.0,
+          "correct": 1,
+          "total": 1
+        }
+      },
+      "by_stage": {
+        "LAUNCH": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        },
+        "PRELAUNCH": {
+          "accuracy": 1.0,
+          "correct": 4,
+          "total": 4
+        },
+        "RECOVERY": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        },
+        "SUPPORT": {
+          "accuracy": 1.0,
+          "correct": 2,
+          "total": 2
+        }
+      },
+      "loss": 0.0,
+      "sample_count": 10,
+      "top1_accuracy": 1.0,
+      "topk_accuracy": {
+        "1": 1.0,
+        "3": 1.0
+      }
+    },
+    "schema_version": 1,
+    "state_dict_fingerprint": "7afa48d83ab21548d9d4babc95562fb19ab28550824236b113326e11751d77dc",
+    "train_sample_count": 10,
+    "training_config": {
+      "batch_size": 4,
+      "device": "cpu",
+      "epochs": 20,
+      "learning_rate": 0.003,
+      "max_grad_norm": 0.5,
+      "reset_parameters": true,
+      "top_k": [
+        1,
+        3
+      ],
+      "training_seed": 5,
+      "weight_decay": 0.0
+    },
+    "validation_sample_count": 10
+  }
+}

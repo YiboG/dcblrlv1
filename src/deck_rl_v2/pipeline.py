@@ -265,13 +265,27 @@ def audit_plan(
     batch_mode = scenario.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode') in {'batch','staged_batch'}
     if (plan.batch_context or batch_mode) and not plan.diagnostic_only:
         mode = scenario.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode')
-        if mode == 'staged_batch':
+        if 'civil_airport' in scenario.metadata:
+            from .civil_airport import audit_civil_airport
+            batch = audit_civil_airport(plan)
+            plan.batch_context['civil_airport_audit'] = batch
+        elif mode == 'staged_batch':
             from .staged_audit import audit_staged_plan
             batch = audit_staged_plan(plan)
         else:
             from .batch_audit import audit_batch_plan
             batch = audit_batch_plan(plan)
         issues.extend(batch['issues'])
+        if ('civil_airport' not in scenario.metadata
+                and scenario.metadata.get('static_schedule_v1') is not None):
+            from .static_deck import audit_static_deck
+            static_batch = audit_static_deck(plan)
+            plan.batch_context['static_schedule_audit'] = static_batch
+            issues.extend(static_batch['issues'])
+        from .physical_constraints import audit_physical_constraints
+        physical = audit_physical_constraints(plan)
+        plan.batch_context['physical_constraints_audit'] = physical
+        issues.extend(physical['issues'])
 
     return FrameAudit(
         frames=frames,
@@ -399,6 +413,14 @@ def export_report(report: ScenarioReport, output_dir: str | Path, *, dt_min: flo
         report.plan.batch_context['landing_route']=reservation_payload(report.plan)
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
+    if 'civil_airport' in report.scenario.metadata:
+        import yaml
+        from .scenario import _load_yaml_with_inheritance
+
+        snapshot = _load_yaml_with_inheritance(Path(report.scenario_path))
+        (out/'execution_scenario.yaml').write_text(yaml.safe_dump(snapshot, allow_unicode=True), encoding='utf-8')
+        _write_json(out/'attempt.json', dict(geometric_plan_feasible=report.feasible,
+                                           execution=execution_record(report)))
     if report.execution and report.scenario.metadata.get('layout_input',{}).get('source_payload'):
         from .basedata_benchmark import _write_execution_snapshot
         from .layout_input import layout_to_scenario_dict

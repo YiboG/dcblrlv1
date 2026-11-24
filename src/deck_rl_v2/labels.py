@@ -109,6 +109,7 @@ STATUS_LABELS = {
 }
 SOLVER_LABELS = {
     "batch-route-cp": "整批回收／保障／顺序放飞",
+    "batch_route_rl": "整批强化学习引导搜索",
     "cp-sat-two-phase:OPTIMAL": "CP-SAT 两阶段（最优）",
     "cp-sat-two-phase:FEASIBLE": "CP-SAT 两阶段（可行）",
     "cp-sat-two-phase:INFEASIBLE": "CP-SAT 两阶段（不可行）",

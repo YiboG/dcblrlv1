@@ -12,6 +12,7 @@ from __future__ import annotations
 import heapq
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Iterable
 
 from shapely.geometry import Polygon
@@ -95,6 +96,7 @@ class PathNetwork:
         # a MultiPolygon as a one-item sequence raises instead of reporting a
         # genuinely blocked route.
         self._allowed = prep(deck.difference(island))
+        self._cached_static_connector = lru_cache(maxsize=2048)(self._static_connector)
 
         self.edges: dict[str, list[NetworkEdge]] = {node_id: [] for node_id in self.nodes}
         self._build_edges()
@@ -238,6 +240,14 @@ class PathNetwork:
             return self._zero_curve(start)
         return self._curve(start, goal)
 
+    def _static_connector(self, start: Pose, goal: Pose) -> CurvePath | None:
+        curve = self._connector(start, goal)
+        return curve if self._curve_ok(curve, ()) else None
+
+    def _usable_connector(self, start: Pose, goal: Pose, obstacles: tuple[Polygon, ...]) -> CurvePath | None:
+        curve = self._cached_static_connector(start, goal)
+        return curve if curve is not None and self._poses_clear(curve.poses, obstacles) else None
+
     def shortest_path(
         self,
         start_id: str,
@@ -344,8 +354,8 @@ class PathNetwork:
         if _same_pose(start_pose, goal_pose):
             return PathResult(("pose:start",), (start_pose,), 0.0, 0.0, direct=True)
 
-        direct = self._connector(start_pose, goal_pose)
-        if self._curve_ok(direct, obstacles):
+        direct = self._usable_connector(start_pose, goal_pose, obstacles)
+        if direct is not None:
             return PathResult(
                 ("pose:start", "pose:goal"),
                 direct.poses,
@@ -357,11 +367,11 @@ class PathNetwork:
         start_curves: dict[str, CurvePath] = {}
         goal_curves: dict[str, CurvePath] = {}
         for node_id, node_pose in self.nodes.items():
-            start_curve = self._connector(start_pose, node_pose)
-            if self._curve_ok(start_curve, obstacles):
+            start_curve = self._usable_connector(start_pose, node_pose, obstacles)
+            if start_curve is not None:
                 start_curves[node_id] = start_curve
-            goal_curve = self._connector(node_pose, goal_pose)
-            if self._curve_ok(goal_curve, obstacles):
+            goal_curve = self._usable_connector(node_pose, goal_pose, obstacles)
+            if goal_curve is not None:
                 goal_curves[node_id] = goal_curve
         if not start_curves or not goal_curves:
             return None

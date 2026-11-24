@@ -1,0 +1,113 @@
+{
+  "checkpoint_sha256": "e2a7f5a89169497a467a515a4d786d786c45379f0c43f22441e615127628dc9e",
+  "classification_metrics": {
+    "validation_loss": 0.0,
+    "validation_top1_accuracy": 1.0
+  },
+  "complete_rollout": {
+    "business_audit_pass_rate": 1.0,
+    "case_count": 1,
+    "cases": [
+      {
+        "action_indices": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "business_audit_status": "PASS",
+        "candidate_action_ids": [
+          [
+            "recover:A1:recover:A1:R1:d92bc66d09ccf19fd1d84176"
+          ],
+          [
+            "advance:0.183333333"
+          ],
+          [
+            "start_task:A1:A1:service"
+          ],
+          [
+            "advance:3.183333333"
+          ],
+          [
+            "move:A1:move:A1:R1:P1:11dc3d472dbfb9d2d4faa446"
+          ],
+          [
+            "advance:3.366666667"
+          ],
+          [
+            "change_state:A1:A1:warmup"
+          ],
+          [
+            "advance:4.366666667"
+          ],
+          [
+            "launch:A1:launch:A1:P1:ce0740b0d1a00649445a4d58"
+          ],
+          [
+            "advance:4.550000000"
+          ]
+        ],
+        "candidate_catalog_fingerprints": [
+          "a796ee4e06b723cbc6602b13084d8b0454196ad0b15ad7362aa755a9d9be7514",
+          "44b256ab6eb5db21623a2df0e28bf234d2f6dec5b57e707eb7d45faa2b087d30",
+          "8c0ed73d669912118fb4eb47d5a675210611b39c1ecf6f3d928f4d3e4231a714",
+          "c08b4a73c17bd3da02c28b349b3d86f7ba9f32551aa6404e93916235f942a674",
+          "6f7e5aef5524ededf02c4c29bcf4cac0118adc75640bb090e481972d10a8948b",
+          "82c68cd2888469b321ed82f6aa00a935b18a8475ba4a575e3fd377e9ccc29446",
+          "b7d01bdd554dff9c1130950413628c0e8b6536f4d0eb8d0166a735e5dcdedac5",
+          "7f537ce0c871349126eb41de66f2caec2c44f239ce8c57820633fe5c3273cf84",
+          "681db73726e1c9570e2b595e32f0edb7d7452b570a0f3bb4caa6d92fdd3f7393",
+          "735f81bd91c0e5b5d75fa0a59afb2052e69e94a080f0ad65ea4e232b15bf7f9c"
+        ],
+        "decision_count": 10,
+        "layout_family": "p3-vertical-heldout-layout",
+        "makespan_min": 4.55,
+        "observation_fingerprints": [
+          "89b3cc3c945f4be32119c1d5b69626a58691ca212d10d81aee9fb787d3482e36",
+          "7ac0e69c43b6fe899bc9ec4d3e13ff03362b9ea52d1ef2b8b35df3c9372c594e",
+          "739ca0891aca5b1c880873ff1fc787d288f816f606264d9b376c340cd1f4ddda",
+          "42ed8fb0fd53a8d142b3e8524f0342523ee94d1cec75425f4bde8da4ebaaee65",
+          "11630e97fd1add9698c66933cdd624e77fea0d39c85f2f2237009c4bc2c8d44a",
+          "aef3df2b1fd34a98373a70323ed5db25f03a8b3debda4b59e332f55087fd93c7",
+          "79cbbbc7da1406ebb80d86322d4438ab3bc71909a6fcf086b7091cd33c012492",
+          "599957e54802f9f6d45b1bd64514787fb1e8338697c9573ba50834d42d7c506d",
+          "50e26672a95fd1267971ed9f068830684775aeef20a4acfe5bf2223ec02ac98f",
+          "2ece1798d9f4215be22b266f07609ee25889b477674e0ff2f1993704290b4c42"
+        ],
+        "physical_audit_status": "PASS",
+        "scenario_identity": "p3-vertical-min_interval-per_aircraft_overlap",
+        "selected_action_ids": [
+          "recover:A1:recover:A1:R1:d92bc66d09ccf19fd1d84176",
+          "advance:0.183333333",
+          "start_task:A1:A1:service",
+          "advance:3.183333333",
+          "move:A1:move:A1:R1:P1:11dc3d472dbfb9d2d4faa446",
+          "advance:3.366666667",
+          "change_state:A1:A1:warmup",
+          "advance:4.366666667",
+          "launch:A1:launch:A1:P1:ce0740b0d1a00649445a4d58",
+          "advance:4.550000000"
+        ],
+        "success": true,
+        "terminal_reason": "SUCCESS"
+      }
+    ],
+    "mean_successful_makespan_min": 4.55,
+    "physical_audit_pass_rate": 1.0,
+    "success_count": 1,
+    "success_rate": 1.0,
+    "successful_makespans_min": [
+      4.55
+    ]
+  },
+  "created_at": "2026-11-23T14:41:52.585396+00:00",
+  "physical_certification_boundary": "P2 SAMPLED_ONLY coupled towing remains sampled-only; this single-aircraft taxi rollout does not expand that boundary.",
+  "schema_version": 1
+}

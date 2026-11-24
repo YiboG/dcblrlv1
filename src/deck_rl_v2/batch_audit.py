@@ -7,6 +7,7 @@ for every reversible aircraft movement.
 from __future__ import annotations
 
 from .landing_route import recovery_start_pose,audit_landing_route
+from .recovery_parking import is_free_recovery_site, recovery_boundary_x, recovery_parking_allowed, uses_support_visits
 from .parking_heading import allowed as parking_pose_allowed
 
 import math
@@ -94,6 +95,11 @@ def audit_batch_plan(plan):
         if rows[current.id].recovery_start_min < rows[previous.id].recovery_start_min + scene.recovery_interval_min-EPS:
             issues.append(f'{current.id}: arrival order/minimum start interval violated')
     gate = max(row.recovery_end_min for row in rows.values())
+    from .batch_visits import HOP
+    for movement in plan.movements.values():
+        if movement.kind == HOP and (not uses_support_visits(scene)
+                                     or movement.start_min < gate-EPS):
+            issues.append(f'{movement.aircraft_id}: support transfer is disabled or precedes complete-batch recovery')
     task_end = []
     for aircraft in scene.fleet:
         row = rows[aircraft.id]
@@ -282,6 +288,11 @@ def audit_batch_plan(plan):
             if after.start_min<before.end_min-EPS or not _same_pose(before.poses[-1],after.poses[0]):
                 issues.append(f'{aid}: aircraft movements overlap or teleport between endpoints')
         recovery=[m for m in chain if m.start_min<row.recovery_end_min-EPS]
+        slot = scene.slot_by_id.get(row.slot_id)
+        if recovery and slot and not recovery_parking_allowed(scene,recovery[-1].poses[-1],free=is_free_recovery_site(slot)):
+            issues.append(f'{aid}: actual recovery parking violates the boundary or free-parking threshold')
+        if recovery and slot and is_free_recovery_site(slot) and not _same_pose(recovery[-1].poses[-1],slot.pose):
+            issues.append(f'{aid}: recovery endpoint differs from its sampled free pose')
         if (not recovery or abs(recovery[-1].end_min-row.recovery_end_min)>EPS or row.slot_id not in scene.slot_by_id
                 or not parking_pose_allowed(scene,recovery[-1].poses[-1],scene.slot_by_id[row.slot_id].pose)):
             issues.append(f'{aid}: recovery does not end at its assigned original physical slot/time')
@@ -326,6 +337,7 @@ def audit_batch_plan(plan):
     return {'status':'FAIL' if issues else 'PASS','issues':list(dict.fromkeys(issues)),
             'audit_contract_version':'batch-ground-roll-v2','landing_route':landing,
             'recovery_gate_min':gate,'all_service_gate_min':all_service_end,
+            'recovery_parking_min_x_m':recovery_boundary_x(scene),
             'arrival_order':[a.id for a in ordered],'launch_order':launch_order,
             'objective_elapsed_min':max((row.launch_end_min for row in launch_rows),default=gate)-ordered[0].arrival_time_min,
             'objective_anchor_min':ordered[0].arrival_time_min,

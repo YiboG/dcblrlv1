@@ -230,7 +230,8 @@ def add_instance_resource_constraints(model, scenario, aircraft, task, start, en
     if task not in rules.required_resource_types:
         interval = model.NewIntervalVar(start, _scaled(duration), end, f'iv_{aircraft.id}_{task}')
         calendars.setdefault(rules.resource(task), []).append(interval)
-        return
+        return {}
+    choices = {}
     for slot_id, selected_slot in slot_choices.items():
         for index, candidates in enumerate(rules.resources_for(task, slot_id)):
             alternatives = []
@@ -240,7 +241,9 @@ def add_instance_resource_constraints(model, scenario, aircraft, task, start, en
                                                        f'iv_{aircraft.id}_{task}_{slot_id}_{index}_{rid}')
                 calendars.setdefault(rid, []).append(interval)
                 alternatives.append(selected)
+                choices[slot_id, index, rid] = selected
             model.Add(sum(alternatives) == selected_slot)
+    return choices
 
 
 def add_task_mutex_constraints(model, scenario, aircraft, starts, ends):

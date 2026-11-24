@@ -17,6 +17,7 @@ from shapely.geometry import Point, Polygon
 from deck_rl.domain import Pose
 
 from .geometry import aircraft_polygon, collision_form_for_state
+from .recovery_parking import is_free_recovery_site, uses_support_visits
 from .simulator import DeckSimulatorV2
 
 EPS = 1e-6
@@ -50,7 +51,13 @@ def audit_support_jobs(plan) -> dict[str, Any]:
     issues, assumptions, instances = [], [], []
     layout = plan.scenario.metadata.get('layout_input', {})
     selected_instances = layout.get('task_instances') if isinstance(layout, dict) else None
+    task_statuses = layout.get('task_statuses', {}) if isinstance(layout, dict) else {}
+    availability = layout.get('availability_windows_min', {}) if isinstance(layout, dict) else {}
+    site_availability = layout.get('site_availability_windows_min', {}) if isinstance(layout, dict) else {}
     explicit_instances = 'layout_input' in plan.scenario.metadata
+    cp_resources = (plan.batch_context or {}).get("support_resource_assignments",
+                                                 (plan.batch_context or {}).get("cp_support_resources"))
+    multi = uses_support_visits(plan.scenario)
     if explicit_instances and not isinstance(selected_instances, dict):
         return dict(status='FAIL', issues=['Selected layout task instances are missing or invalid.'],
                     assumptions=[], task_instances=[], instance_calendar={})
@@ -59,6 +66,14 @@ def audit_support_jobs(plan) -> dict[str, Any]:
         if row is None:
             issues.append(f'{aircraft.id}: no actual schedule')
             continue
+        if multi:
+            from .batch_visits import actual_visits
+            try:
+                visits = actual_visits(plan, row)
+            except ValueError as exc:
+                issues.append(f'{aircraft.id}: {exc}')
+                continue
+            visit_work = set()
         if explicit_instances:
             sources = selected_instances.get(aircraft.id)
             if not isinstance(sources, list):
@@ -85,15 +100,19 @@ def audit_support_jobs(plan) -> dict[str, Any]:
             source_by_job = {str(j['id']): {
                 'taskID': f"{aircraft.id}:{j['id']}", 'jobID': str(j['id'])
             } for j in expected}
-        expected_support = {j['id'] for j in expected if not j['bifOccupy']}
+        statuses = task_statuses.get(aircraft.id, {})
+        active = {str(job['id']) for job in expected if statuses.get(str(job['id']), '0') == '0'}
+        expected_support = {j['id'] for j in expected if not j['bifOccupy'] and str(j['id']) in active}
         if set(aircraft.tasks) != expected_support:
             issues.append(f'{aircraft.id}: support task IDs differ from selected BaseData jobs')
         if explicit_instances:
-            launches = [job for job in expected if job['bifOccupy']]
+            launches = [job for job in expected if job['bifOccupy'] and str(job['id']) in active]
             if len(launches) != int(aircraft.launch_required):
                 issues.append(f'{aircraft.id}: selected launch jobs differ from launch_required')
         for job in expected:
             jid = str(job['id'])
+            if jid not in active:
+                continue
             source = source_by_job[jid]
             launch = bool(job['bifOccupy'])
             if launch and not aircraft.launch_required:
@@ -107,12 +126,35 @@ def audit_support_jobs(plan) -> dict[str, Any]:
             if start is None or end is None:
                 issues.append(f'{aircraft.id}/{jid}: missing actual times')
                 continue
+            if multi and not launch:
+                matching = [index for index, (_, first, last) in enumerate(visits)
+                            if start >= first - EPS and end <= last + EPS]
+                if not matching:
+                    issues.append(f'{aircraft.id}/{jid}: task is not contained in an actual stationary support visit')
+                    continue
+                assigned = (plan.batch_context or {}).get("support_task_sites", {}).get(aircraft.id, {}).get(jid)
+                visit = next((index for index in matching if visits[index][0] == assigned), None)
+                if visit is None:
+                    issues.append(f'{aircraft.id}/{jid}: CP support site differs from the actual visit')
+                    continue
+                site = visits[visit][0]
+                if is_free_recovery_site(plan.scenario.slot_by_id[site]):
+                    issues.append(f'{aircraft.id}/{jid}: support cannot take place at a free recovery position')
+                visit_work.add(visit)
             start, end = float(start), float(end)
             if not all(math.isfinite(v) for v in (start, end)) or end < start:
                 issues.append(f'{aircraft.id}/{jid}: invalid actual times')
                 continue
             if abs(end - start - float(job['mtime'])) > EPS:
                 issues.append(f'{aircraft.id}/{jid}: duration {end-start} differs from mtime={job["mtime"]}')
+            windows = availability.get(aircraft.id, ())
+            if not launch and windows and not any(float(left) <= start + EPS and end <= float(right) + EPS
+                                                  for left, right in windows):
+                issues.append(f'{aircraft.id}/{jid}: support work is outside its declared availability window')
+            site_windows = site_availability.get(site, ())
+            if not launch and site_windows and not any(float(left) <= start + EPS and end <= float(right) + EPS
+                                                       for left, right in site_windows):
+                issues.append(f'{aircraft.id}/{jid}: support work is outside its support-site availability window')
             arrival = row.recovery_end_min
             if staged and not launch:
                 movement = plan.movement(aircraft.id, 'prelaunch_transfer' if jid == 'W_UNFOLD' else 'support_transfer')
@@ -137,13 +179,28 @@ def audit_support_jobs(plan) -> dict[str, Any]:
                           for kind in requirements]
             if not all(candidates):
                 issues.append(f'{aircraft.id}/{jid}: required resource does not cover {site}')
+            if cp_resources is not None and not launch and jid not in {'W_FOLD', 'W_UNFOLD'}:
+                chosen = cp_resources.get(aircraft.id, {}).get(jid)
+                if not isinstance(chosen, list) or len(chosen) != len(candidates) or any(
+                    rid not in group for rid, group in zip(chosen, candidates)
+                ):
+                    issues.append(f'{aircraft.id}/{jid}: invalid planned physical resource reservation')
+                else:
+                    candidates = [[rid] for rid in chosen]
             def related(field, job_field, rule_field):
-                declared = [str(value) for value in source.get(field, ()) if value]
+                inactive_task_ids = {
+                    str(item['taskID']) for predecessor, item in source_by_job.items()
+                    if statuses.get(str(predecessor), '0') != '0'
+                }
+                declared = [str(value) for value in source.get(field, ())
+                            if value and str(value) not in inactive_task_ids]
                 predecessors = set(filter(None, job.get(job_field, ())))
                 # The effective rules include the BaseData graph and concrete
                 # instance additions compiled from this selected layout.
                 predecessors.update(getattr(plan.scenario.task_rules, rule_field, {}).get(jid, ()))
                 for predecessor in sorted(predecessors):
+                    if statuses.get(str(predecessor), '0') != '0':
+                        continue
                     target = source_by_job.get(str(predecessor))
                     if target is None:
                         if field == 'trigger':
@@ -163,6 +220,8 @@ def audit_support_jobs(plan) -> dict[str, Any]:
                             mutexTaskIDs=related('mutexTaskIDs', 'vmutexJobs', 'mutex'),
                             isLaunch=launch)
             instances.append(instance)
+        if multi and set(range(1, len(visits))) - visit_work:
+            issues.append(f'{aircraft.id}: an additional support stop completed no work')
 
     timed = {}
     for instance in instances:
@@ -309,7 +368,15 @@ def audit_site_occupancy(plan) -> dict[str, Any]:
             support_end = getattr(row, 'relocation_start_min', None)
             if support_end is None:
                 support_end = getattr(row, 'launch_move_start_min', None)
-        occupy(aircraft.id, row.slot_id, 'support', row.recovery_end_min, support_end)
+        if uses_support_visits(scene):
+            from .batch_visits import actual_visits
+            try:
+                for site, first, last in actual_visits(plan, row):
+                    occupy(aircraft.id, site, 'support', first, last)
+            except ValueError as exc:
+                issues.append(f'{aircraft.id}: {exc}')
+        else:
+            occupy(aircraft.id, row.slot_id, 'support', row.recovery_end_min, support_end)
         if aircraft.launch_required:
             launch_site = getattr(row, 'launch_slot_id', None) or getattr(row, 'runway_id', None)
             launch_arrival = getattr(row, 'relocation_end_min', None)
@@ -376,6 +443,41 @@ def audit_recovery_intervals(plan) -> dict[str, Any]:
                 minimum_start_interval_min=interval)
 
 
+def audit_stage_intervals(plan) -> dict[str, Any]:
+    """Check the declared gaps between actual batch transport/departure stages."""
+    intervals = plan.scenario.metadata.get('layout_input', {}).get('stage_intervals_min', {})
+    transport = float(intervals.get('transport', 0.))
+    departure = float(intervals.get('departure', 0.))
+    issues, transports, departures = [], [], []
+    moves = sorted((move for move in plan.movements.values()
+                    if move.kind in {'recovery_tow', 'support_hop'}),
+                   key=lambda move: (move.start_min, move.end_min, move.aircraft_id))
+    previous = None
+    for move in moves:
+        item = dict(aircraftID=move.aircraft_id, kind=move.kind,
+                    startMin=move.start_min, endMin=move.end_min)
+        transports.append(item)
+        if previous is not None and move.start_min < previous['endMin'] + transport - EPS:
+            issues.append(f"{previous['aircraftID']}/{previous['kind']} -> {move.aircraft_id}/{move.kind}: "
+                          f'actual transport gap is below timeIntervalTransport={transport:.6f} min')
+        previous = item
+    ordered = sorted((row for row in plan.schedule.schedules.values()
+                      if getattr(row, 'relocation_start_min', None) is not None),
+                     key=lambda row: (row.relocation_start_min, row.aircraft_id))
+    previous = None
+    for row in ordered:
+        item = dict(aircraftID=row.aircraft_id, relocationStartMin=row.relocation_start_min,
+                    launchEndMin=row.launch_end_min)
+        departures.append(item)
+        if previous is not None and row.relocation_start_min < previous['launchEndMin'] + departure - EPS:
+            issues.append(f"{previous['aircraftID']} -> {row.aircraft_id}: actual departure gap is below "
+                          f'timeIntervalDeparture={departure:.6f} min')
+        previous = item
+    return dict(status='FAIL' if issues else 'PASS', issues=issues,
+                transport_interval_min=transport, departure_interval_min=departure,
+                transports=transports, departures=departures)
+
+
 def audit_basedata_plan(scenario, plan, mobile_tracks=None) -> dict[str, Any]:
     if getattr(plan, 'diagnostic_only', False):
         return {'status': 'NOT_RUN', 'issues': ['失败诊断轨迹不作为完整执行审计结果']}
@@ -402,8 +504,9 @@ def audit_basedata_plan(scenario, plan, mobile_tracks=None) -> dict[str, Any]:
     sites = audit_site_occupancy(plan)
     declarations = audit_site_interference(plan)
     recoveries = audit_recovery_intervals(plan)
-    statuses = (support['status'], mobile['status'], sites['status'], recoveries['status']) + ((batch['status'],) if batch else ())
+    stages = audit_stage_intervals(plan)
+    statuses = (support['status'], mobile['status'], sites['status'], recoveries['status'], stages['status']) + ((batch['status'],) if batch else ())
     status = ('FAIL' if 'FAIL' in statuses else
               'PASS' if all(value == 'PASS' for value in statuses) else 'NOT_IMPLEMENTED')
     return dict(status=status, jobs=support, mobile=mobile, sites=sites,
-                site_interference=declarations, recoveries=recoveries, batch=batch)
+                site_interference=declarations, recoveries=recoveries, stages=stages, batch=batch)

@@ -246,6 +246,13 @@ class DeckSimulatorV2:
             state = STATE_PARKED
         if row is not None:
             slot_id = row.slot_id
+            if context.get('support_task_sites'):
+                from .batch_visits import HOP
+                from .path_network import slot_node
+                by_node = {slot_node(slot.id): slot.id for slot in self.scenario.slots}
+                for move in moves:
+                    if move.kind == HOP and move.node_ids and time_min >= move.end_min:
+                        slot_id = by_node.get(move.node_ids[-1], slot_id)
             if (row.launch_start_min is not None and row.launch_end_min is not None
                     and time_min >= row.launch_start_min):
                 if time_min >= row.launch_end_min:

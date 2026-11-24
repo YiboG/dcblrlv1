@@ -1,10 +1,11 @@
-"""Read an audited V2 result bundle for replay, without invoking a solver."""
+﻿"""Read an audited V2 result bundle for replay, without invoking a solver."""
 from __future__ import annotations
 
 from .algorithms import restore_execution
 
 import json
 import math
+from functools import partial
 from dataclasses import fields, replace
 from pathlib import Path
 
@@ -226,7 +227,11 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> Sce
     if batch_mode and not plan.batch_context:
         raise SavedReportError('保存的整批计划缺少阶段与翼状态上下文')
     if plan.batch_context or batch_mode:
-        if scene.metadata.get('motion_backend') == 'document_custom_v1':
+        if 'civil_airport' in scene.metadata:
+            from .civil_airport import audit_civil_airport
+            current = audit_civil_airport(plan)
+            plan.batch_context['civil_airport_audit'] = current
+        elif scene.metadata.get('motion_backend') == 'document_custom_v1':
             from .custom_audit import audit_custom_execution
             current = audit_custom_execution(plan)
         elif scene.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode') == 'staged_batch':
@@ -237,6 +242,21 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> Sce
             current = audit_batch_plan(plan)
         if current['status'] != 'PASS':
             raise SavedReportError('保存批次未通过当前整批执行检查：' + '；'.join(current['issues'][:5]))
+        if plan.batch_context.get('ground_engine_events'):
+            from .ground_actions import (EngineAction, audit_ground_engine_states,
+                                         audit_rear_sweeps, rear_clearance)
+            events = {
+                aid: tuple(EngineAction(**item) for item in values)
+                for aid, values in plan.batch_context['ground_engine_events'].items()
+            }
+            engine = audit_ground_engine_states(plan, events)
+            zone = (partial(rear_clearance, from_center=True)
+                    if scene.metadata.get('static_schedule_v1') is not None else rear_clearance)
+            sweeps = audit_rear_sweeps(plan, engine['protected_windows'], rear_zone=zone)
+            plan.batch_context['ground_engine_audit'] = engine
+            plan.batch_context['rear_clearance_audit'] = sweeps
+            if engine['status'] != 'PASS' or sweeps['status'] != 'PASS':
+                raise SavedReportError('保存批次未通过发动机状态或机后净空检查')
     audit_raw = summary['audit']
     audit = FrameAudit(**{f.name: (tuple(audit_raw[f.name]) if f.name == 'issues' else audit_raw[f.name])
                           for f in fields(FrameAudit) if f.name in audit_raw})
@@ -255,3 +275,5 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> Sce
         notes=notes + ('已加载保存的审计结果，未重新求解；车辆调配认证状态见本次结果总览。',),
         candidate_source='saved-result',execution=execution,
     )
+
+

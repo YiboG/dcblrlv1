@@ -24,6 +24,9 @@ deck-rl = "deck_rl.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+deck_rl_v2 = ["ppo_rrt_policy.json"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests", ".bawooha-docs/test"]

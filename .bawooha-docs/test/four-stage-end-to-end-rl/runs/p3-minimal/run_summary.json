@@ -1,0 +1,22 @@
+{
+  "business_audit_pass_rate": 1.0,
+  "candidate_coverage_failures": 0,
+  "checkpoint": "D:\\workshop-D\\dcblrlv1\\.bawooha-docs\\test\\four-stage-end-to-end-rl\\runs\\p3-minimal\\four_stage_bc.pt",
+  "dataset": "D:\\workshop-D\\dcblrlv1\\.bawooha-docs\\test\\four-stage-end-to-end-rl\\runs\\p3-minimal\\expert_dataset.json",
+  "dataset_identity": "5c03ef2ddb5ec85e7c832d10d8d28da778695de7789e5d1e9b743fcf3e615dde",
+  "final_train_loss": 1.4983827804826433e-05,
+  "heldout_makespans_min": [
+    4.55
+  ],
+  "heldout_rollout_report": "D:\\workshop-D\\dcblrlv1\\.bawooha-docs\\test\\four-stage-end-to-end-rl\\runs\\p3-minimal\\heldout_rollout_report.json",
+  "heldout_success_rate": 1.0,
+  "initial_train_loss": 0.20686525106430054,
+  "output_dir": "D:\\workshop-D\\dcblrlv1\\.bawooha-docs\\test\\four-stage-end-to-end-rl\\runs\\p3-minimal",
+  "physical_audit_pass_rate": 1.0,
+  "ppo_updates": 0,
+  "train_samples": 10,
+  "train_top1_accuracy": 1.0,
+  "training_report": "D:\\workshop-D\\dcblrlv1\\.bawooha-docs\\test\\four-stage-end-to-end-rl\\runs\\p3-minimal\\training_report.json",
+  "validation_samples": 10,
+  "validation_top1_accuracy": 1.0
+}
