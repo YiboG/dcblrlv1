@@ -475,10 +475,10 @@ def _service_sites(scene, plane):
 
 
 def solve_static_deck(scene, _policy, source, started, budget, seed, emit, *,
-                      require_branch_policy=False):
+                      require_branch_policy=False, observer=None):
     from .static_optional import solve
     return solve(scene, _policy, source, started, budget, seed, emit,
-                 require_branch_policy=require_branch_policy)
+                 require_branch_policy=require_branch_policy, observer=observer)
 
 
 def _task_id(instances, aid, job):

@@ -122,11 +122,20 @@ class CurveRRT:
             swept = _sweep(scene, kind, curve.poses, form=net.wings, margin=0.)
             return net._allowed.covers(swept) and not any(obstacle.intersects(swept) for obstacle in obstacles)
 
-        def connector(left, right):
+        def curve_between(left, right):
             if deadline is not None and time.perf_counter() >= deadline:
                 raise TimeoutError('curve path deadline')
-            curve = net._connector(left, right)
-            return curve if valid(curve) else None
+            try:
+                return net._connector(left, right)
+            except ValueError as exc:
+                if str(exc) != 'no numerically valid Reeds-Shepp path':
+                    raise
+                self.stats['numerical_connector_rejections'] += 1
+                return None
+
+        def connector(left, right):
+            curve = curve_between(left, right)
+            return curve if curve is not None and valid(curve) else None
 
         def build(edges, direct=False):
             poses = [start_pose]
@@ -184,7 +193,9 @@ class CurveRRT:
                 sample = Pose(rng.uniform(xmin, xmax), rng.uniform(ymin, ymax), rng.uniform(0, 360))
             parent = min(range(len(nodes)), key=lambda k: math.hypot(nodes[k][0].x-sample.x, nodes[k][0].y-sample.y)
                          + .03*abs((nodes[k][0].heading_deg-sample.heading_deg+180)%360-180))
-            curve = net._connector(nodes[parent][0], sample)
+            curve = curve_between(nodes[parent][0], sample)
+            if curve is None:
+                continue
             if curve.length_m > 7.:
                 curve = truncate_curve(curve, 7., step_m=1.)
             if curve.length_m <= 1e-6 or not valid(curve):
@@ -782,14 +793,14 @@ def solve_ppo_rrt_scenario(scene, *, scenario_path='<memory>', time_limit_second
 
 @algorithm_entry('static_deck_v1')
 def solve_static_deck_scenario(scene, *, scenario_path='<memory>', time_limit_seconds=20., seed=7,
-                               progress=None, algorithm='static_deck_v1'):
+                               progress=None, algorithm='static_deck_v1', ordering=None, observer=None):
     """Static-schedule v1: recovery parking, split support and launch staging."""
     from .static_deck import solve_static_deck
 
     emit = progress or (lambda _: None)
     started = time.perf_counter()
     return solve_static_deck(
-        scene, None, scenario_path, started, time_limit_seconds, seed, emit
+        scene, ordering, scenario_path, started, time_limit_seconds, seed, emit, observer=observer
     )
 
 
@@ -803,9 +814,10 @@ def solve_static_deck_rl_scenario(
     progress=None,
     algorithm='static_deck_rl_v1',
     rl_policy_path=None,
+    observer=None,
 ):
     """Run the same exact static search with learned branch ordering."""
-    from .rl.static_policy import load_policy
+    from .rl.static_branch_policy import load_policy
     from .static_deck import solve_static_deck
 
     if not rl_policy_path:
@@ -831,4 +843,5 @@ def solve_static_deck_rl_scenario(
         seed,
         emit,
         require_branch_policy=True,
+        observer=observer,
     )

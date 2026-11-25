@@ -11,6 +11,7 @@ import math
 from dataclasses import replace
 
 from .geometry import aircraft_polygon, deck_polygon, island_polygon
+from .recovery_parking import FREE_RECOVERY_ROLE
 
 CONTRACT = 'static-deck-optional-wings/2'
 OBJECTIVE = 'fixed-arrival-to-last-launch-complete/2'
@@ -99,7 +100,7 @@ def prepare(scene):
             raise ValueError(f'{aid}: 已完成/跳过翼任务无法确定当前回收翼态')
     ready_ids = raw.get('ready_slot_ids')
     if ready_ids is None:
-        ready_ids = [s.id for s in scene.slots if set(s.roles) & {'recovery_slot', 'support_slot', 'free_recovery_slot'}]
+        ready_ids = [s.id for s in scene.slots if set(s.roles) & {'recovery_slot', 'support_slot', FREE_RECOVERY_ROLE}]
     if not ready_ids or set(ready_ids) - set(scene.slot_by_id):
         raise ValueError('ready_slot_ids 必须是非空有效起飞前位置集合')
     meta.update(static_execution_contract=CONTRACT, static_wing_capabilities=abilities,
@@ -206,6 +207,7 @@ def audit_optional(plan):
     # until departure begins, so a transient first-ready time cannot open T2.
     departure = min((m.start_min for m in plan.movements.values() if m.kind == 'launch_tow'), default=first_warm)
     t2 = None
+    previous_ready_intervals = []
     for t in sorted(knots):
         if t < t1-1e-7 or t > departure+1e-7:
             continue
@@ -213,6 +215,8 @@ def audit_optional(plan):
             if t2 is None:
                 t2 = t
         else:
+            if t2 is not None:
+                previous_ready_intervals.append(dict(start_min=t2,end_min=t))
             t2 = None
     if t2 is None:
         issues.append('不存在全批同时完成保障、静止、展开且位于允许位置的 T2')
@@ -335,4 +339,6 @@ def audit_optional(plan):
             issues.append(f'{name}: 声明门槛与独立重建不一致')
     return dict(status='FAIL' if issues else 'PASS', issues=issues, recovery_gate_min=t1,
                 release_min=release, service_gate_min=t2, metrics=value,
+                readiness_invalidations=len(previous_ready_intervals),
+                previous_ready_intervals=previous_ready_intervals,
                 transition_model='conservative projection envelope; no physical hinge certification')

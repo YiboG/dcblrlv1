@@ -163,7 +163,7 @@ def audit_batch_plan(plan):
         def _static_departure_key(aid):
             sid = static_final.get(aid) or rows[aid].slot_id
             site = scene.slot_by_id.get(sid)
-            return (levels.get(sid, 0), -(site.pose.x if site is not None else 0.))
+            return (levels.get(sid, 0), -(site.pose.x if site is not None else 0.), aid)
         launch_order = sorted(expected, key=_static_departure_key)
     else:
         priorities = {a.id:getattr(a,'launch_order',None) for a in scene.fleet}
