@@ -596,6 +596,9 @@ def layout_to_scenario_dict(
                                     f'{field}.restricted_slot_ids')
         for sid in restricted_sites:
             cat.site(sid, f'{field}.restricted_slot_ids')
+        parking_mode = raw_static.get('parking_mode')
+        if parking_mode not in (None, '', 'packed_forward'):
+            _error(f'{field}.parking_mode', "expected 'packed_forward' when present")
         static_profile = {
             'schema': 'static_schedule_v1', 'restricted_left_of_x_m': left_of,
             'restricted_areas_m': polygons, 'restricted_slot_ids': restricted_sites,
@@ -603,6 +606,8 @@ def layout_to_scenario_dict(
             'recovery_rollout_exempt': _flag(raw_static.get('recovery_rollout_exempt', True),
                                              f'{field}.recovery_rollout_exempt'),
         }
+        if parking_mode:
+            static_profile['parking_mode'] = parking_mode
     for field in ("keypoints", "rows"):
         _array(geom.get(field), f"baseData.geometry.{field}")
     stage_intervals = {

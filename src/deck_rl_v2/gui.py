@@ -158,19 +158,11 @@ def load_gui_scenario(path: Path, *, batch_id=None, layout_id=None):
 
 
 def prepare_gui_execution_scenario(scenario, selected_algorithm: str):
-    """Keep the static-deck candidate catalogue identical across entry points.
-
-    The generic execution projection deliberately trims a unified input to the
-    normal recovery/support/launch pools. Static-deck scheduling instead uses
-    its complete declared slot catalogue for recovery parking, temporary
-    relocation, support, and launch staging. Applying that generic trim only
-    in the GUI would make it solve a different problem from the CLI.
-    """
-    if selected_algorithm in STATIC_DECK_ALGORITHM_IDS:
-        return scenario, None
-
+    """Use the same algorithm-specific execution preparation as CLI/program."""
     from .execution_input import prepare_execution_scenario
-    prepared = prepare_execution_scenario(scenario)
+    prepared = prepare_execution_scenario(scenario, selected_algorithm)
+    if selected_algorithm in STATIC_DECK_ALGORITHM_IDS:
+        return prepared, None
     return prepared, prepared.metadata.get("execution_projection", {})
 
 

@@ -362,7 +362,7 @@ class DeckProgram:
             if self.options.algorithm=='document_control_search':
                 from .custom_config import prepare_custom_scenario
                 self.scenario=prepare_custom_scenario(self.scenario)
-            self.scenario=prepare_execution_scenario(self.scenario)
+            self.scenario=prepare_execution_scenario(self.scenario, self.options.algorithm)
             algorithm_options={}
             if self.options.algorithm=='single_phase_hybrid':
                 algorithm_options['max_repairs']=self.options.max_repairs

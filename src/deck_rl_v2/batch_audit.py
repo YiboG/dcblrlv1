@@ -74,6 +74,21 @@ def _nose(scene, aid, pose):
     return Pose(pose.x + offset * math.cos(theta), pose.y + offset * math.sin(theta), pose.heading_deg)
 
 
+def launch_stands(plan):
+    """Rebuild pre-launch stands from actual launch-tow origins."""
+    stands = {}
+    for aid in plan.schedule.schedules:
+        moves = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == 'launch_tow']
+        if len(moves) != 1 or not moves[0].poses:
+            continue
+        move = moves[0]
+        sid = move.node_ids[0].removeprefix('slot:') if move.node_ids else ''
+        site = plan.scenario.slot_by_id.get(sid)
+        if site is not None and parking_pose_allowed(plan.scenario, move.poses[0], site.pose):
+            stands[aid] = sid
+    return stands
+
+
 def audit_batch_plan(plan):
     """Fail closed if the requested complete-batch contract is not proved."""
     from .static_contract import optional
@@ -96,7 +111,7 @@ def audit_batch_plan(plan):
     for previous,current in zip(ordered,ordered[1:]):
         if rows[current.id].recovery_start_min < rows[previous.id].recovery_start_min + scene.recovery_interval_min-EPS:
             issues.append(f'{current.id}: arrival order/minimum start interval violated')
-    gate = max(row.recovery_end_min for row in rows.values())
+    gate = max(row.recovery_end_min for row in rows.values()) + (1. if optional_wings else 0.)
     from .batch_visits import HOP
     for movement in plan.movements.values():
         if movement.kind == HOP and (not uses_support_visits(scene)
@@ -148,7 +163,7 @@ def audit_batch_plan(plan):
         issues.append('Plan horizon does not contain the complete fleet finish time')
     source = _source_aircraft(plan)
     static_final = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots')
-    if static_final:
+    if scene.metadata.get('static_schedule_v1') is not None:
         # 静态调度口径（2026-11-23 用户确认）：放飞顺序由阵位出发等级 departureLevel
         # 决定（0 最高，同级弓侧优先），不比对输入 postOrder。
         levels = {}
@@ -160,8 +175,14 @@ def audit_batch_plan(plan):
                 levels[str(sid)] = int(site.get('departureLevel') or 0)
             except (TypeError, ValueError):
                 levels[str(sid)] = 0
+        stands = launch_stands(plan)
+        for aid in sorted(expected):
+            if aid not in stands:
+                issues.append(f'{aid}: cannot rebuild the actual pre-launch stand')
+            elif (static_final or {}).get(aid) != stands[aid]:
+                issues.append(f'{aid}: declared final slot differs from the actual launch-tow origin')
         def _static_departure_key(aid):
-            sid = static_final.get(aid) or rows[aid].slot_id
+            sid = stands.get(aid)
             site = scene.slot_by_id.get(sid)
             return (levels.get(sid, 0), -(site.pose.x if site is not None else 0.), aid)
         launch_order = sorted(expected, key=_static_departure_key)

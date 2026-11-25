@@ -10,13 +10,17 @@ from .recovery_parking import is_free_recovery_site, recovery_parking_allowed
 from .scenario import ScenarioV2
 
 
-def prepare_execution_scenario(scene: ScenarioV2) -> ScenarioV2:
+def prepare_execution_scenario(scene: ScenarioV2, selected_algorithm: str | None = None) -> ScenarioV2:
     """Mask individually illegal candidates while retaining source declarations.
 
     Resource availability and site roles define candidate pools. This does not
     relocate sites, alter outlines or margins, or certify a collision-free plan.
     Actual occupancy and routes remain the scheduler's responsibility.
     """
+    # Static search validates actual poses and needs relocation sites outside
+    # the generic recovery/support/launch pools at every public entry point.
+    if selected_algorithm in {'static_deck_v1', 'static_deck_rl_v1'}:
+        return scene
     if not scene.metadata.get('layout_input'):
         return scene
     deck, island = deck_polygon(scene), island_polygon(scene)

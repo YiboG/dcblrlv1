@@ -155,13 +155,18 @@ def run_attempt(source: Path, output: Path, *, batch_id: str | None = None,
                 scene=prepare_custom_scenario(scene)
             elif motion_backend != 'legacy':
                 raise ValueError('Unknown motion backend')
-            scene=prepare_execution_scenario(scene)
+            selected_algorithm=algorithm or ('document_control_search' if motion_backend=='document_custom_v1' else 'two_phase_cp')
+            scene=prepare_execution_scenario(scene, selected_algorithm)
             payload['input_kind'] = 'layout_input'
             selected = scene.metadata['layout_input']
             payload['source_sha256'] = selected['source_sha256']
             payload['batch_id'] = selected.get('batch_id', batch_id)
             payload['layout_id'] = selected.get('layout_id', layout_id)
-            payload['projection'] = scene.metadata['execution_projection']
+            payload['projection'] = scene.metadata.get('execution_projection', {
+                'source_catalogue_count': len(scene.slots), 'active_catalogue_count': len(scene.slots),
+                'active_slot_ids': sorted(slot.id for slot in scene.slots),
+                'coordinates_changed': False, 'clearance_changed': False,
+            })
             _write_execution_snapshot(scene, layout_to_scenario_dict(selected['source_payload'],
                                       batch_id=payload['batch_id'], layout_id=payload['layout_id']), derived)
         else:

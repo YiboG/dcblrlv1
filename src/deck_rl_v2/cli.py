@@ -109,7 +109,7 @@ def _run_one(args: argparse.Namespace) -> int:
     if args.algorithm=='document_control_search':
         from .custom_config import prepare_custom_scenario
         scene=prepare_custom_scenario(scene)
-    scene=prepare_execution_scenario(scene)
+    scene=prepare_execution_scenario(scene, args.algorithm)
     report=solve_with_algorithm(scene,algorithm=args.algorithm,scenario_path=args.scenario,
         time_limit_seconds=args.time_limit,seed=args.seed,
         **({'rl_policy_path': args.rl_policy} if args.algorithm == 'static_deck_rl_v1' else {}))

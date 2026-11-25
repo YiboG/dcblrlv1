@@ -570,7 +570,13 @@ def audit_basedata_plan(scenario, plan, mobile_tracks=None) -> dict[str, Any]:
     recoveries = audit_recovery_intervals(plan)
     stages = audit_stage_intervals(plan)
     statuses = (support['status'], mobile['status'], sites['status'], recoveries['status'], stages['status']) + ((batch['status'],) if batch else ())
+    static = None
+    if scenario.metadata.get('static_schedule_v1') is not None:
+        from .static_deck import audit_static_deck
+        static = audit_static_deck(plan)
+        statuses += (static['status'],)
     status = ('FAIL' if 'FAIL' in statuses else
               'PASS' if all(value == 'PASS' for value in statuses) else 'NOT_IMPLEMENTED')
     return dict(status=status, jobs=support, mobile=mobile, sites=sites,
-                site_interference=declarations, recoveries=recoveries, stages=stages, batch=batch)
+                site_interference=declarations, recoveries=recoveries, stages=stages, batch=batch,
+                static_schedule=static)

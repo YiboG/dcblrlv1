@@ -126,7 +126,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     from .paper_ppo_rrt import CurveRRT
     from .static_deck import (_cached_route_catalog, _with_packed_slots, restricted_region,
                              _buffered_outline, _departure_levels, _topological,
-                             _service_sites, _catalog_cache_identity)
+                             _service_sites, _catalog_cache_identity, _unavailable_site_ids)
     from .static_branch import Candidate, CANDIDATE_CONTRACT, features, validate_order
     entered = time.perf_counter()
     scene = prepare(scene)
@@ -139,6 +139,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         raise ValueError('static_deck_rl_v1 requires an explicit v2 branch checkpoint')
     solver_name='static_deck_rl_v1' if require_branch_policy else 'static_deck_v1'
     spec = scene.metadata['static_schedule_v1']
+    if spec.get('parking_mode') == 'packed_forward' and len(scene.fleet) <= 12:
+        raise ValueError('packed_forward 自由回收仅允许超过 12 架的机队')
     stats = Counter()
     cache_stats = Counter()
     limits = dict(nodes=20000, depth=8*len(scene.fleet)+24, branch_cap=8,
@@ -166,12 +168,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     emit('静态路径目录缓存：' + ('命中' if catalog_cache['hit'] else '未命中并构建'))
     if spec.get('parking_mode') == 'packed_forward':
         scene = _with_packed_slots(scene)
-        scene.metadata['static_ready_slot_ids'] += [s.id for s in scene.slots if s.id.startswith('__free_recovery__:PK')]
+        if 'ready_slot_ids' not in raw:
+            scene.metadata['static_ready_slot_ids'] += [s.id for s in scene.slots if s.id.startswith('__free_recovery__:PK')]
     preprocessing = time.perf_counter()-pre_started
     search_started = time.perf_counter()
     deadline = search_started + max(0., budget)
     execution_identity = _catalog_cache_identity(scene)
-    launch_sites = [s for s in scene.slots if 'launch_staging' in s.roles and s.id in declared_warm_sites(scene)
+    unavailable = _unavailable_site_ids(scene)
+    launch_sites = [s for s in scene.slots if s.id not in unavailable
+                    and 'launch_staging' in s.roles and s.id in declared_warm_sites(scene)
                     and any(r.id==s.id and all(scene.runway_allowed(aid,r.id) for aid in ids) for r in scene.runways)]
     if not launch_sites:
         raise ValueError('没有全批允许且同时具备暖机能力的起飞位')
@@ -498,7 +503,9 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         if st.recovered<len(fleet):
             plane=fleet[st.recovered]
             for site in scene.compatible_slots(plane.id):
-                if site.id in taken or 'launch_staging' in site.roles:
+                if site.id in unavailable or site.id in taken or 'launch_staging' in site.roles:
+                    continue
+                if spec.get('parking_mode') == 'packed_forward' and not site.id.startswith('__free_recovery__:PK'):
                     continue
                 shape=aircraft_polygon(scene.aircraft_type(plane.id),site.pose,form='unfolded')
                 if region is not None and shape.intersects(region):
@@ -520,7 +527,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             if st.t1 is not None and aid not in st.served and st.positions[aid] in supports[aid]:
                 result.append(Candidate('serve',aid,st.positions[aid],estimated_min=sum(rules.duration(j,scene.aircraft_by_id[aid]) for j in scene.aircraft_by_id[aid].tasks)))
             for site in scene.compatible_slots(aid):
-                if site.id in taken or 'launch_staging' in site.roles:
+                if site.id in unavailable or site.id in taken or 'launch_staging' in site.roles:
                     continue
                 if st.t1 is not None and aid not in st.served and site.id in supports[aid]:
                     kind='transfer'

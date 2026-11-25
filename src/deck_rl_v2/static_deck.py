@@ -454,12 +454,21 @@ def _topological(plane, rules):
     return ordered
 
 
+def _unavailable_site_ids(scene):
+    """Honor source declarations, compiled metadata and unavailable slot roles."""
+    selected = scene.metadata.get('layout_input', {})
+    declared = selected.get('unavailable_site_ids', ())
+    source = selected.get('source_payload', {}).get('unAaliSiteID', ())
+    return set(source) | set(declared) | {site.id for site in scene.slots if 'unavailable' in site.roles}
+
+
 def _service_sites(scene, plane):
     """Sites able to host every mandatory support job of this aircraft."""
     rules = scene.task_rules
     options = []
     for site in scene.slots:
-        if 'support_slot' not in site.roles or site.id not in {s.id for s in scene.compatible_slots(plane.id)}:
+        if (site.id in _unavailable_site_ids(scene) or 'support_slot' not in site.roles
+                or site.id not in {s.id for s in scene.compatible_slots(plane.id)}):
             continue
         covered = True
         for task in plane.tasks:
@@ -508,6 +517,18 @@ def audit_static_deck(plan):
         return dict(status='NOT_APPLIED', issues=[])
     rows = plan.schedule.schedules
     issues = []
+    selected = scene.metadata.get('layout_input', {})
+    if ('source_payload' in selected and set(selected.get('unavailable_site_ids', ()))
+            != set(selected['source_payload'].get('unAaliSiteID', ()))):
+        issues.append('unavailable_site_ids: 不可用阵位与来源不一致')
+    unavailable = _unavailable_site_ids(scene)
+    for aid, row in rows.items():
+        if row.slot_id in unavailable or row.launch_slot_id in unavailable:
+            issues.append(f'{aid}: 停放/起飞使用不可用阵位（unAaliSiteID）')
+    for move in plan.movements.values():
+        if move.node_ids and any(node.removeprefix('slot:') in unavailable
+                                 for node in (move.node_ids[0], move.node_ids[-1])):
+            issues.append(f'{move.aircraft_id}/{move.kind}: 实际移动使用不可用阵位（unAaliSiteID）')
     t1 = release_min(scene)
     # F1 fixed arrivals
     arrivals = sorted((plane.arrival_time_min, plane.id) for plane in scene.fleet)
@@ -557,9 +578,13 @@ def audit_static_deck(plan):
     # 出发顺序口径（2026-11-23 用户确认）：由阵位出发等级 departureLevel 决定
     #（0 最高，同级的弓侧优先），不再比对输入放飞顺序。
     levels = _departure_levels(scene)
-    final_slots = ((plan.batch_context.get('static_schedule_v1') or {}).get('final_slots')) or {}
+    from .batch_audit import launch_stands
+    final_slots = launch_stands(plan)
+    declared = ((plan.batch_context.get('static_schedule_v1') or {}).get('final_slots')) or {}
+    if set(final_slots) != set(rows) or final_slots != declared:
+        issues.append('final_slots 声明与实际离场牵引起点不一致')
     def _departure_key(aid):
-        sid = final_slots.get(aid) or rows[aid].slot_id
+        sid = final_slots.get(aid)
         site = scene.slot_by_id.get(sid)
         return (levels.get(sid, 0), -(site.pose.x if site is not None else 0.))
     expected = sorted(rows, key=_departure_key)

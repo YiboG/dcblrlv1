@@ -51,7 +51,7 @@ def _load_diagnostic_report(path: Path) -> ScenarioReport:
     if data.get('motion_backend') == 'document_custom_v1':
         from .custom_config import prepare_custom_scenario
         scene=prepare_custom_scenario(scene)
-    scene=prepare_execution_scenario(scene)
+    scene=prepare_execution_scenario(scene, selected_algorithm=data.get('execution', {}).get('selected_algorithm'))
     scene.metadata['layout_input']['source_path'] = data.get('source_path') or str(path)
     if data.get('execution',{}).get('schema') == 'deck.algorithm-execution.v1':
         scene.metadata['layout_input']['source_sha256']=data['execution']['source_sha256']
@@ -223,9 +223,9 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> Sce
                        takeoff_tracks=tracks, takeoff_roll_fraction=fractions,
                        mobile_tracks=plan_raw.get('mobile_tracks', []),
                        wing_tasks=_wing_tasks(plan_raw),batch_context=plan_raw.get('batch_context', {}))
-    from .static_contract import optional, audit_optional
-    if optional(plan):
-        rebuilt = audit_optional(plan)
+    if scene.metadata.get('static_schedule_v1') is not None:
+        from .static_deck import audit_static_deck
+        rebuilt = audit_static_deck(plan)
         if rebuilt['status'] != 'PASS':
             raise SavedReportError('保存计划未通过当前静态翼态契约：' + '；'.join(rebuilt['issues'][:5]))
     batch_mode = scene.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode') in {'batch','staged_batch'}
@@ -247,7 +247,12 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> Sce
             current = audit_batch_plan(plan)
         if current['status'] != 'PASS':
             raise SavedReportError('保存批次未通过当前整批执行检查：' + '；'.join(current['issues'][:5]))
-        if plan.batch_context.get('ground_engine_events'):
+        engine_events = plan.batch_context.get('ground_engine_events')
+        if scene.metadata.get('static_schedule_v1') is not None:
+            missing = sorted(set(plan.schedule.schedules) - set(engine_events or {}))
+            if missing:
+                raise SavedReportError('保存的静态调度计划缺少发动机事件，无法复核：' + '、'.join(missing[:6]))
+        if engine_events:
             from .ground_actions import (EngineAction, audit_ground_engine_states,
                                          audit_rear_sweeps, rear_clearance)
             events = {

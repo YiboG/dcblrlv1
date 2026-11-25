@@ -148,7 +148,7 @@ def objective_key(value):
 
 def audit_optional(plan):
     """Rebuild gate readiness, operations and objective from the event stream."""
-    from .batch_audit import wing_state_at
+    from .batch_audit import wing_state_at, launch_stands
     from .simulator import DeckSimulatorV2
     from .static_deck import restricted_region
     scene = plan.scenario
@@ -163,6 +163,44 @@ def audit_optional(plan):
     for name in ('static_wing_capabilities','static_task_wing_requirements','static_wing_migration'):
         if scene.metadata.get(name) != expected.metadata.get(name):
             issues.append(f'{name}: 执行契约与来源输入重新编译不一致')
+    raw = selected['source_payload']['baseData']['geometry'].get('static_schedule_v1', {})
+    ready_ids = set(expected.metadata['static_ready_slot_ids'])
+    if raw.get('parking_mode') == 'packed_forward':
+        from .static_deck import _with_packed_slots
+        expected = _with_packed_slots(expected)
+        if 'ready_slot_ids' not in raw:
+            ready_ids.update(s.id for s in expected.slots if s.id.startswith('__free_recovery__:PK'))
+    if set(scene.metadata.get('static_ready_slot_ids', ())) != ready_ids:
+        issues.append('static_ready_slot_ids: 执行就绪位置与来源不一致')
+    if any(s not in scene.slot_by_id or scene.slot_by_id[s].pose != expected.slot_by_id[s].pose for s in ready_ids):
+        issues.append('static_ready_slot_ids: 就绪位置姿态与来源不一致')
+    unavailable = set(selected['source_payload'].get('unAaliSiteID', ()))
+    if set(selected.get('unavailable_site_ids', ())) != unavailable:
+        issues.append('unavailable_site_ids: 不可用阵位与来源不一致')
+    for aid, row in rows.items():
+        if raw.get('parking_mode') == 'packed_forward' and not row.slot_id.startswith('__free_recovery__:PK'):
+            issues.append(f'{aid}: packed_forward 回收未使用前挤位置')
+        if row.slot_id in unavailable or row.launch_slot_id in unavailable:
+            issues.append(f'{aid}: 停放/起飞使用不可用阵位')
+    for move in plan.movements.values():
+        endpoints = (move.node_ids[0], move.node_ids[-1]) if move.node_ids else ()
+        if any(node.removeprefix('slot:') in unavailable for node in endpoints):
+            issues.append(f'{move.aircraft_id}/{move.kind}: 实际移动使用不可用阵位')
+    for wing in plan.wing_tasks:
+        if any(s in scene.slot_by_id and scene.slot_by_id[s].pose == wing.pose for s in unavailable):
+            issues.append(f'{wing.aircraft_id}: 翼态转换使用不可用阵位')
+    stands = launch_stands(plan)
+    final_claim = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots', {})
+    if set(stands) != set(rows) or stands != final_claim:
+        issues.append('final_slots: 声明起飞前站位与实际离场牵引起点不一致')
+    if set(stands) == set(rows):
+        from .static_deck import _departure_levels
+        levels = _departure_levels(expected)
+        expected_order = sorted(rows, key=lambda aid:(levels.get(stands[aid], 0),
+                                -scene.slot_by_id[stands[aid]].pose.x, aid))
+        actual_order = sorted(rows, key=lambda aid:(rows[aid].launch_start_min, aid))
+        if actual_order != expected_order:
+            issues.append('实际放飞顺序与真实起飞前站位的出发等级/弓侧优先不一致')
     simulator = DeckSimulatorV2(plan)
     t1 = max(r.recovery_end_min + 1. for r in rows.values())
     landings = [m.start_min for m in plan.movements.values() if m.kind == 'landing']
@@ -177,7 +215,7 @@ def audit_optional(plan):
         knots.update((w.start_min, w.end_min))
     for row in rows.values():
         knots.update(row.task_ends.values())
-    ready_ids = set(scene.metadata['static_ready_slot_ids'])
+    ready_ids &= set(scene.slot_by_id)
     requirements = scene.metadata['static_task_wing_requirements']
 
     def ready(t):
