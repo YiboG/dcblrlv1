@@ -61,6 +61,7 @@ class PathNetwork:
         tow_radius_m: float = 0.0,
         tow_shape: str = "circle",
         wings: str = "folded",
+        build_edges: bool = True,
     ) -> None:
         if curve_model not in {"dubins", "reeds_shepp"}:
             raise ValueError("curve_model must be 'dubins' or 'reeds_shepp'")
@@ -99,7 +100,9 @@ class PathNetwork:
         self._cached_static_connector = lru_cache(maxsize=2048)(self._static_connector)
 
         self.edges: dict[str, list[NetworkEdge]] = {node_id: [] for node_id in self.nodes}
-        self._build_edges()
+        # Sampling planners use the same nodes and connectors, but not graph edges.
+        if build_edges:
+            self._build_edges()
 
     def _pose_clear(self, pose: Pose) -> bool:
         if not self._allowed.covers(

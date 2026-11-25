@@ -26,7 +26,7 @@ from .allocator import AircraftSchedule, AllocationResult, TravelOption, schedul
 from .allocator import add_instance_resource_constraints, add_task_mutex_constraints, _scaled, _unscaled
 from .geometry import aircraft_polygon, deck_polygon, island_polygon
 from .mission import MissionPlan, PlanBuildFailure, PlannedMovement, WingTask, _deadline_report
-from .path_network import build_taxi_network, build_network_cached, build_takeoff_track, slot_node, runway_node
+from .path_network import PathNetwork, build_taxi_network, build_network_cached, build_takeoff_track, slot_node, runway_node
 from .pipeline import ScenarioReport, audit_plan
 from .clearance import build_clearance_report
 
@@ -51,16 +51,24 @@ def _sweep(scene, kind, poses, form='unfolded', margin=None):
     return answer.buffer(scene.clearance_m+.1 if margin is None else margin)
 
 
-def _networks(scene):
+def _tow_networks(scene, *, with_edges=True):
+    """Use identical tow geometry/nodes while optionally skipping graph edges."""
     settings=_settings(scene)
     tow_types={name:replace(kind,min_turn_radius_m=float(settings.get('tow_radius_m',3.)),
                            speed_mps=float(settings.get('tow_speed_mps',.75)))
                for name,kind in scene.aircraft_types.items()}
     tow_scene=replace(scene,aircraft_types=tow_types,tow_collision_radius_m=0.)
+    if with_edges:
+        return {name:build_network_cached(tow_scene,name,120.,curve_model='reeds_shepp',
+                                         tow_radius_m=0.,wings='unfolded') for name in scene.aircraft_types}
+    return {name:PathNetwork(tow_scene,tow_types[name],max_edge_m=120.,curve_model='reeds_shepp',
+                            tow_radius_m=0.,wings='unfolded',build_edges=False)
+            for name in scene.aircraft_types}
+
+
+def _networks(scene):
     taxi={name:build_taxi_network(scene,name,wings='unfolded') for name in scene.aircraft_types}
-    tow={name:build_network_cached(tow_scene,name,120.,curve_model='reeds_shepp',
-                                   tow_radius_m=0.,wings='unfolded') for name in scene.aircraft_types}
-    return taxi,tow
+    return taxi,_tow_networks(scene)
 
 
 def _launch_order(scene):

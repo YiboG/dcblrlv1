@@ -20,6 +20,7 @@ import tempfile
 import time
 
 from shapely.geometry import Polygon, box
+from shapely.errors import ShapelyError
 from shapely.ops import unary_union
 
 from .allocator import AircraftSchedule
@@ -68,6 +69,126 @@ def _buffered_outline(scene, kind, pose, form, radius, *, stats=None):
             _OUTLINE_CACHE.clear()
         _OUTLINE_CACHE[key] = shape
     return shape
+
+
+_INSCRIBED = {}
+_ERODED = {}
+
+
+def _inscribed_radius(definition, form):
+    """A reference-centred disk contained in this aircraft at every heading."""
+    key = definition, form
+    if key not in _INSCRIBED:
+        from shapely.geometry import Point
+        polygon = aircraft_polygon(definition, Pose(0., 0., 0.), form=form)
+        minx, miny, maxx, maxy = polygon.bounds
+        # Geometry rotates supplied outlines about their bounding-box centre.
+        # Off-centre definitions need a separate invariant disk proof.
+        if abs(minx + maxx) > 1e-7 or abs(miny + maxy) > 1e-7:
+            _INSCRIBED[key] = 0.
+        else:
+            centre = Point(0., 0.)
+            low, high = 0., min(maxx-minx, maxy-miny)*.5
+            for _ in range(40):
+                middle = (low + high)*.5
+                if polygon.covers(centre.buffer(middle, quad_segs=64)):
+                    low = middle
+                else:
+                    high = middle
+            # Subtract enough to enclose the true disk, rather than just its
+            # inscribed 256-edge polygon; keep a numerical geometry margin too.
+            _INSCRIBED[key] = max(0., low*math.cos(math.pi/256.) - 1e-3)
+    return _INSCRIBED[key]
+
+
+def _disk_connected(network, definition, start, goal, shapes, form='unfolded'):
+    """A disconnected reference-disk free space is a necessary tow failure.
+
+    A connected/uncertain result still needs the complete path checks. This is
+    a spatial precheck, never a replacement for dynamic execution or audit.
+    """
+    try:
+        radius = _inscribed_radius(definition, form)
+        if radius <= 0.:
+            return True
+        base = network._allowed.context
+        entry = _ERODED.get(id(base))
+        if entry is None or entry[0] is not base or entry[1] != radius:
+            entry = base, radius, base.buffer(-radius)
+            _ERODED[id(base)] = entry
+        free = entry[2].difference(unary_union(shapes).buffer(radius))
+        if free.is_empty:
+            return False
+        if free.geom_type != 'MultiPolygon':
+            return True
+        from shapely.geometry import Point
+        home = target = None
+        for index, part in enumerate(free.geoms):
+            if home is None and part.covers(Point(start.x, start.y)):
+                home = index
+            if target is None and part.covers(Point(goal.x, goal.y)):
+                target = index
+        return home is not None and home == target
+    except ShapelyError:
+        return True
+
+
+_WORKER = {}
+
+
+def _worker_count():
+    raw = os.environ.get('STATIC_DECK_WORKERS')
+    if raw is None:
+        return min(12, max(1, (os.cpu_count() or 2) - 4))
+    count = int(raw)
+    if count < 1:
+        raise ValueError('STATIC_DECK_WORKERS 必须是正整数')
+    return count
+
+
+def _worker_init(network_scene, scene, seed, deadline, iterations):
+    """Bind context; build failures are returned by tasks, not initializer loops."""
+    _WORKER.clear()
+    _WORKER.update(network_scene=network_scene, scene=scene, seed=seed,
+                   deadline=deadline, iterations=iterations, tow=None)
+
+
+def _worker_plan(task):
+    """Evaluate exactly one frozen geometry query with actual wing forms."""
+    import copy
+    from functools import lru_cache
+    from .batch_solver import _tow_networks
+    from .paper_ppo_rrt import CurveRRT
+    if time.perf_counter() >= _WORKER['deadline']:
+        raise TimeoutError('静态调度路径预算已用完')
+    if _WORKER['tow'] is None:
+        _WORKER['tow'] = _tow_networks(_WORKER['network_scene'], with_edges=False)
+    scene, tow = _WORKER['scene'], _WORKER['tow']
+    aid, start, goal, world, form, guide = task
+    definition = scene.aircraft_type(aid)
+    shapes = [_buffered_outline(scene, scene.aircraft_type(other).name, pose, other_form,
+                                scene.clearance_m + .15)
+              for other, (pose, other_form) in world.items() if other != aid]
+    shapes.append(island_polygon(scene).buffer(scene.clearance_m + .15))
+    network = copy.copy(tow[definition.name])
+    network.wings = form
+    network._cached_static_connector = lru_cache(maxsize=2048)(network._static_connector)
+    stats = Counter()
+    before = time.perf_counter()
+    hopeless = (os.environ.get('STATIC_PRECHECK_OFF', '0') != '1'
+                and not _disk_connected(network, definition, start, goal, shapes, form))
+    stats['precheck_microseconds'] += round((time.perf_counter()-before)*1e6)
+    if hopeless and os.environ.get('STATIC_PRECHECK_AUDIT', '0') != '1':
+        return None, 'precheck', dict(stats)
+    before = time.perf_counter()
+    try:
+        route = CurveRRT(network, _WORKER['seed'], stats, iterations=_WORKER['iterations']).plan_between(
+            start, goal, obstacles=tuple(shapes), guide=guide, deadline=_WORKER['deadline'])
+    finally:
+        stats['path_microseconds'] += round((time.perf_counter()-before)*1e6)
+    if time.perf_counter() >= _WORKER['deadline']:
+        raise TimeoutError('静态调度路径预算已用完')
+    return route, 'violation' if hopeless and route is not None else 'planned', dict(stats)
 
 
 def _catalog_cache_identity(scene):
