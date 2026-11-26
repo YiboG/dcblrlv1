@@ -11,7 +11,7 @@ and replays the fixed-step simulator with a time slider.
 
 from __future__ import annotations
 
-from .algorithms import (ALGORITHMS, algorithm_capability, execution_text, algorithm_id,
+from .algorithms import (ALGORITHMS, DEFAULT_ALGORITHM, algorithm_capability, execution_text, algorithm_id,
                          solve_with_algorithm, validate_selection, execution_label,
                          execution_record, UnsupportedAlgorithmError, export_rejection)
 from .batch_visits import HOP
@@ -50,12 +50,11 @@ from .labels import (
     state_label,
     status_label,
 )
-from .pipeline import export_report, solve_scenario
+from .pipeline import export_report
 from .contingencies import apply_contingencies
 from .scenario import apply_mission_input, load_scenario_v2
 from .layout_input import DEFAULT_LAYOUT_INPUT, compile_layout_input, list_layout_batches
 from .simulator import DeckSimulatorV2
-from .two_phase import solve_two_phase_scenario
 
 try:
     from PIL import Image, ImageChops, ImageDraw, ImageTk
@@ -68,16 +67,8 @@ except Exception:  # pragma: no cover - optional image path
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG_ROOT = ROOT / "configs"
-DEMO_ALGORITHM_IDS = (
-    "batch_cmax_cp",
-    "masked_ppo_curve_rrt",
-    "static_deck_v1",
-    "static_deck_rl_v1",
-)
-STATIC_DECK_ALGORITHM_IDS = frozenset({
-    "static_deck_v1",
-    "static_deck_rl_v1",
-})
+DEMO_ALGORITHM_IDS = tuple(ALGORITHMS)
+STATIC_DECK_ALGORITHM_IDS = frozenset(DEMO_ALGORITHM_IDS)
 ASSET_ROOT = ROOT / "assets" / "aircraft"
 OUTPUT_ROOT = ROOT / "output" / "gui"
 # 预生成的特情处置演示结果；环境变量可指向别处，便于换案例而不改代码。
@@ -840,7 +831,7 @@ class DeckDemoGUI:
 
         refresh_scenario_choices()
         self.scenario_var = tk.StringVar(value=list(SCENARIOS)[0])
-        self.mode_var = tk.StringVar(value=ALGORITHMS["batch_cmax_cp"]["label"])
+        self.mode_var = tk.StringVar(value=ALGORITHMS[DEFAULT_ALGORITHM]["label"])
         self.static_policy_var = tk.StringVar(value="")
         self.time_limit_var = tk.StringVar(value="20")
         self.seed_var = tk.StringVar(value="7")
@@ -1234,9 +1225,6 @@ class DeckDemoGUI:
         if self.running:
             return
         self._on_scenario_selected()
-        if self.mode_var.get() in ("自定义动力学模型",ALGORITHMS["document_control_search"]["label"]):
-            self.status_var.set("自定义动力学模型：等待运行")
-            self.phase_var.set("从所选JSON读取文档模型参数与碰撞多边形；运行时验证完整性")
 
     def _update_source_controls(self) -> None:
         unified = self.scenario_var.get() in SCENARIO_SELECTIONS
@@ -1496,8 +1484,6 @@ class DeckDemoGUI:
                 'static_deck_rl_v1 要求选择版本化静态链策略检查点。',
             )
             return
-        motion_backend = "document_custom_v1" if selected_algorithm=="document_control_search" else "legacy"
-        two_phase = selected_algorithm!="single_phase_hybrid"
         try:
             limit = float(self.time_limit_var.get())
             seed = int(self.seed_var.get())
@@ -1527,8 +1513,6 @@ class DeckDemoGUI:
         self.progress.start(12)
         self.status_var.set("运行中…")
         self.phase_var.set("准备加载场景")
-        if motion_backend == "document_custom_v1":
-            self.root.title(f"V2 自定义动力学模型 · {scenario_path.name}")
         self._append_log(
             f"开始：{self.scenario_var.get()}，{ALGORITHMS[selected_algorithm]['label']}，预算 {limit:g} 秒，随机种子 {seed}",
             "phase",
@@ -1543,14 +1527,12 @@ class DeckDemoGUI:
             target=self._worker,
             args=(
                 scenario_path,
-                two_phase,
                 limit,
                 seed,
                 deck_snapshot,
                 contingency_snapshot,
                 selection.get("batch_id"),
                 selection.get("layout_id"),
-                motion_backend,
                 selected_algorithm,
                 static_policy_path,
             ),
@@ -1561,23 +1543,19 @@ class DeckDemoGUI:
     def _worker(
         self,
         scenario_path: Path,
-        two_phase: bool,
         limit: float,
         seed: int,
         deck_aircraft: list[dict[str, object]] | None = None,
         contingencies: list[dict[str, object]] | None = None,
         batch_id=None,
         layout_id=None,
-        motion_backend: str = "legacy",
-        algorithm: str | None = None,
+        algorithm: str = DEFAULT_ALGORITHM,
         static_policy_path: str | None = None,
     ) -> None:
         def progress(message: str) -> None:
             self.event_queue.put(("log", message))
 
-        selected_algorithm=algorithm_id(algorithm) if algorithm is not None else (
-            'document_control_search' if motion_backend=='document_custom_v1' else
-            'two_phase_cp' if two_phase else 'single_phase_hybrid')
+        selected_algorithm = algorithm
 
         def input_error(title: str, label: str, error: Exception) -> None:
             self.event_queue.put(("execution", {
@@ -1587,13 +1565,7 @@ class DeckDemoGUI:
             self.event_queue.put(("error", f"{scenario_path.name}：{error}", "", title))
 
         worker_started = time.perf_counter()
-        motion_backend='document_custom_v1' if selected_algorithm=='document_control_search' else 'legacy'
         try:
-            if motion_backend not in {"legacy", "document_custom_v1"}:
-                raise ValueError(f"不支持的运动模型：{motion_backend}")
-            custom = motion_backend == "document_custom_v1"
-            if custom and contingencies:
-                raise ValueError("自定义动力学模型暂不支持特情重规划；不会降级为旧运动模型")
             progress(f"加载场景：{scenario_path.name}")
             try:
                 scenario = load_gui_scenario(scenario_path, batch_id=batch_id, layout_id=layout_id)
@@ -1601,41 +1573,18 @@ class DeckDemoGUI:
                 input_error("场景加载失败", "场景未加载", exc)
                 return
             validate_selection(scenario,selected_algorithm)
-            if custom:
-                if deck_aircraft:
-                    raise ValueError("自定义动力学模型请在所选JSON中配置已有飞机")
-                from .custom_solver import prepare_custom_scenario
-
-                progress("自定义动力学模型：验证文档参数、参考点和碰撞多边形")
-                scenario = prepare_custom_scenario(scenario)
             if scenario_path.suffix.lower() == ".json":
                 progress(f"统一 JSON 输入：batch_id={batch_id}；阵位 / 资源 / 机型 / 任务均来自此文件")
                 if deck_aircraft or contingencies:
                     raise ValueError("统一输入任务请在 layout_input.json 中编辑已有飞机与特情，不能叠加历史界面输入")
                 try:
-                    scenario, info = prepare_gui_execution_scenario(
+                    scenario, _ = prepare_gui_execution_scenario(
                         scenario, selected_algorithm,
                     )
                 except ValueError as exc:
                     input_error("场景准备失败", "执行候选无效", exc)
                     return
-                if info is None:
-                    progress(
-                        "静态联合调度：保留统一输入的完整候选阵位目录，"
-                        "与 CLI 使用同一执行场景。"
-                    )
-                else:
-                    progress(
-                        f"纯内存执行候选过滤：保留 {len(scenario.slots)} 个候选；"
-                        f"完整阵位声明保留在统一输入。{info}"
-                    )
-            elif scenario.metadata.get("basedata") and not custom:
-                from .basedata_benchmark import execution_projection
-                runtime_dir = ROOT / ".bawooha-docs/test/basedata29-gui/runs" / scenario.name
-                runtime_path = runtime_dir / "execution_scenario.yaml"
-                info = execution_projection(scenario_path, runtime_path)
-                progress(f"BaseData 安全执行投影：29候选 → {info['active_catalogue_count']}候选，保留原坐标")
-                scenario = load_scenario_v2(runtime_path)
+                progress("静态联合调度：保留统一输入的完整候选阵位目录。")
             if deck_aircraft:
                 scenario = apply_mission_input(
                     scenario, deck_aircraft=deck_aircraft
@@ -1739,7 +1688,6 @@ class DeckDemoGUI:
         self._append_log(execution_label(report),"phase")
         custom = report.scenario.metadata.get('motion_backend') == 'document_custom_v1'
         if custom:
-            self.mode_var.set('自定义动力学模型')
             self.root.title(('V2 自定义动力学诊断 · ' if not report.feasible else 'V2 自定义动力学回放 · ') + report.scenario.name)
         if self.preview_after is not None:
             self.root.after_cancel(self.preview_after)

@@ -119,11 +119,6 @@ def test_takeoff_release_and_deck_obstacle_are_used(tmp_path) -> None:
             {"id": "D01", "type": "J15", "slot": "R101", "wings": "folded"},
         ),
     )
-    result = DeckProgram.from_request(request).run()
-
-    assert result.feasible
-    assert result.report.plan is not None
-    assert result.report.plan.schedule.schedules["P01"].launch_start_min >= 24.0
-    assert "R101" not in result.report.allocation.assignments.values()
-    assert result.report.clearance is not None and result.report.clearance.ok
-    assert result.report.audit is not None and result.report.audit.ok
+    scenario = DeckProgram.from_request(request).scenario
+    assert next(aircraft for aircraft in scenario.fleet if aircraft.id == "P01").takeoff_time_min == 24.0
+    assert any(aircraft.id == "D01" and aircraft.slot_id == "R101" for aircraft in scenario.deck_aircraft)

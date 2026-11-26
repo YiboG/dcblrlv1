@@ -14,11 +14,11 @@ from deck_rl_v2.program import (
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 
 
-@pytest.fixture(scope="module")
-def program_run(tmp_path_factory):
-    output_dir = tmp_path_factory.mktemp("program_4ac")
+@pytest.fixture(scope="session")
+def program_run(tmp_path_factory, static_input):
+    output_dir = tmp_path_factory.mktemp("program_static")
     request = ProgramRequest(
-        scenario_path=str(CONFIGS / "deck_v2_4ac.yaml"),
+        layout_input_path=str(static_input),
         options=ProgramOptions(time_limit_seconds=10, write_viewer=True),
         output_dir=str(output_dir),
     )
@@ -102,7 +102,7 @@ def test_viewer_contains_embedded_svg_and_frames(program_run) -> None:
     assert "const DATA =" in text
     assert "播放" in text
     assert "id=\"slider\"" in text
-    assert "deck_v2_4ac" in text
+    assert result.report.scenario.name in text
     assert "data-aircraft" in text
     assert "id=\"dynamic-layer\"" in text
     assert "actors[id]" in text

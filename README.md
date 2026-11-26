@@ -2,7 +2,7 @@
 
 甲板调度与路径规划工程实现。主线是V2包`src/deck_rl_v2`：有限机位、两阶段停放、前向滑行、四道独立排队、并发移动、固定步长重放与独立碰撞复核。V1的`deck_rl`环境保留但不再演进。
 
-## 当前结果
+## 历史算例
 
 | 场景 | 机数/放飞 | 分配(min) | 重放(min) | 峰值并发 | 路径最小(m) |
 | --- | --- | --- | --- | --- | --- |
@@ -13,6 +13,8 @@
 三档全部放飞、全部审计通过、无间距违规；三档都只有`feasible`，没有下界，不能写成最优。
 
 ## 快速开始
+
+V2 联合调度在桌面、CLI 和 Python API 中提供「启发式静态联合调度」（`static_deck_v1`，默认）与「强化学习引导静态联合调度」（`static_deck_rl_v1`）。新求解需要含 `baseData.geometry.static_schedule_v1` 的统一输入 JSON，学习排序还需要兼容的策略检查点。历史算例仍可加载已有回放。
 
 新增独立单机路由接口：只使用 JSON 中的甲板、机体、障碍和阵位信息，支持前进/倒车、软障碍清场诊断及 20ms 轨迹输出。协议、状态与限制见 [单机路径 JSON 接口](docs/route_json_interface.md)。
 
@@ -26,20 +28,12 @@ python -m deck_rl_v2 route --input examples/route/route_input.json --output outp
 cd /d/project/dcblrlv1
 source .venv/Scripts/activate
 
-# 完整程序（分配、路径、重放、审计、出图）
-py -m deck_rl_v2 program --scenario configs/deck_v2_15ac.yaml \
+# 完整程序（替换为自己的静态联合调度输入）
+py -m deck_rl_v2 program --layout-input path/to/static_case.json \
   --output-dir output/v2 --time-limit 60 --seed 7
-
-# 任务请求（降落时刻、释放时刻、死线、优先级、甲板已有飞机）
-py -m deck_rl_v2 program --request examples/mission_request_4ac.json
-py -m deck_rl_v2 program --request examples/deadline_request_4ac.json
 
 # 静态布局校验
 py -m deck_rl_v2 validate --scenario configs/deck_v2_15ac.yaml
-
-# 特情：把一个带死线的新任务插入既有计划
-py -m deck_rl_v2 insert --scenario configs/deck_v2_4ac.yaml \
-  --flights examples/insert_flight_4ac.json --freeze 18
 
 # 桌面界面
 py -m deck_rl_v2.gui

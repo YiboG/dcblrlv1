@@ -10,8 +10,8 @@ from pathlib import Path
 from .figure import write_layout_svg
 from .geometry import layout_warnings, validate_layout
 from .program import DeckProgram, ProgramOptions, ProgramRequest
-from .pipeline import export_report, solve_scenario_file
-from .algorithms import (ALGORITHMS, algorithm_help, solve_with_algorithm,
+from .pipeline import export_report
+from .algorithms import (ALGORITHMS, DEFAULT_ALGORITHM, algorithm_help, solve_with_algorithm,
                          execution_record, UnsupportedAlgorithmError)
 from .scenario import load_scenario_v2
 
@@ -52,63 +52,10 @@ def _contingency_one(args: argparse.Namespace) -> int:
     return 0 if result.feasible else 1
 
 
-def _insert_one(args: argparse.Namespace) -> int:
-    """Insert an urgent task into a solved plan with least disruption."""
-
-    from .insertion import plan_insertion
-
-    scenario = load_scenario_v2(args.scenario)
-    flights = json.loads(Path(args.flights).read_text(encoding="utf-8"))
-    slot_candidates = None
-    policy_slot = None
-    if args.policy:
-        from .rl.contingency import ContingencyInstance
-        from .rl.contingency_policy import load_policy
-        from .rl.train_contingency import choose_slot
-        from .scenario import apply_mission_input
-
-        inserted = apply_mission_input(scenario, flights=flights)
-        new_id = next(
-            aircraft.id
-            for aircraft in inserted.fleet
-            if aircraft.id not in {item.id for item in scenario.fleet}
-        )
-        instance = ContingencyInstance(
-            family="insert",
-            action_space="slot",
-            scenario=inserted,
-            seed=0,
-            freeze_min=args.freeze,
-            context={"new_aircraft": new_id, "flight": flights[0]},
-        )
-        policy, _meta = load_policy(args.policy)
-        policy_slot = choose_slot(policy, instance)
-        slot_candidates = [policy_slot]
-    result = plan_insertion(
-        scenario,
-        flights=flights,
-        freeze_min=args.freeze,
-        slot_candidates=slot_candidates,
-        max_candidates=args.max_candidates,
-        time_budget_seconds=args.time_budget,
-        scenario_path=args.scenario,
-    )
-    payload = result.as_dict()
-    if args.output:
-        Path(args.output).write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-    print(json.dumps(payload, ensure_ascii=False))
-    return 0 if result.feasible else 1
-
-
 def _run_one(args: argparse.Namespace) -> int:
     from .layout_input import compile_layout_input
     from .execution_input import prepare_execution_scenario
     scene=compile_layout_input(args.scenario) if Path(args.scenario).suffix.lower()=='.json' else load_scenario_v2(args.scenario)
-    if args.algorithm=='document_control_search':
-        from .custom_config import prepare_custom_scenario
-        scene=prepare_custom_scenario(scene)
     scene=prepare_execution_scenario(scene, args.algorithm)
     report=solve_with_algorithm(scene,algorithm=args.algorithm,scenario_path=args.scenario,
         time_limit_seconds=args.time_limit,seed=args.seed,
@@ -153,8 +100,6 @@ def _run_one(args: argparse.Namespace) -> int:
 def _program_one(args: argparse.Namespace) -> int:
     if args.request and args.algorithm is not None:
         raise SystemExit('使用--request时请在options.algorithm中指定算法，不能再叠加--algorithm')
-    if args.single_phase and args.algorithm not in (None,'single_phase_hybrid'):
-        raise SystemExit('--single-phase与--algorithm矛盾；请仅指定--algorithm')
     if args.request:
         if args.scenario or args.layout_input or args.batch_id is not None or args.layout_id is not None:
             raise SystemExit("program: put input and batch/layout selection in --request, or use CLI input options")
@@ -174,7 +119,6 @@ def _program_one(args: argparse.Namespace) -> int:
                 dt_min=args.dt,
                 include_images=not args.no_images,
                 write_viewer=not args.no_viewer,
-                two_phase=False if args.single_phase else None,
                 algorithm=args.algorithm,
                 rl_policy_path=args.rl_policy,
                 rl_candidate=args.rl_candidate,
@@ -289,7 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
     route.set_defaults(handler=_route_one)
 
     run = sub.add_parser("run", help="solve one scenario and export artifacts")
-    run.add_argument("--scenario", required=True, help="V2 YAML scenario path")
+    run.add_argument("--scenario", required=True, help="static scheduling input with static_schedule_v1")
     run.add_argument("--output-dir", default="output/v2")
     run.add_argument("--time-limit", type=float, default=30.0, dest="time_limit")
     run.add_argument("--seed", type=int, default=7)
@@ -301,7 +245,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="draw silhouettes only, without the aircraft pictures",
     )
-    run.add_argument("--algorithm", choices=tuple(ALGORITHMS), default="single_phase_hybrid",
+    run.add_argument("--algorithm", choices=tuple(ALGORITHMS), default=DEFAULT_ALGORITHM,
                      help="algorithm identity; " + algorithm_help())
     run.add_argument("--rl-policy", default=None,
                      help="versioned policy checkpoint required by 强化学习引导静态联合调度 (static_deck_rl_v1)")
@@ -323,11 +267,6 @@ def build_parser() -> argparse.ArgumentParser:
     program.add_argument("--dt", type=float, default=None)
     program.add_argument("--no-images", action="store_true")
     program.add_argument("--no-viewer", action="store_true")
-    program.add_argument(
-        "--single-phase",
-        action="store_true",
-        help="disable the recovery-park -> launch-park relocation flow",
-    )
     program.add_argument(
         "--rl-policy",
         default=None,
@@ -371,32 +310,6 @@ def build_parser() -> argparse.ArgumentParser:
     contingency.add_argument("--output-dir", default=".bawooha-docs/特情处置/exports", help="directory for layout input/output and process-planning input JSON")
     contingency.set_defaults(handler=_contingency_one)
 
-    insert = sub.add_parser(
-        "insert",
-        help="insert an urgent task into an existing plan with least disruption",
-    )
-    insert.add_argument("--scenario", required=True)
-    insert.add_argument(
-        "--flights",
-        required=True,
-        help="JSON file with the new flight objects (mission-input format)",
-    )
-    insert.add_argument(
-        "--freeze",
-        type=float,
-        default=0.0,
-        help="instant the task arrives; movements started before it are frozen",
-    )
-    insert.add_argument("--max-candidates", type=int, default=12)
-    insert.add_argument("--time-budget", type=float, default=180.0)
-    insert.add_argument("--output", default=None)
-    insert.add_argument(
-        "--policy",
-        default=None,
-        help="contingency slot policy checkpoint; the policy picks the slot",
-    )
-    insert.set_defaults(handler=_insert_one)
-
     validate = sub.add_parser("validate", help="validate the static layout only")
     validate.add_argument("--scenario", required=True)
     validate.set_defaults(handler=_validate_one)
@@ -414,6 +327,8 @@ def main(argv: list[str] | None = None) -> int:
         artifact=str(export_rejection(error,directory)) if directory else None
         print(json.dumps(dict(status='UNSUPPORTED',execution=error.execution,error=str(error),artifact=artifact),ensure_ascii=False))
         return 2
+    except ValueError as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

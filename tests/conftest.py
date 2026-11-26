@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
+import runpy
 
 import pytest
 
@@ -8,6 +10,16 @@ from deck_rl_v2.scenario import load_scenario_v2
 
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
+
+
+@pytest.fixture(scope="session")
+def static_input(tmp_path_factory):
+    archive = CONFIGS.parent / ".bawooha-docs/imports/static-deck-solver-7c4f1e1b"
+    raw = json.loads((archive / "13ac_input.json").read_text(encoding="utf-8"))
+    build = runpy.run_path(str(archive / "run_static.py"))["build"]
+    path = tmp_path_factory.mktemp("static_input") / "input.json"
+    path.write_text(json.dumps(build(raw, 1), ensure_ascii=False), encoding="utf-8")
+    return path
 
 
 @pytest.fixture(scope="session")

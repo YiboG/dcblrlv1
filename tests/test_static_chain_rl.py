@@ -12,8 +12,13 @@ from deck_rl_v2.algorithms import (
     algorithm_help,
     algorithm_id,
     execution_text,
+    record,
+    restore_execution,
+    solve_with_algorithm,
 )
+from deck_rl_v2.cli import build_parser
 from deck_rl_v2.gui import DEMO_ALGORITHM_IDS
+from deck_rl_v2.pipeline import solve_scenario
 from deck_rl_v2.program import ProgramOptions
 from deck_rl_v2.layout_input import compile_layout_input
 from deck_rl_v2.path_network import PathResult
@@ -245,12 +250,12 @@ def test_static_algorithm_labels_and_legacy_names_map_to_stable_identities() -> 
         "static_deck_v1": "启发式静态联合调度",
         "static_deck_rl_v1": "强化学习引导静态联合调度",
     }
-    assert {key: ALGORITHMS[key]["label"] for key in expected} == expected
+    assert {key: item["label"] for key, item in ALGORITHMS.items()} == expected
     assert algorithm_id("启发式静态联合调度") == "static_deck_v1"
     assert algorithm_id("强化学习引导静态联合调度") == "static_deck_rl_v1"
     assert algorithm_id("纯启发式三级分配 + 曲率 RRT 路径规划") == "static_deck_v1"
     assert algorithm_id("静态链 RL 分支排序 + 精确回溯执行") == "static_deck_rl_v1"
-    assert DEMO_ALGORITHM_IDS[-2:] == ("static_deck_v1", "static_deck_rl_v1")
+    assert DEMO_ALGORITHM_IDS == tuple(expected)
     help_text = algorithm_help()
     assert "static_deck_v1=启发式静态联合调度" in help_text
     assert "static_deck_rl_v1=强化学习引导静态联合调度" in help_text
@@ -265,6 +270,32 @@ def test_static_algorithm_labels_and_legacy_names_map_to_stable_identities() -> 
     assert "实际算法：强化学习引导静态联合调度" in execution
     assert "纯启发式三级分配" not in execution
     assert "静态链 RL 分支排序" not in execution
+
+
+def test_new_runs_reject_retired_algorithms_but_saved_execution_still_loads() -> None:
+    retired = "single_phase_hybrid"
+    scene = SimpleNamespace(metadata={})
+    assert ProgramOptions().algorithm == "static_deck_v1"
+
+    with pytest.raises(ValueError, match="已停用"):
+        ProgramOptions(algorithm=retired)
+    with pytest.raises(ValueError, match="已停用"):
+        solve_with_algorithm(scene, algorithm=retired)
+    with pytest.raises(ValueError, match="已停用"):
+        solve_scenario(scene)
+
+    parser = build_parser()
+    assert parser.parse_args(["run", "--scenario", "test.json"]).algorithm == "static_deck_v1"
+    for command, args in (("run", ["--scenario", "test.json"]), ("program", [])):
+        for allowed in DEMO_ALGORITHM_IDS:
+            assert parser.parse_args([command, *args, "--algorithm", allowed]).algorithm == allowed
+        with pytest.raises(SystemExit, match="2"):
+            parser.parse_args([command, *args, "--algorithm", retired])
+
+    metadata = record(scene, retired, retired, "passed")
+    restored = restore_execution(scene, {"execution": metadata}, {"execution": metadata})
+    assert restored == metadata
+    assert "实际算法：单阶段混合搜索（对照）" in execution_text(restored)
 
 
 def test_public_rl_package_keeps_four_stage_and_static_chain_exports() -> None:

@@ -18,9 +18,7 @@ from .figure import write_layout_svg
 from .pipeline import (
     ScenarioReport,
     export_report,
-    solve_scenario,
 )
-from .two_phase import solve_two_phase_scenario
 from .scenario import ScenarioV2, apply_mission_input, load_scenario_v2
 from .layout_input import DEFAULT_LAYOUT_INPUT, compile_layout_input
 from .simulator import DeckSimulatorV2, Frame
@@ -49,27 +47,17 @@ class ProgramOptions:
     motion_backend: str = "legacy"
 
     def __post_init__(self) -> None:
-        from .algorithms import algorithm_id
-        if self.motion_backend not in {'legacy','document_custom_v1'}:
-            raise ValueError('motion_backend must be legacy or document_custom_v1')
-        selected=algorithm_id(self.algorithm) if self.algorithm is not None else (
-            'document_control_search' if self.motion_backend=='document_custom_v1' else
-            'two_phase_cp' if self.two_phase is not False else 'single_phase_hybrid')
-        if self.algorithm is not None and self.two_phase is not None and bool(self.two_phase)!=(selected!='single_phase_hybrid'):
-            raise ValueError('algorithm与旧two_phase参数矛盾；请仅指定algorithm')
-        if self.motion_backend=='document_custom_v1' and self.two_phase is False:
-            raise ValueError('document_custom_v1 requires a compatible algorithm; two_phase=False矛盾')
-        if self.algorithm is not None and self.motion_backend=='document_custom_v1' and selected!='document_control_search':
-            raise ValueError('algorithm与motion_backend参数矛盾')
+        from .algorithms import DEFAULT_ALGORITHM, algorithm_id
+
+        if self.motion_backend != 'legacy':
+            raise ValueError('静态联合调度要求 motion_backend=legacy')
+        if self.two_phase is False:
+            raise ValueError('旧单阶段模式已停用，请使用 algorithm 选择静态联合调度算法')
+        selected = DEFAULT_ALGORITHM if self.algorithm is None else algorithm_id(self.algorithm)
         if selected == 'static_deck_rl_v1' and not self.rl_policy_path:
             raise ValueError('static_deck_rl_v1 requires options.rl_policy_path')
-        object.__setattr__(self,'algorithm',selected)
-        object.__setattr__(self,'motion_backend','document_custom_v1' if selected=='document_control_search' else 'legacy')
-        object.__setattr__(self,'two_phase',selected!='single_phase_hybrid')
-        if self.motion_backend not in {"legacy", "document_custom_v1"}:
-            raise ValueError("motion_backend must be legacy or document_custom_v1")
-        if self.motion_backend == "document_custom_v1" and not self.two_phase:
-            raise ValueError("document_custom_v1 requires the complete two-phase/batch workflow")
+        object.__setattr__(self, 'algorithm', selected)
+        object.__setattr__(self, 'two_phase', True)
 
 
 @dataclass(frozen=True)
@@ -359,16 +347,11 @@ class DeckProgram:
             if self.contingency_entries or self.options.rl_candidate or self.options.rl_dispatch_actions or self.options.rl_launch_actions:
                 raise UnsupportedAlgorithmError(self.scenario,self.options.algorithm,
                     '特情/RL会改变所选搜索策略，尚未注册为独立算法；请清除这些覆盖项')
-            if self.options.algorithm=='document_control_search':
-                from .custom_config import prepare_custom_scenario
-                self.scenario=prepare_custom_scenario(self.scenario)
             self.scenario=prepare_execution_scenario(self.scenario, self.options.algorithm)
             algorithm_options={}
-            if self.options.algorithm=='single_phase_hybrid':
-                algorithm_options['max_repairs']=self.options.max_repairs
-            elif self.options.algorithm=='static_deck_rl_v1':
+            if self.options.algorithm=='static_deck_rl_v1':
                 algorithm_options['rl_policy_path']=self.options.rl_policy_path
-            elif self.options.max_repairs!=3:
+            if self.options.max_repairs!=3:
                 raise UnsupportedAlgorithmError(self.scenario,self.options.algorithm,
                     '旧max_repairs选项仅适用于单阶段混合搜索，不能覆盖当前算法的内部策略')
             self.report=solve_with_algorithm(self.scenario,algorithm=self.options.algorithm,

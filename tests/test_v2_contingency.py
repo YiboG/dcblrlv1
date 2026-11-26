@@ -119,35 +119,14 @@ def test_measure_disruption_flags_a_moved_frozen_move() -> None:
     assert "P01" in relaxed.changed
 
 
-def test_plan_insertion_meets_a_deadline_without_breaking_the_audit() -> None:
+def test_legacy_insertion_without_baseline_rejects_retired_solver() -> None:
     scenario = load_scenario_v2("configs/deck_v2_4ac.yaml")
-    result = plan_insertion(
-        scenario,
-        flights=[
-            {
-                "aircraft": "P05",
-                "type": "J15",
-                "landing_time_min": 12.0,
-                "takeoff_time_min": 14.0,
-                "launch_deadline_min": 40.0,
-                "priority": 1,
-                "tasks": ["fuel"],
-                "fuel_tons": 2.0,
-                "weapon_type": "A",
-                "recovery_order": 5,
-            }
-        ],
-        freeze_min=12.0,
-        max_candidates=3,
-        time_budget_seconds=240.0,
-    )
-    assert result.feasible
-    assert result.best is not None
-    assert result.best.deadlines is not None
-    assert result.best.deadlines.met == result.best.deadlines.total
-    # Feasible already means the replay, frame audit and clearance all passed.
-    assert result.best.feasible
-    assert not result.best.plan.issues
+    with pytest.raises(ValueError, match="two_phase_cp"):
+        plan_insertion(
+            scenario,
+            flights=[{"aircraft": "P05", "type": "J15", "landing_time_min": 12.0,
+                      "tasks": ["fuel"], "recovery_order": 5}],
+        )
 
 
 @pytest.mark.parametrize("family", ["insert", "deadline", "corridor"])
@@ -237,32 +216,9 @@ def test_request_carries_contingencies() -> None:
     assert request.to_dict()["contingencies"][0]["kind"] == "runway_failure"
 
 
-def test_contingency_solve_handles_a_late_urgent_task() -> None:
-    """A late arrival behind occupied rows needs the insertion planner."""
-
+def test_legacy_contingency_solve_rejects_retired_solver() -> None:
     from deck_rl_v2.contingencies import solve_with_contingencies
 
     base = load_scenario_v2("configs/deck_v2_4ac.yaml")
-    report, notes = solve_with_contingencies(
-        base,
-        [
-            {
-                "kind": "urgent_task",
-                "freeze_min": 20.0,
-                "aircraft": {
-                    "aircraft": "T01",
-                    "type": "J15",
-                    "launch_deadline_min": 45.0,
-                    "priority": 1,
-                    "tasks": ["fuel"],
-                },
-            }
-        ],
-        time_limit_seconds=5.0,
-        seed=7,
-        max_candidates=3,
-    )
-    assert report.feasible
-    assert report.plan is not None
-    assert "T01" in {aircraft.id for aircraft in report.scenario.fleet}
-    assert any("插入" in note for note in notes)
+    with pytest.raises(ValueError, match="two_phase_cp"):
+        solve_with_contingencies(base, [])

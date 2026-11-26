@@ -135,27 +135,25 @@ def _write_execution_snapshot(scene, raw: dict, output_path: Path) -> None:
 
 
 def run_attempt(source: Path, output: Path, *, batch_id: str | None = None,
-                layout_id: str | None = None, time_limit: float = 30., motion_backend: str = 'legacy', algorithm: str | None = None) -> dict:
-    from .two_phase import solve_two_phase_scenario
+                layout_id: str | None = None, time_limit: float = 30., motion_backend: str = 'legacy',
+                algorithm: str | None = None, rl_policy_path: str | None = None) -> dict:
+    from .algorithms import ALGORITHMS, DEFAULT_ALGORITHM, algorithm_id, execution_record, solve_with_algorithm
     from .pipeline import export_report
 
     output.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
-    payload = {'source': str(source), 'route': 'V2 two-phase', 'status': 'ERROR',
+    payload = {'source': str(source), 'status': 'ERROR',
                'full_basedata_execution_passed': False}
     try:
+        if motion_backend != 'legacy':
+            raise ValueError('静态联合调度要求 motion_backend=legacy')
+        selected_algorithm = DEFAULT_ALGORITHM if algorithm is None else algorithm_id(algorithm)
         derived = output / 'execution_scenario.yaml'
         payload['source_sha256'] = hashlib.sha256(source.read_bytes()).hexdigest()
         if source.suffix.lower() == '.json':
             from .layout_input import compile_layout_input, layout_to_scenario_dict
             from .execution_input import prepare_execution_scenario
             scene = compile_layout_input(source, batch_id=batch_id, layout_id=layout_id)
-            if motion_backend == 'document_custom_v1':
-                from .custom_config import prepare_custom_scenario
-                scene=prepare_custom_scenario(scene)
-            elif motion_backend != 'legacy':
-                raise ValueError('Unknown motion backend')
-            selected_algorithm=algorithm or ('document_control_search' if motion_backend=='document_custom_v1' else 'two_phase_cp')
             scene=prepare_execution_scenario(scene, selected_algorithm)
             payload['input_kind'] = 'layout_input'
             selected = scene.metadata['layout_input']
@@ -183,12 +181,11 @@ def run_attempt(source: Path, output: Path, *, batch_id: str | None = None,
         elif mode == 'staged_batch':
             payload['route'] = 'V2 four-stage batch'
         payload['motion_backend']=motion_backend
-        from .algorithms import solve_with_algorithm,execution_record,ALGORITHMS
-        selected=algorithm or ('document_control_search' if motion_backend=='document_custom_v1' else 'two_phase_cp')
-        report=solve_with_algorithm(scene,algorithm=selected,scenario_path=str(derived),time_limit_seconds=time_limit,
-            progress=lambda msg:print(msg,flush=True))
+        policy_options = {'rl_policy_path': rl_policy_path} if selected_algorithm == 'static_deck_rl_v1' else {}
+        report=solve_with_algorithm(scene,algorithm=selected_algorithm,scenario_path=str(derived),time_limit_seconds=time_limit,
+            progress=lambda msg:print(msg,flush=True),**policy_options)
         payload['execution']=execution_record(report)
-        payload['route']=ALGORITHMS[selected]['label']
+        payload['route']=ALGORITHMS[selected_algorithm]['label']
         repairs = []
         forbidden = set()
         # Repair a concrete failed recovery/launch assignment, rather than
@@ -240,16 +237,18 @@ def main() -> int:
     selection.add_argument('--batch-id', help='select an explicit batch in the unified JSON')
     parser.add_argument('--layout-id', help='select an explicit layout in the selected batch')
     parser.add_argument('--time-limit', type=float, default=30.)
-    from .algorithms import ALGORITHMS, algorithm_help
-    parser.add_argument("--algorithm", choices=tuple(ALGORITHMS), default="two_phase_cp",
+    from .algorithms import ALGORITHMS, DEFAULT_ALGORITHM, algorithm_help
+    parser.add_argument("--algorithm", choices=tuple(ALGORITHMS), default=DEFAULT_ALGORITHM,
                         help="algorithm identity; " + algorithm_help())
+    parser.add_argument("--rl-policy", help="checkpoint required by static_deck_rl_v1")
     args = parser.parse_args()
     results = []
     if args.input_dir is not None:
         if args.batch_id is not None or args.layout_id is not None:
             parser.error('--batch-id/--layout-id require --layout-input')
         for count in args.counts or [4, 10, 15]:
-            results.append(run_attempt(args.input_dir / f'scenario_{count}ac.yaml', args.output_dir / f'v2_{count}ac', time_limit=args.time_limit,algorithm=args.algorithm))
+            results.append(run_attempt(args.input_dir / f'scenario_{count}ac.yaml', args.output_dir / f'v2_{count}ac',
+                                       time_limit=args.time_limit, algorithm=args.algorithm, rl_policy_path=args.rl_policy))
     else:
         from .layout_input import DEFAULT_LAYOUT_INPUT
         if args.layout_input is not None:
@@ -269,7 +268,8 @@ def main() -> int:
         for source, batch_id in requests:
             label = re.sub(r'[^\w.-]', '_', batch_id.removeprefix('batch-') if batch_id else 'selected')
             results.append(run_attempt(source, args.output_dir / f'v2_{label}', batch_id=batch_id,
-                                       layout_id=args.layout_id, time_limit=args.time_limit,algorithm=args.algorithm))
+                                       layout_id=args.layout_id, time_limit=args.time_limit,
+                                       algorithm=args.algorithm, rl_policy_path=args.rl_policy))
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / 'benchmark_summary.json').write_text(
         json.dumps(results, ensure_ascii=False, indent=2), encoding='utf-8'

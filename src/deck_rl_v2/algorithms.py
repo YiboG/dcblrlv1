@@ -12,7 +12,7 @@ import hashlib
 from pathlib import Path
 
 SCHEMA='deck.algorithm-execution.v1'
-ALGORITHMS={
+_ALGORITHM_METADATA={
     'two_phase_cp':dict(label='两阶段 CP-SAT（分配→路径重排）',module='two_phase',function='solve_two_phase_scenario',
         flows={'two_site_support'},stages=['CP-SAT recovery/prelaunch assignment and operation schedule (greedy hints only)',
             'occupancy-aware physical paths and rescheduling', 'execution audit']),
@@ -39,6 +39,11 @@ ALGORITHMS={
     'rolling_serial_policy':dict(label='逐机串行规则搜索',module='rolling_solver',function='solve_rolling_scenario',
         flows={'serial_one_stop'},stages=['serial recovery/support/departure policy','physical route search','execution audit']),
 }
+DEFAULT_ALGORITHM = 'static_deck_v1'
+ALGORITHMS = {
+    key: _ALGORITHM_METADATA[key]
+    for key in (DEFAULT_ALGORITHM, 'static_deck_rl_v1')
+}
 LEGACY_LABELS={'两阶段（回收位→起飞位）':'two_phase_cp','单阶段（对照）':'single_phase_hybrid',
                '自定义动力学模型':'document_control_search',
                '纯启发式三级分配 + 曲率 RRT 路径规划':'static_deck_v1',
@@ -48,12 +53,19 @@ FLOW_LABELS={'two_site_support':'回收/保障停位→起飞前停位→放飞'
              'four_stage':'回收布列→保障站→起飞前停机最后保障→滑行放飞','serial_one_stop':'逐机回收→原位保障→放飞'}
 
 
-def algorithm_id(value):
-    if value in ALGORITHMS:return value
+def _recorded_algorithm_id(value):
+    if value in _ALGORITHM_METADATA:return value
     if value in LEGACY_LABELS:return LEGACY_LABELS[value]
-    for key,item in ALGORITHMS.items():
+    for key,item in _ALGORITHM_METADATA.items():
         if value==item['label']:return key
     raise ValueError(f'未知求解算法：{value!r}')
+
+
+def algorithm_id(value):
+    selected = _recorded_algorithm_id(value)
+    if selected not in ALGORITHMS:
+        raise ValueError(f'求解算法 {selected} 已停用。可选算法：{algorithm_help()}')
+    return selected
 
 
 def algorithm_help():
@@ -85,7 +97,7 @@ def record(scene,selected,executed=None,status='rejected',reason=None):
         business_flow=business_flow(scene),status=status,reason=reason,
         source_sha256=scene.metadata.get('layout_input',{}).get('source_sha256'),
         business_input_sha256=business_input_hash(scene),
-        stages=list(ALGORITHMS[selected]['stages']),provenance='explicit_selection')
+        stages=list(_ALGORITHM_METADATA[selected]['stages']),provenance='explicit_selection')
 
 
 def business_input_hash(scene):
@@ -96,11 +108,15 @@ def business_input_hash(scene):
 class UnsupportedAlgorithmError(ValueError):
     def __init__(self,scene,selected,reason):
         self.execution=record(scene,selected,reason=reason)
-        super().__init__(f"算法“{ALGORITHMS[selected]['label']}”不支持业务“{business_flow(scene)['label']}”：{reason}")
+        super().__init__(f"算法“{_ALGORITHM_METADATA[selected]['label']}”不支持业务“{business_flow(scene)['label']}”：{reason}")
 
 
 def validate_selection(scene,selected):
-    selected=algorithm_id(selected);flow=business_flow(scene)['id']
+    return _validate_business_selection(scene, algorithm_id(selected))
+
+
+def _validate_business_selection(scene, selected):
+    flow=business_flow(scene)['id']
     layout=scene.metadata.get('layout_input',{})
     availability=layout.get('availability_windows_min',{})
     site_availability=layout.get('site_availability_windows_min',{})
@@ -129,7 +145,7 @@ def validate_selection(scene,selected):
         raise UnsupportedAlgorithmError(scene,selected,'staged_flow四阶段约束与业务流程标识不一致，不能忽略这些约束')
     if geometry.get('parking_heading') and selected not in {'batch_cmax_cp','batch_route_rl','masked_ppo_curve_rrt',*static_algorithms}:
         raise UnsupportedAlgorithmError(scene,selected,'该算法未接入自由停放朝向搜索，不能静默按固定朝向处理此输入')
-    if flow not in ALGORITHMS[selected]['flows']:
+    if flow not in _ALGORITHM_METADATA[selected]['flows']:
         missing=('缺少独立保障站与起飞前停位分配、两次转场、最后保障及阶段门限建模能力'
                  if flow=='four_stage' else '尚未实现该业务的全批/逐机阶段门限、资源与停位占用约束')
         raise UnsupportedAlgorithmError(scene,selected,missing+'；未调用其他求解算法')
@@ -187,9 +203,6 @@ def solve_with_algorithm(scene,*,algorithm,**kwargs):
     from .physical_constraints import attach_physical_constraints
     scene=attach_physical_constraints(scene)
     item=ALGORITHMS[selected]
-    if selected=='document_control_search':
-        from .custom_config import prepare_custom_scenario
-        scene=prepare_custom_scenario(scene)
     function=getattr(importlib.import_module('deck_rl_v2.'+item['module']),item['function'])
     return function(scene,algorithm=selected,**kwargs)
 
@@ -209,7 +222,7 @@ def execution_text(data):
     def label(key):
         value=data.get(key)
         pending = {'rejected', 'capability_mismatch', 'ready'}
-        return ALGORITHMS.get(value,{}).get(
+        return _ALGORITHM_METADATA.get(value,{}).get(
             'label',
             value or ('未执行' if key == 'executed_algorithm' and data.get('status') in pending else '历史未知'),
         )
@@ -224,7 +237,9 @@ def restore_execution(scene,*payloads):
     values=[p.get('execution') for p in payloads]
     if not any(v and v.get('schema')==SCHEMA for v in values):return {}
     if any(v!=values[0] for v in values):raise ValueError('保存文件的算法执行记录不一致')
-    value=values[0];selected=validate_selection(scene,value['selected_algorithm'])
+    value = values[0]
+    selected = _recorded_algorithm_id(value['selected_algorithm'])
+    _validate_business_selection(scene, selected)
     if (value.get('executed_algorithm')!=selected or value.get('business_flow')!=business_flow(scene)
             or value.get('source_sha256')!=scene.metadata.get('layout_input',{}).get('source_sha256')
             or value.get('business_input_sha256')!=business_input_hash(scene)):

@@ -70,7 +70,8 @@ def test_simulator_reports_relocating_state(two_phase_4, scenario_4) -> None:
     assert item.launch_slot_id == row.launch_slot_id
 
 
-def test_two_phase_program_is_default(tmp_path) -> None:
+def test_program_rejects_two_phase_input(tmp_path) -> None:
+    from deck_rl_v2.algorithms import UnsupportedAlgorithmError
     from deck_rl_v2.program import DeckProgram, ProgramOptions, ProgramRequest
 
     request = ProgramRequest(
@@ -78,9 +79,6 @@ def test_two_phase_program_is_default(tmp_path) -> None:
         options=ProgramOptions(time_limit_seconds=10, write_viewer=False),
         output_dir=str(tmp_path),
     )
-    result = DeckProgram.from_request(request).run()
-    payload = result.to_dict()
-
-    assert payload["parking_mode"] == "two-phase"
-    assert payload["launch_assignments"]
-    assert payload["feasible"] is True
+    assert request.options.algorithm == "static_deck_v1"
+    with pytest.raises(UnsupportedAlgorithmError, match="static_schedule_v1"):
+        DeckProgram.from_request(request).run()
