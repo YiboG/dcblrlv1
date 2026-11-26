@@ -22,11 +22,12 @@ from .batch_rl import _earliest_calendar_slot, _within_availability_window
 from .batch_solver import GAP, _allocation, _networks, _recovery_handoff, _sweep
 from .clearance import build_clearance_report
 from .geometry import aircraft_polygon, island_polygon, deck_polygon
-from .ground_actions import EngineAction, audit_ground_engine_states, audit_rear_sweeps, declared_warm_sites, rear_clearance
+from .ground_actions import EngineAction, audit_ground_engine_states, audit_rear_sweeps, declared_warm_sites, rear_clearance, swept_outline
 from .mission import MissionPlan, PlannedMovement, WingTask, PlanBuildFailure, diagnostic_plan
-from .path_network import build_takeoff_track, slot_node
+from .path_network import PathResult, build_takeoff_track, slot_node
 from .pipeline import ScenarioReport, audit_plan
-from .static_contract import CONTRACT, OBJECTIVE, WINGS, prepare, transition_clear, metrics, objective_key
+from .static_contract import (CONTRACT, OBJECTIVE, WINGS, prepare, transition_clear, metrics,
+                              objective_key, departure_order, stand_levels, ordered_stands)
 from .recovery_parking import is_free_recovery_site
 
 
@@ -131,10 +132,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
           observer=None):
     from .paper_ppo_rrt import CurveRRT
     from .static_deck import (_cached_route_catalog, _with_packed_slots, restricted_region,
-                             _buffered_outline, _departure_levels, _topological,
+                             _buffered_outline, _topological,
                              _service_sites, _catalog_cache_identity, _unavailable_site_ids,
                              _disk_connected, _worker_count, _worker_init, _worker_plan)
-    from .static_branch import Candidate, CANDIDATE_CONTRACT, SEARCH_CONTRACT, features, validate_order
+    from .static_branch import Candidate, CANDIDATE_CONTRACT, SEARCH_CONTRACT, features, validate_order, level_capacity_penalty, final_action_priority
     entered = time.perf_counter()
     scene = prepare(scene)
     # v1 observations omit wings, ongoing jobs and recovery progress. Explicitly
@@ -176,19 +177,22 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     emit('静态路径目录缓存：' + ('命中' if catalog_cache['hit'] else '未命中并构建'))
     if spec.get('parking_mode') == 'packed_forward':
         scene = _with_packed_slots(scene)
-        if 'ready_slot_ids' not in raw:
-            scene.metadata['static_ready_slot_ids'] += [s.id for s in scene.slots if s.id.startswith('__free_recovery__:PK')]
     preprocessing = time.perf_counter()-pre_started
     search_started = time.perf_counter()
     deadline = search_started + max(0., budget)
     execution_identity = _catalog_cache_identity(scene)
     unavailable = _unavailable_site_ids(scene)
     launch_sites = [s for s in scene.slots if s.id not in unavailable
-                    and 'launch_staging' in s.roles and s.id in declared_warm_sites(scene)
+                    and 'launch_staging' in s.roles
                     and any(r.id==s.id and all(scene.runway_allowed(aid,r.id) for aid in ids) for r in scene.runways)]
     if not launch_sites:
-        raise ValueError('没有全批允许且同时具备暖机能力的起飞位')
-    levels = _departure_levels(scene)
+        raise ValueError('没有全批允许的实际起飞位')
+    warm_sites = [s for s in scene.slots if s.id not in unavailable and s.id in declared_warm_sites(scene)]
+    if not warm_sites:
+        raise ValueError('没有可用的开车暖车位置')
+    sequence = departure_order(scene)
+    order_index = {aid: index for index, aid in enumerate(sequence)}
+    levels = stand_levels(scene)
     supports = {aid:{s.id for s in _service_sites(scene, scene.aircraft_by_id[aid])} for aid in ids}
     support_ids = set().union(*supports.values())
     entry, _ = _recovery_handoff(scene)
@@ -264,10 +268,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 dominance[key[0]].append((key[1], answer))
         pool_batches += 1
 
-    def route(aid, start, end, world, form, guide=()):
+    def route(aid, start, end, world, form, guide=(), *, forward=False):
         check()
         obs = obstacles_key(world, aid)
         base = (scene.aircraft_type(aid), form, pose_key(start), pose_key(end), tuple(guide))
+        if forward:
+            base += ('taxi_forward',)
         key = base,obs
         if key in query_cache:
             cache_stats['query_hits'] += 1
@@ -283,12 +289,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             return None
         cache_stats['query_misses'] += 1
         kind = scene.aircraft_type(aid).name
-        planner_key = kind,form
+        planner_key = kind,form,forward
         if planner_key not in planners:
             # CurveRRT uses the connector and geometric checker, not the graph's
             # precomputed edges. Rebind its connector cache to the actual form.
             from functools import lru_cache
-            network = copy.copy(tow[kind])
+            network = copy.copy(taxi[kind] if forward else tow[kind])
             network.wings = form
             network._cached_static_connector = lru_cache(maxsize=2048)(network._static_connector)
             planners[planner_key] = CurveRRT(network, seed, stats, iterations=limits['path_iterations'])
@@ -297,7 +303,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         before = time.perf_counter()
         hopeless = False
         if os.environ.get('STATIC_PRECHECK_OFF', '0') != '1':
-            hopeless = not _disk_connected(tow[kind], scene.aircraft_type(aid), start, end, shapes, form)
+            hopeless = not _disk_connected(planners[planner_key].network, scene.aircraft_type(aid), start, end, shapes, form)
             cache_stats['precheck_microseconds'] += round((time.perf_counter()-before)*1e6)
         if hopeless:
             cache_stats['precheck_pruned'] += 1
@@ -320,6 +326,54 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 emit('[precheck-VIOLATION] '+aid)
         # A finite failure is never stored: another branch/budget may succeed.
         return answer
+
+    def engine_path_clear(aid, poses, world):
+        definition = scene.aircraft_type(aid)
+        obstacles = [aircraft_polygon(scene.aircraft_type(other), pose, form=form)
+                     for other, (pose, form) in world.items() if other != aid]
+        obstacles.append(island_polygon(scene))
+        outline = partial(rear_clearance, definition, wing_form='unfolded', from_center=True)
+        pairs = zip(poses, poses[1:]) if len(poses) > 1 else [(poses[0], poses[0])]
+        for left, right in pairs:
+            plume = swept_outline((left, 'unfolded'), (right, 'unfolded'),
+                                  lambda pose, form: outline(pose))
+            if any(plume.intersects(obstacle) for obstacle in obstacles):
+                return False
+        return True
+
+    def launch_path(aid, start, runway, world):
+        from deck_rl.domain import Pose
+        from .path_network import _straight_poses
+        goal = runway.entry_pose
+        same_pose = (math.hypot(start.x-goal.x, start.y-goal.y) < 1e-7
+                     and abs((start.heading_deg-goal.heading_deg+180) % 360-180) < 1e-7)
+        distance = 0. if same_pose else scene.launch_final_straight_m
+        theta = math.radians(runway.heading_deg)
+        approach = Pose(goal.x-distance*math.cos(theta), goal.y-distance*math.sin(theta), runway.heading_deg)
+        result = route(aid, start, approach, world, 'unfolded', forward=True)
+        if result is None:
+            return None
+        straight = _straight_poses(approach, distance, runway.heading_deg)
+        poses = result.poses + tuple(straight[1:]) if straight else result.poses
+        obstacles = [aircraft_polygon(scene.aircraft_type(other), pose, form=form).buffer(scene.clearance_m)
+                     for other, (pose, form) in world.items() if other != aid]
+        sweep = _sweep(scene, scene.aircraft_type(aid).name, poses, form='unfolded', margin=0.)
+        if (not taxi[scene.aircraft_type(aid).name]._allowed.covers(sweep)
+                or any(sweep.intersects(obstacle) for obstacle in obstacles)
+                or not engine_path_clear(aid, poses, world)):
+            return None
+        length = result.length_m + distance
+        return PathResult(('warmup', 'runway:'+runway.id), poses, length,
+                          length / scene.aircraft_type(aid).speed_mps / 60.)
+
+    def level_inversions(st, aid, target):
+        if target not in scene.metadata['static_ready_slot_ids']:
+            return len(ids),len(ids)
+        level = levels[target]
+        return level_capacity_penalty(scene,aid,target),sum((order_index[other] < order_index[aid] and levels[sid] > level)
+                   or (order_index[other] > order_index[aid] and levels[sid] < level)
+                   for other, sid in st.positions.items()
+                   if other != aid and sid in levels)
 
     def nose(aid,p):
         from deck_rl.domain import Pose
@@ -477,7 +531,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 transition_model='convex-endpoint-projection',engineering_assumptions=scene.metadata['static_engineering_assumptions']),
             support_resource_assignments=st.assignments,support_sites=st.service_sites,
             explicit_waits=getattr(st,'waits',[]),
-            ground_engine_events=st.events,tow_attachments=st.attachments,static_curve_rrt=dict(stats))
+            ground_engine_events=st.events,tow_attachments=st.attachments,static_curve_rrt=dict(stats),
+            ground_engine_arrangements=st.launch_arrangements)
         plan=MissionPlan(scene,allocation,allocation,st.moves,finish,True,(),1,time.perf_counter()-started,
                          takeoff_tracks=tracks,takeoff_roll_fraction=fractions,wing_tasks=tuple(st.wings),
                          mobile_tracks=st.mobile,batch_context=context)
@@ -542,6 +597,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
 
     def departures(st, selected=None):
         # A common launch-site branch preserves the established batch contract.
+        if not ordered_stands(scene, st.positions):
+            return False
         completed=False
         for launch_site in ([selected] if selected is not None else launch_sites):
             child=copy.deepcopy(st)
@@ -553,31 +610,47 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             child.t2=max([child.t1]+list(child.busy.values())+
                          [w.end_min for w in child.wings]+[m.end_min for m in child.moves.values()])
             child.finals=dict(child.positions)
-            sequence=sorted(ids,key=lambda aid:(levels.get(child.positions[aid],0),-scene.slot_by_id[child.positions[aid]].pose.x,aid))
             runway=next(r for r in scene.runways if r.id==launch_site.id)
-            ahead,tasks=dict(child.world),[]
+            child.launch_arrangements = {}
             for aid in sequence:
                 p,form=child.world[aid]
-                tasks.append((aid,p,launch_site.pose,dict(ahead),form))
-                ahead.pop(aid)
-            prewarm(tasks)
-            for aid in sequence:
-                p,form=child.world[aid]
-                result=route(aid,p,launch_site.pose,child.world,form)
-                if result is None:
+                occupied = {sid for other, sid in child.positions.items()
+                            if other != aid and other in child.world}
+                available = [site for site in warm_sites if site.id not in occupied
+                             and scene.aircraft_type(aid).name in site.supported_types]
+                available.sort(key=lambda site: (math.hypot(p.x-site.pose.x, p.y-site.pose.y)
+                               + math.hypot(site.pose.x-runway.entry_pose.x, site.pose.y-runway.entry_pose.y), site.id))
+                chosen = None
+                for warm_site in available:
+                    if not engine_path_clear(aid, (warm_site.pose,), child.world):
+                        continue
+                    tow_result = route(aid, p, warm_site.pose, child.world, form)
+                    if tow_result is None:
+                        continue
+                    taxi_result = launch_path(aid, warm_site.pose, runway, child.world)
+                    if taxi_result is not None:
+                        chosen = warm_site, tow_result, taxi_result
+                        break
+                if chosen is None:
                     break
-                _,end=dispatch(child,aid,result,max(child.clock,child.t2), 'launch_tow',slot_node(child.positions[aid]),slot_node(launch_site.id),form)
+                warm_site, tow_result, taxi_result = chosen
+                _,end=dispatch(child,aid,tow_result,max(child.clock,child.t2), 'launch_tow',
+                               slot_node(child.positions[aid]),slot_node(warm_site.id),form)
                 release=scene.aircraft_by_id[aid].takeoff_time_min or 0.
-                warm_begin=max(end,release-3.)
+                warm_begin=max(end,release-3.-taxi_result.duration_min)
                 warm_end=warm_begin+3.
-                child.events[aid].append(asdict(EngineAction('warmup',warm_begin,warm_end,launch_site.id)))
-                child.moves[f'launch:{aid}']=PlannedMovement(aid,'launch',warm_end,warm_end,(launch_site.pose,),0.,
-                    ('launch',runway.id),runway.id,'unfolded','taxi_forward',True)
-                finish=warm_end+runway.launch_duration_min
+                child.events[aid].append(asdict(EngineAction('warmup',warm_begin,warm_end,warm_site.id)))
+                taxi_end = warm_end+taxi_result.duration_min
+                child.moves[f'launch:{aid}']=PlannedMovement(aid,'launch',warm_end,taxi_end,
+                    taxi_result.poses,taxi_result.length_m,
+                    (slot_node(warm_site.id),'runway:'+runway.id),runway.id,'unfolded','taxi_forward',True)
+                finish=taxi_end+runway.launch_duration_min
                 row=child.rows[aid]
                 child.rows[aid]=replace(row,runway_id=runway.id,launch_slot_id=launch_site.id,
-                    launch_move_start_min=warm_end,launch_move_end_min=warm_end,launch_start_min=warm_end,
+                    launch_move_start_min=warm_end,launch_move_end_min=taxi_end,launch_start_min=taxi_end,
                     launch_end_min=finish,finish_min=finish)
+                child.launch_arrangements[aid] = dict(warmup_site=warm_site.id, runway_id=runway.id,
+                    launch_taxi_duration_min=taxi_result.duration_min)
                 child.clock=max(child.clock,finish+max(GAP,float(scene.metadata['layout_input']['stage_intervals_min'].get('departure',0.))))
                 child.world.pop(aid)
             else:
@@ -634,7 +707,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 result.append(Candidate(kind,aid,site.id,current,math.hypot(site.pose.x-p.x,site.pose.y-p.y)/45.))
         if (st.t1 is not None and len(st.served)==len(ids)
                 and all(st.world[a][1]=='unfolded' and st.positions[a] in scene.metadata['static_ready_slot_ids']
-                        for a in ids)):
+                        for a in ids) and ordered_stands(scene, st.positions)):
             result.extend(Candidate('depart',target=s.id) for s in launch_sites)
         events=[end for row in st.rows.values() for end in row.task_ends.values() if end>st.clock+1e-7]
         events += [end for end in st.busy.values() if end>st.clock+1e-7]
@@ -644,13 +717,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             if c.kind=='wait':return (1 if len(st.served)==len(ids) else 5,'',c.estimated_min,'')
             site=scene.slot_by_id[c.target]
             if c.kind=='depart':return (-1,'',0.,c.target)
-            if c.kind=='recover':return (0,site.id not in supports[c.aircraft],c.estimated_min,c.target)
+            if c.kind=='recover':return (0,level_inversions(st,c.aircraft,c.target),site.id not in supports[c.aircraft],c.estimated_min,c.target)
             if c.kind=='serve':return (0,c.aircraft,0.,c.target)
-            if c.kind=='unfold' and len(st.served)==len(ids):return (0,c.aircraft,0.,c.target)
+            final_priority=final_action_priority(scene,st,c)
+            if final_priority is not None:
+                return (final_priority,level_inversions(st,c.aircraft,c.target),c.aircraft,c.estimated_min,c.target)
             blocking=(c.aircraft in st.served and st.positions[c.aircraft] in support_ids
                       and len(st.served)<len(ids))
             rank=1 if c.kind=='transfer' else 2 if c.kind=='aside' and blocking else 3 if c.kind in {'fold','unfold'} else 4
-            return (rank,c.aircraft,c.estimated_min,c.target)
+            return (rank,level_inversions(st,c.aircraft,c.target),c.aircraft,c.estimated_min,c.target)
         return sorted(result,key=priority)
 
     def execute(st,c,depth):
@@ -914,7 +989,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     def parking_sites(st, plane):
         # Reuse the exact same cheap eligibility checks as the event search.
         options = [scene.slot_by_id[c.target] for c in candidates_for(st) if c.kind == 'recover']
-        options.sort(key=lambda site: (site.id not in supports[plane.id],
+        options.sort(key=lambda site: (level_inversions(st,plane.id,site.id),site.id not in supports[plane.id],
             'recovery_slot' not in site.roles,
             math.hypot(site.pose.x-entry.x, site.pose.y-entry.y), site.id))
         return options
@@ -968,7 +1043,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         counts=Counter(c.aircraft for c in claims)
         # Search v2 replaces post-path reachable counts with known cheap counts.
         # Every ordering shares this same menu, validation, caps and continuation.
-        claims.sort(key=lambda c: (-work[c.aircraft],counts[c.aircraft],c.aircraft)
+        claims.sort(key=lambda c: (level_inversions(st,c.aircraft,c.target),-work[c.aircraft],counts[c.aircraft],c.aircraft)
                     if os.environ.get('STATIC_DECK_CLAIM_ORDER','work')=='work'
                     else (counts[c.aircraft],c.aircraft))
         def claim_resume(child,c,event):
@@ -994,7 +1069,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         occupants={a for a in ids if a not in pending and st.positions[a] in supports[a]}
         yields=[c for c in menu if c.kind=='aside' and c.aircraft in occupants
                 and c.target in {s.id for s in waiting}]
-        yields.sort(key=lambda c:(ids.index(c.aircraft),list(scene.slot_by_id).index(c.target)))
+        yields.sort(key=lambda c:(level_inversions(st,c.aircraft,c.target),ids.index(c.aircraft),list(scene.slot_by_id).index(c.target)))
         def yield_resume(child,c,event):
             if selected(child,c,depth,event) is None:return False
             return chain_step(child,pending,depth+1)

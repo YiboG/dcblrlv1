@@ -13,19 +13,50 @@ from dataclasses import replace
 from .geometry import aircraft_polygon, deck_polygon, island_polygon
 from .recovery_parking import FREE_RECOVERY_ROLE
 
-CONTRACT = 'static-deck-optional-wings/2'
+LEGACY_CONTRACT = 'static-deck-optional-wings/2'
+CONTRACT = 'static-deck-optional-wings/3'
 OBJECTIVE = 'fixed-arrival-to-last-launch-complete/2'
 WINGS = {'W_FOLD': 'folded', 'W_UNFOLD': 'unfolded'}
 PRECISION = 1_000_000  # integer micro-minutes; ties retain the earlier snapshot
 
 
 def optional(plan):
-    return plan.batch_context.get('execution_contract') == CONTRACT
+    return plan.batch_context.get('execution_contract') in {LEGACY_CONTRACT, CONTRACT}
 
 
-def prepare(scene):
+def stand_levels(scene):
+    """Read the source parking priority without inventing missing levels."""
+    levels = {}
+    for site in scene.metadata.get('basedata', {}).get('cursite', ()):
+        value = site.get('nLevel')
+        if value is None:
+            continue
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{site['ssitesID']}: nLevel 必须是非负整数")
+        levels[str(site['ssitesID'])] = value
+    return levels
+
+
+def departure_order(scene):
+    """Use the source postOrder already compiled into each aircraft."""
+    aircraft = [a for a in scene.fleet if a.launch_required]
+    values = [a.launch_order for a in aircraft]
+    if any(type(value) is not int or value < 1 for value in values) or len(values) != len(set(values)):
+        raise ValueError('静态联合调度要求唯一且明确的 postOrder')
+    return [a.id for a in sorted(aircraft, key=lambda a: a.launch_order)]
+
+
+def ordered_stands(scene, positions):
+    order = departure_order(scene)
+    levels = stand_levels(scene)
+    if any(positions.get(aid) not in levels for aid in order):
+        return False
+    return all(levels[positions[a]] <= levels[positions[b]] for a, b in zip(order, order[1:]))
+
+
+def prepare(scene, *, execution_contract=CONTRACT):
     """Project legacy wing instances into capabilities without editing sources."""
-    if scene.metadata.get('static_execution_contract') == CONTRACT:
+    if scene.metadata.get('static_execution_contract') == execution_contract:
         return scene
     meta = copy.deepcopy(scene.metadata)
     source = meta.get('layout_input', {}).get('source_payload', {})
@@ -103,7 +134,15 @@ def prepare(scene):
         ready_ids = [s.id for s in scene.slots if set(s.roles) & {'recovery_slot', 'support_slot', FREE_RECOVERY_ROLE}]
     if not ready_ids or set(ready_ids) - set(scene.slot_by_id):
         raise ValueError('ready_slot_ids 必须是非空有效起飞前位置集合')
-    meta.update(static_execution_contract=CONTRACT, static_wing_capabilities=abilities,
+    if execution_contract == CONTRACT:
+        levels = stand_levels(scene)
+        if raw.get('ready_slot_ids') is not None and any(sid not in levels for sid in ready_ids):
+            raise ValueError('起飞前 ready_slot_ids 中的阵位必须声明 nLevel')
+        ready_ids = [sid for sid in ready_ids if sid in levels]
+        if not ready_ids:
+            raise ValueError('没有声明 nLevel 的可用起飞前阵位')
+        meta.update(static_nlevels=levels, static_launch_order=departure_order(scene))
+    meta.update(static_execution_contract=execution_contract, static_wing_capabilities=abilities,
                 static_task_wing_requirements=requirements, static_ready_slot_ids=list(ready_ids),
                 static_wing_migration=dict(version=2, projected_precedence={j:list(p) for j,p in projected.items()},
                     source_instances=copy.deepcopy(instances)),
@@ -112,6 +151,11 @@ def prepare(scene):
                     '旧输入未限定转换位置时允许所有兼容静止阵位；发动机关闭且牵引车脱开；资源沿用源翼任务。',
                     '旧输入未声明 ready_slot_ids 时，合法回收位或保障位允许作为起飞前位置；全批同时展开并完成普通保障才开放 T2。',
                     '关机1分钟、停妥准备1分钟、暖机3分钟沿用静态模型工程时长；牵引车体积沿用输入显式约定。'])
+    if execution_contract == CONTRACT:
+        meta['static_engineering_assumptions'][2] = (
+            '起飞前位置须声明 nLevel，并按来源 postOrder 非递减布列；全批同时展开并完成普通保障才开放 T2。')
+        meta['static_engineering_assumptions'].append(
+            '飞机先在来源声明的可暖车位置开车暖车，暖车完成后以真实前进滑行轨迹到达实际起飞位再放飞。')
     fleet = tuple(replace(a, tasks=tuple(j for j in a.tasks if j not in WINGS)) for a in scene.fleet)
     return replace(scene, metadata=meta, fleet=fleet,
                    task_rules=replace(scene.task_rules, precedence={**precedence, **projected}))
@@ -133,7 +177,8 @@ def metrics(plan):
     origin = min(a.arrival_time_min for a in plan.scenario.fleet)
     finish = max(r.launch_end_min for r in plan.schedule.schedules.values())
     transfers = [m for m in plan.movements.values() if m.kind not in {'landing', 'recovery', 'launch'}]
-    moving = [m for m in plan.movements.values() if m.kind not in {'landing', 'launch'}]
+    moving = [m for m in plan.movements.values() if m.kind != 'landing'
+              and (m.kind != 'launch' or plan.batch_context.get('execution_contract') == CONTRACT)]
     elapsed = finish - origin
     return dict(version=OBJECTIVE, precision_min=1/PRECISION, absolute_start_min=origin,
                 absolute_finish_min=finish, cmax_min=elapsed, wing_transitions=len(plan.wing_tasks),
@@ -146,6 +191,65 @@ def objective_key(value):
             value['total_transfers'], round(value['ground_movement_min'] * PRECISION))
 
 
+def departure_issues(plan, expected):
+    """Reconstruct source-ranked stands and the tow/warm-up/taxi chain."""
+    from .batch_audit import _same_pose, launch_stands
+    from .ground_actions import declared_warm_sites
+    from .parking_heading import allowed as pose_allowed
+
+    issues = []
+    order = departure_order(expected)
+    stands = launch_stands(plan)
+    levels = stand_levels(expected)
+    claimed = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots', {})
+    if stands != claimed:
+        issues.append('final_slots: 声明起飞前站位与实际离场牵引起点不一致')
+    if not ordered_stands(expected, stands):
+        issues.append('实际起飞前站位的 nLevel 未按来源 postOrder 非递减排列')
+    rows = plan.schedule.schedules
+    actual = sorted(rows, key=lambda aid: (rows[aid].launch_start_min, aid))
+    if actual != order:
+        issues.append('实际放飞顺序与来源 postOrder 不一致')
+    warm_sites = declared_warm_sites(expected)
+    for aid in order:
+        row = rows[aid]
+        tows = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == 'launch_tow']
+        taxis = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == 'launch']
+        warms = [e for e in plan.batch_context.get('ground_engine_events', {}).get(aid, ())
+                 if e.get('kind') == 'warmup']
+        if len(tows) != 1 or len(taxis) != 1 or len(warms) != 1:
+            issues.append(f'{aid}: 离场必须包含一次牵引、一次暖车和一次前进滑行')
+            continue
+        tow, taxi, warm = tows[0], taxis[0], warms[0]
+        warm_site = expected.slot_by_id.get(warm.get('site'))
+        runway = next((r for r in expected.runways if r.id == row.runway_id), None)
+        if warm_site is None or warm_site.id not in warm_sites:
+            issues.append(f'{aid}: 暖车位置未由来源声明为可暖车位')
+            continue
+        if (not tow.poses or not taxi.poses
+                or not pose_allowed(expected, tow.poses[-1], warm_site.pose)
+                or not _same_pose(taxi.poses[0], tow.poses[-1])):
+            issues.append(f'{aid}: 牵引终点、暖车位与滑行起点不连续')
+        if runway is None or not taxi.poses or not _same_pose(taxi.poses[-1], runway.entry_pose):
+            issues.append(f'{aid}: 滑行未到达实际起飞位')
+        elif (math.hypot(warm_site.pose.x-runway.entry_pose.x, warm_site.pose.y-runway.entry_pose.y) > 1e-5
+              and (taxi.length_m <= 1e-7 or taxi.duration_min <= 1e-7 or len(taxi.poses) < 2)):
+            issues.append(f'{aid}: 暖车位与起飞位不同却没有真实滑行轨迹')
+        if tow.engine_on is not False or tow.motion_model != 'tow_reversible':
+            issues.append(f'{aid}: 暖车前调运未使用发动机关机的牵引模式')
+        if taxi.engine_on is not True or taxi.motion_model != 'taxi_forward':
+            issues.append(f'{aid}: 暖车后滑行未使用发动机开启的前进模式')
+        if (warm['start_min'] < tow.end_min-1e-7 or abs(warm['end_min']-warm['start_min']-3.) > 1e-7
+                or taxi.start_min < warm['end_min']-1e-7 or row.launch_start_min < taxi.end_min-1e-7):
+            issues.append(f'{aid}: 牵引、暖车完成、滑行和放飞的时间顺序不满足')
+        if (abs(row.launch_move_start_min-taxi.start_min) > 1e-7
+                or abs(row.launch_move_end_min-taxi.end_min) > 1e-7):
+            issues.append(f'{aid}: 排程滑行时间与实际轨迹不一致')
+        if stands.get(aid) not in levels:
+            issues.append(f'{aid}: 实际起飞前站位缺少 nLevel')
+    return issues
+
+
 def audit_optional(plan):
     """Rebuild gate readiness, operations and objective from the event stream."""
     from .batch_audit import wing_state_at, launch_stands
@@ -156,8 +260,10 @@ def audit_optional(plan):
     issues = []
     from .layout_input import compile_layout_input
     selected = scene.metadata['layout_input']
+    contract = plan.batch_context.get('execution_contract')
     expected = prepare(compile_layout_input(selected['source_payload'],
-                       batch_id=selected.get('batch_id'),layout_id=selected.get('layout_id')))
+                       batch_id=selected.get('batch_id'),layout_id=selected.get('layout_id')),
+                       execution_contract=contract)
     if scene.task_rules != expected.task_rules or scene.metadata.get('basedata') != expected.metadata.get('basedata'):
         issues.append('普通工序/资源契约与来源重新编译不一致')
     for name in ('static_wing_capabilities','static_task_wing_requirements','static_wing_migration'):
@@ -168,7 +274,7 @@ def audit_optional(plan):
     if raw.get('parking_mode') == 'packed_forward':
         from .static_deck import _with_packed_slots
         expected = _with_packed_slots(expected)
-        if 'ready_slot_ids' not in raw:
+        if contract == LEGACY_CONTRACT and 'ready_slot_ids' not in raw:
             ready_ids.update(s.id for s in expected.slots if s.id.startswith('__free_recovery__:PK'))
     if set(scene.metadata.get('static_ready_slot_ids', ())) != ready_ids:
         issues.append('static_ready_slot_ids: 执行就绪位置与来源不一致')
@@ -193,7 +299,9 @@ def audit_optional(plan):
     final_claim = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots', {})
     if set(stands) != set(rows) or stands != final_claim:
         issues.append('final_slots: 声明起飞前站位与实际离场牵引起点不一致')
-    if set(stands) == set(rows):
+    if contract == CONTRACT:
+        issues.extend(departure_issues(plan, expected))
+    elif set(stands) == set(rows):
         from .static_deck import _departure_levels
         levels = _departure_levels(expected)
         expected_order = sorted(rows, key=lambda aid:(levels.get(stands[aid], 0),

@@ -163,7 +163,16 @@ def audit_batch_plan(plan):
         issues.append('Plan horizon does not contain the complete fleet finish time')
     source = _source_aircraft(plan)
     static_final = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots')
-    if scene.metadata.get('static_schedule_v1') is not None:
+    from .static_contract import CONTRACT
+    if plan.batch_context.get('execution_contract') == CONTRACT:
+        from .layout_input import compile_layout_input
+        from .static_contract import departure_issues, departure_order, prepare
+        selected = scene.metadata['layout_input']
+        source_scene = prepare(compile_layout_input(selected['source_payload'],
+            batch_id=selected.get('batch_id'), layout_id=selected.get('layout_id')))
+        issues.extend(departure_issues(plan, source_scene))
+        launch_order = departure_order(source_scene)
+    elif scene.metadata.get('static_schedule_v1') is not None:
         # 静态调度口径（2026-11-23 用户确认）：放飞顺序由阵位出发等级 departureLevel
         # 决定（0 最高，同级弓侧优先），不比对输入 postOrder。
         levels = {}

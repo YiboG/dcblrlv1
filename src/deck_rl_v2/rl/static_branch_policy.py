@@ -60,7 +60,7 @@ def load_policy(path):
         objective=OBJECTIVE,feature_identity=FEATURE_IDENTITY,implementation_identity=implementation_identity(),
         candidate_dim=len(CANDIDATE_FEATURES),global_dim=len(GLOBAL_FEATURES))
     if any(meta.get(k)!=v for k,v in expected.items()) or not meta.get('dataset_identity'):
-        raise ValueError('Checkpoint incompatible with optional-wing candidate/feature/execution/code contract v3')
+        raise ValueError('Checkpoint incompatible with current optional-wing candidate/feature/execution/code contract')
     policy=BranchScorer(meta['hidden'])
     policy.load_state_dict(packet['state_dict'],strict=True)
     if any(not torch.isfinite(p).all() for p in policy.parameters()):
