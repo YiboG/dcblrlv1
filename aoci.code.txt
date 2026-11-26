@@ -361,10 +361,6 @@ heldout_rollout_report.json[PA4S]: F:保存加载 P3 检查点后的留出完整
 run_summary.json[PA3T]: F:汇总 P3 最小训练的产物路径、样本数、损失、准确率、覆盖失败、留出用时和审计通过率 | R:code:.bawooha-docs/test/four-stage-end-to-end-rl/runs/p3-minimal/training_report.json | A:- | S:汇总值绑定同目录数据集和检查点身份，不能脱离产物解释
 training_report.json[PA4L]: F:保存 P3 网络与训练配置、逐轮 BC 指标、专家审计、split 合同、检查点摘要和禁用优化器声明 | R:code:src/deck_rl_v2/rl/train_four_stage_bc.py | A:training_result，expert_data，split_contract，checkpoint | S:验证集状态均为单候选，零损失和满准确率只证明目录一致，不是多候选泛化证据
 
-===/<repository>/.bawooha-docs/批次调度-D-C-F-实现-20261123/===
-ACCEPTANCE-实现.md[SQ5S]: F:记录牵引车车体模型下静态 D-C-F 调度 1/4/6/12 架通过、13 架未解及测试结果 | R:code:src/deck_rl_v2/static_deck.py,code:src/deck_rl_v2/static_free.py | A:Cmax，T2，牵引车审计 | S:这是压缩包对齐前的实现证据；13 架未解结论已被对齐分支的新启发式运行证据取代
-STATUS.md[SQ4S]: F:交接压缩包对齐前静态调度的恢复点、12 架成功、13 架走廊死锁、牵引车假设和后续建议 | R:code:.bawooha-docs/批次调度-D-C-F-实现-20261123/ACCEPTANCE-实现.md | A:恢复点，已知限制 | S:文档保留历史诊断，不是对齐分支当前能力声明
-
 ===/<repository>/.bawooha-docs/test/static-deck-solver-align/===
 ACCEPTANCE.md[SQ5M]: F:记录 static-deck-solver 压缩包对齐、静态启发式与学习分支排序接入、回归和精确运行结果 | R:code:.bawooha-docs/test/static-deck-solver-align/run_alignment.py,code:src/deck_rl_v2/static_deck.py,code:src/deck_rl_v2/rl/static_policy.py | A:对齐范围，测试矩阵，完整执行结果，剩余边界 | S:代理环境指标不代替精确路径和独立审计；13架RL预算耗尽不是不可行证明，15架尚未执行
 run_alignment.py[XQ5S]: F:从保留压缩包输入物化指定机数，运行静态启发式或学习分支排序的精确求解并保存摘要 | R:code:.bawooha-docs/imports/static-deck-solver-7c4f1e1b/run_static.py,code:src/deck_rl_v2/algorithms.py,code:src/deck_rl_v2/layout_input.py | A:_archive_build，main | S:重排postOrder后显式同步launch_order而不放宽输入校验；RL模式必须提供策略检查点
