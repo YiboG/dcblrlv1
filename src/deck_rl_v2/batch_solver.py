@@ -66,7 +66,10 @@ def _tow_networks(scene, *, with_edges=True):
             for name in scene.aircraft_types}
 
 
-def _networks(scene):
+def _networks(scene, *, with_edges=True):
+    if not with_edges:
+        return ({name:PathNetwork(scene,kind,curve_model='dubins',wings='unfolded',build_edges=False)
+                 for name,kind in scene.aircraft_types.items()},_tow_networks(scene,with_edges=False))
     taxi={name:build_taxi_network(scene,name,wings='unfolded') for name in scene.aircraft_types}
     return taxi,_tow_networks(scene)
 

@@ -7,7 +7,7 @@ from torch import nn
 from ..static_branch import CANDIDATE_CONTRACT, SEARCH_CONTRACT, CANDIDATE_FEATURES, GLOBAL_FEATURES, FEATURE_IDENTITY
 from ..static_contract import CONTRACT, OBJECTIVE
 
-CHECKPOINT_VERSION = 3
+CHECKPOINT_VERSION = 4
 ARCHITECTURE = 'shared-candidate-mean-nonlinear/1'
 
 
@@ -20,7 +20,7 @@ def implementation_identity():
 
 
 class BranchScorer(nn.Module):
-    static_branch_policy_schema_version=3
+    static_branch_policy_schema_version=4
 
     def __init__(self, hidden=48):
         super().__init__()

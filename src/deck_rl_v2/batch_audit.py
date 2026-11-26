@@ -67,6 +67,18 @@ def _same_pose(left, right, tolerance=1e-5):
     return _distance(left, right) <= tolerance and _angle(left.heading_deg, right.heading_deg) <= tolerance
 
 
+def stationary_pose_matches(plan, aid, pose, start, end):
+    """Bind a ground operation to movement endpoints, independent of replay labels."""
+    moves=sorted((m for m in plan.movements.values() if m.aircraft_id==aid and m.poses),
+                 key=lambda m:(m.start_min,m.end_min))
+    if any(min(m.end_min,end)>max(m.start_min,start)+EPS for m in moves):
+        return False
+    before=[m for m in moves if m.end_min<=start+EPS]
+    after=[m for m in moves if m.start_min>=end-EPS]
+    return bool(before and _same_pose(before[-1].poses[-1],pose)
+                and (not after or _same_pose(after[0].poses[0],pose)))
+
+
 def _nose(scene, aid, pose):
     from deck_rl.domain import Pose
     theta = math.radians(pose.heading_deg)
@@ -163,13 +175,14 @@ def audit_batch_plan(plan):
         issues.append('Plan horizon does not contain the complete fleet finish time')
     source = _source_aircraft(plan)
     static_final = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots')
-    from .static_contract import CONTRACT
-    if plan.batch_context.get('execution_contract') == CONTRACT:
+    from .static_contract import CONTRACT, RANKED_CONTRACT
+    if plan.batch_context.get('execution_contract') in {RANKED_CONTRACT, CONTRACT}:
         from .layout_input import compile_layout_input
         from .static_contract import departure_issues, departure_order, prepare
         selected = scene.metadata['layout_input']
         source_scene = prepare(compile_layout_input(selected['source_payload'],
-            batch_id=selected.get('batch_id'), layout_id=selected.get('layout_id')))
+            batch_id=selected.get('batch_id'), layout_id=selected.get('layout_id')),
+            execution_contract=plan.batch_context['execution_contract'])
         issues.extend(departure_issues(plan, source_scene))
         launch_order = departure_order(source_scene)
     elif scene.metadata.get('static_schedule_v1') is not None:
@@ -232,6 +245,8 @@ def audit_batch_plan(plan):
         from deck_rl.domain import Pose
         if item.x is None or not _same_pose(task.pose,Pose(item.x,item.y,item.heading_deg or 0.)):
             issues.append(f'{task.aircraft_id}: wing operation pose differs from the actual stationary aircraft')
+        if not stationary_pose_matches(plan,task.aircraft_id,task.pose,task.start_min,task.end_min):
+            issues.append(f'{task.aircraft_id}: wing operation changes the actual parked pose or overlaps movement')
         row = rows[task.aircraft_id]
         if optional_wings:
             pass  # Capabilities may execute zero or many times; static audit binds their source.

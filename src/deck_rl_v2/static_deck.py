@@ -321,7 +321,7 @@ def _store_catalog_cache(path, identity, catalog):
                 pass
 
 
-def _cached_route_catalog(scene, taxi_networks, tow_networks):
+def _cached_route_catalog(scene, taxi_networks, tow_networks, *, build_missing=True):
     began = time.perf_counter()
     identity = _catalog_cache_identity(scene)
     path = _catalog_cache_path(identity)
@@ -333,6 +333,9 @@ def _cached_route_catalog(scene, taxi_networks, tow_networks):
     if catalog is not None:
         return catalog, {'hit': True, 'identity': identity, 'path': str(path),
                          'seconds':time.perf_counter()-began, 'entries':len(catalog)}
+    if not build_missing:
+        return {}, {'hit':False, 'identity':identity, 'path':str(path), 'entries':0,
+                    'seconds':time.perf_counter()-began, 'deferred_to_exact_queries':True}
     catalog = _route_catalog(
         scene, taxi_networks, tow_networks, progress=lambda _: None
     )[0]

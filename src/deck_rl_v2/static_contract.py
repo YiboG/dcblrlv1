@@ -14,14 +14,15 @@ from .geometry import aircraft_polygon, deck_polygon, island_polygon
 from .recovery_parking import FREE_RECOVERY_ROLE
 
 LEGACY_CONTRACT = 'static-deck-optional-wings/2'
-CONTRACT = 'static-deck-optional-wings/3'
+RANKED_CONTRACT = 'static-deck-optional-wings/3'
+CONTRACT = 'static-deck-optional-wings/4'
 OBJECTIVE = 'fixed-arrival-to-last-launch-complete/2'
 WINGS = {'W_FOLD': 'folded', 'W_UNFOLD': 'unfolded'}
 PRECISION = 1_000_000  # integer micro-minutes; ties retain the earlier snapshot
 
 
 def optional(plan):
-    return plan.batch_context.get('execution_contract') in {LEGACY_CONTRACT, CONTRACT}
+    return plan.batch_context.get('execution_contract') in {LEGACY_CONTRACT, RANKED_CONTRACT, CONTRACT}
 
 
 def stand_levels(scene):
@@ -134,7 +135,7 @@ def prepare(scene, *, execution_contract=CONTRACT):
         ready_ids = [s.id for s in scene.slots if set(s.roles) & {'recovery_slot', 'support_slot', FREE_RECOVERY_ROLE}]
     if not ready_ids or set(ready_ids) - set(scene.slot_by_id):
         raise ValueError('ready_slot_ids 必须是非空有效起飞前位置集合')
-    if execution_contract == CONTRACT:
+    if execution_contract in {RANKED_CONTRACT, CONTRACT}:
         levels = stand_levels(scene)
         if raw.get('ready_slot_ids') is not None and any(sid not in levels for sid in ready_ids):
             raise ValueError('起飞前 ready_slot_ids 中的阵位必须声明 nLevel')
@@ -151,7 +152,7 @@ def prepare(scene, *, execution_contract=CONTRACT):
                     '旧输入未限定转换位置时允许所有兼容静止阵位；发动机关闭且牵引车脱开；资源沿用源翼任务。',
                     '旧输入未声明 ready_slot_ids 时，合法回收位或保障位允许作为起飞前位置；全批同时展开并完成普通保障才开放 T2。',
                     '关机1分钟、停妥准备1分钟、暖机3分钟沿用静态模型工程时长；牵引车体积沿用输入显式约定。'])
-    if execution_contract == CONTRACT:
+    if execution_contract in {RANKED_CONTRACT, CONTRACT}:
         meta['static_engineering_assumptions'][2] = (
             '起飞前位置须声明 nLevel，并按来源 postOrder 非递减布列；全批同时展开并完成普通保障才开放 T2。')
         meta['static_engineering_assumptions'].append(
@@ -161,8 +162,8 @@ def prepare(scene, *, execution_contract=CONTRACT):
                    task_rules=replace(scene.task_rules, precedence={**precedence, **projected}))
 
 
-def transition_clear(scene, aid, site, world, restricted=None):
-    body = aircraft_polygon(scene.aircraft_type(aid), site.pose, form='transition')
+def transition_clear(scene, aid, site, world, restricted=None, *, pose=None):
+    body = aircraft_polygon(scene.aircraft_type(aid), site.pose if pose is None else pose, form='transition')
     if not deck_polygon(scene).covers(body.buffer(scene.clearance_m * .5)):
         return False
     if body.distance(island_polygon(scene)) < scene.clearance_m - 1e-7:
@@ -178,7 +179,7 @@ def metrics(plan):
     finish = max(r.launch_end_min for r in plan.schedule.schedules.values())
     transfers = [m for m in plan.movements.values() if m.kind not in {'landing', 'recovery', 'launch'}]
     moving = [m for m in plan.movements.values() if m.kind != 'landing'
-              and (m.kind != 'launch' or plan.batch_context.get('execution_contract') == CONTRACT)]
+              and (m.kind != 'launch' or plan.batch_context.get('execution_contract') in {RANKED_CONTRACT, CONTRACT})]
     elapsed = finish - origin
     return dict(version=OBJECTIVE, precision_min=1/PRECISION, absolute_start_min=origin,
                 absolute_finish_min=finish, cmax_min=elapsed, wing_transitions=len(plan.wing_tasks),
@@ -198,6 +199,7 @@ def departure_issues(plan, expected):
     from .parking_heading import allowed as pose_allowed
 
     issues = []
+    strict = plan.batch_context.get('execution_contract',expected.metadata.get('static_execution_contract',CONTRACT)) == CONTRACT
     order = departure_order(expected)
     stands = launch_stands(plan)
     levels = stand_levels(expected)
@@ -227,14 +229,14 @@ def departure_issues(plan, expected):
             issues.append(f'{aid}: 暖车位置未由来源声明为可暖车位')
             continue
         if (not tow.poses or not taxi.poses
-                or not pose_allowed(expected, tow.poses[-1], warm_site.pose)
+                or not (_same_pose(tow.poses[-1], warm_site.pose) if strict else pose_allowed(expected,tow.poses[-1],warm_site.pose))
                 or not _same_pose(taxi.poses[0], tow.poses[-1])):
             issues.append(f'{aid}: 牵引终点、暖车位与滑行起点不连续')
         if runway is None or not taxi.poses or not _same_pose(taxi.poses[-1], runway.entry_pose):
             issues.append(f'{aid}: 滑行未到达实际起飞位')
-        elif (math.hypot(warm_site.pose.x-runway.entry_pose.x, warm_site.pose.y-runway.entry_pose.y) > 1e-5
+        elif ((strict or math.hypot(warm_site.pose.x-runway.entry_pose.x,warm_site.pose.y-runway.entry_pose.y)>1e-5)
               and (taxi.length_m <= 1e-7 or taxi.duration_min <= 1e-7 or len(taxi.poses) < 2)):
-            issues.append(f'{aid}: 暖车位与起飞位不同却没有真实滑行轨迹')
+            issues.append(f'{aid}: 暖车完成后没有真实滑行轨迹；必须非零前进滑行到实际起飞位')
         if tow.engine_on is not False or tow.motion_model != 'tow_reversible':
             issues.append(f'{aid}: 暖车前调运未使用发动机关机的牵引模式')
         if taxi.engine_on is not True or taxi.motion_model != 'taxi_forward':
@@ -252,9 +254,11 @@ def departure_issues(plan, expected):
 
 def audit_optional(plan):
     """Rebuild gate readiness, operations and objective from the event stream."""
-    from .batch_audit import wing_state_at, launch_stands
+    from .batch_audit import wing_state_at, launch_stands, stationary_pose_matches
     from .simulator import DeckSimulatorV2
     from .static_deck import restricted_region
+    from .parking_heading import allowed as pose_allowed
+    from deck_rl.domain import Pose
     scene = plan.scenario
     rows = plan.schedule.schedules
     issues = []
@@ -293,13 +297,14 @@ def audit_optional(plan):
         if any(node.removeprefix('slot:') in unavailable for node in endpoints):
             issues.append(f'{move.aircraft_id}/{move.kind}: 实际移动使用不可用阵位')
     for wing in plan.wing_tasks:
-        if any(s in scene.slot_by_id and scene.slot_by_id[s].pose == wing.pose for s in unavailable):
+        if any(s in expected.slot_by_id and math.hypot(expected.slot_by_id[s].pose.x-wing.pose.x,
+                   expected.slot_by_id[s].pose.y-wing.pose.y)<1e-5 for s in unavailable):
             issues.append(f'{wing.aircraft_id}: 翼态转换使用不可用阵位')
     stands = launch_stands(plan)
     final_claim = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots', {})
     if set(stands) != set(rows) or stands != final_claim:
         issues.append('final_slots: 声明起飞前站位与实际离场牵引起点不一致')
-    if contract == CONTRACT:
+    if contract in {RANKED_CONTRACT, CONTRACT}:
         issues.extend(departure_issues(plan, expected))
     elif set(stands) == set(rows):
         from .static_deck import _departure_levels
@@ -341,8 +346,8 @@ def audit_optional(plan):
                    and m.kind in {'recovery','relocate','relocate_step'} and m.start_min<=t+1e-7):
                 return False
             frame, _ = simulator._batch_aircraft_frame(aid, t)
-            if frame.x is None or not any(abs(frame.x-scene.slot_by_id[s].pose.x)<1e-5 and
-                    abs(frame.y-scene.slot_by_id[s].pose.y)<1e-5 for s in ready_ids):
+            if frame.x is None or not any(pose_allowed(expected,Pose(frame.x,frame.y,frame.heading_deg),
+                    expected.slot_by_id[s].pose) for s in ready_ids):
                 return False
         return True
 
@@ -407,13 +412,11 @@ def audit_optional(plan):
             if begin < t1-1e-7:
                 issues.append(f'{aid}/{job}: 普通保障早于停妥门 T1')
             sid=plan.batch_context.get('support_sites',{}).get(aid)
-            site=scene.slot_by_id.get(sid)
-            from .parking_heading import allowed as pose_allowed
-            from deck_rl.domain import Pose
+            site=expected.slot_by_id.get(sid)
             for t in (begin+2e-6,max(begin+2e-6,end-2e-6)):
                 frame,_=simulator._batch_aircraft_frame(aid,t)
                 if (site is None or 'support_slot' not in site.roles or frame.x is None or
-                        not pose_allowed(scene,Pose(frame.x,frame.y,frame.heading_deg),site.pose)):
+                        not pose_allowed(expected,Pose(frame.x,frame.y,frame.heading_deg),site.pose)):
                     issues.append(f'{aid}/{job}: 普通工序站位与实际静止位置不一致')
                     break
             required = requirements.get(job, 'either')
@@ -425,12 +428,13 @@ def audit_optional(plan):
         aid = w.aircraft_id
         jid = 'W_FOLD' if w.operation == 'fold' else 'W_UNFOLD'
         cap = scene.metadata['static_wing_capabilities'][jid]
+        if not stationary_pose_matches(plan,aid,w.pose,w.start_min,w.end_min):
+            issues.append(f'{aid}: 翼态转换未保持真实停放位姿')
         shutdown = [e['end_min'] for e in plan.batch_context.get('ground_engine_events',{}).get(aid,())
                     if e['kind']=='shutdown']
         if not shutdown or w.start_min<min(shutdown)-1e-7:
             issues.append(f'{aid}: 关机完成前执行转换')
-        site = next((s for s in scene.compatible_slots(aid) if abs(s.pose.x-w.pose.x)<1e-5 and
-                     abs(s.pose.y-w.pose.y)<1e-5 and abs((s.pose.heading_deg-w.pose.heading_deg+180)%360-180)<1e-5), None)
+        site = next((s for s in expected.compatible_slots(aid) if pose_allowed(expected,w.pose,s.pose)), None)
         if site is None or (cap['allowed_slot_ids'] is not None and site.id not in cap['allowed_slot_ids']):
             issues.append(f'{aid}: 转换位置不允许')
         if abs(w.end_min-w.start_min-cap['duration_min'])>1e-7:
@@ -446,7 +450,8 @@ def audit_optional(plan):
             else:
                 occupant = next(a for a in scene.deck_aircraft if a.id == other)
                 world[other] = (scene.slot_by_id[occupant.slot_id].pose, occupant.wings)
-        if site is not None and not transition_clear(scene, aid, site, world, region if w.start_min<release-1e-7 else None):
+        if site is not None and not transition_clear(scene, aid, site, world,
+                region if w.start_min<release-1e-7 else None,pose=w.pose):
             issues.append(f'{aid}: 转换全过程包络与空间/禁区冲突')
         groups = scene.task_rules.resources_for(jid, site.id) if site is not None else ()
         if len(w.resource_ids) != len(groups) or len(set(w.resource_ids)) != len(w.resource_ids) or any(r not in g for r,g in zip(w.resource_ids,groups)):

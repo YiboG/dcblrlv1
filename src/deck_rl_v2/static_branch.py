@@ -8,8 +8,8 @@ import random
 from .recovery_parking import is_free_recovery_site
 from .ground_actions import declared_warm_sites
 
-CANDIDATE_CONTRACT = 'static-optional-candidates/7'
-SEARCH_CONTRACT = 'static-construction-search/4'
+CANDIDATE_CONTRACT = 'static-optional-candidates/8'
+SEARCH_CONTRACT = 'static-construction-search/6'
 KINDS = ('recover', 'fold', 'unfold', 'serve', 'transfer', 'aside', 'depart', 'wait')
 PHASES = ('event', 'construct_recover', 'construct_claim', 'construct_yield', 'construct_depart')
 CANDIDATE_FEATURES = (*KINDS, 'source_x', 'source_y', 'target_x', 'target_y',
@@ -20,7 +20,9 @@ CANDIDATE_FEATURES = (*KINDS, 'source_x', 'source_y', 'target_x', 'target_y',
     'claim_followup_serve', 'owner_pending', 'ready_target',
     'launch_rank', 'source_nlevel_known', 'source_nlevel', 'target_nlevel_known',
     'target_nlevel', 'target_level_inversions', 'warmup_target', 'warmup_to_runway_distance_estimate',
-    'target_level_capacity_deviation', 'final_placement_progress', 'final_unfold_ready')
+    'target_level_capacity_deviation', 'final_placement_progress', 'final_unfold_ready',
+    'source_heading_sin', 'source_heading_cos', 'target_heading_sin', 'target_heading_cos',
+    'heading_change_sin', 'heading_change_cos')
 GLOBAL_FEATURES = ('recovered', 'served', 'unfolded', 'ready', 'after_t1', 'clock',
     'budget_remaining', 'has_incumbent', 'incumbent_cmax', 'incumbent_wings',
     'incumbent_transfers', 'current_wings', 'current_transfers', 'ground_time',
@@ -38,10 +40,11 @@ class Candidate:
     to_form: str = ''
     estimated_min: float = 0.
     validation: str = 'cheap_checks_only'
+    heading_deg: float | None = None
 
     @property
     def identity(self):
-        return json.dumps((self.kind,self.aircraft,self.target,self.to_form),separators=(',',':'))
+        return json.dumps((self.kind,self.aircraft,self.target,self.to_form,self.heading_deg),separators=(',',':'))
 
 
 def level_capacity_penalty(scene, aid, target):
@@ -106,6 +109,11 @@ def features(scene, state, candidates, incumbent, remaining, budget, entry, *, p
         pose,form = state.world.get(c.aircraft,(entry,'unfolded'))
         site = scene.slot_by_id.get(c.target)
         target = site.pose if site else pose
+        target_heading = c.heading_deg if c.heading_deg is not None else (
+            target.heading_deg if c.kind in {'recover', 'transfer', 'aside', 'depart'} else pose.heading_deg)
+        source_angle = math.radians(pose.heading_deg)
+        target_angle = math.radians(target_heading)
+        heading_change = target_angle-source_angle
         others=[p for aid,(p,f) in state.world.items() if aid!=c.aircraft]
         distances=[math.hypot(target.x-p.x,target.y-p.y) for p in others]
         plane=scene.aircraft_by_id.get(c.aircraft)
@@ -143,7 +151,9 @@ def features(scene, state, candidates, incumbent, remaining, budget, entry, *, p
             inversions(c.aircraft,target_level)/max(1,len(order)-1),
             float(any(s.id==c.target for s in warm_sites)),warm_distance,
             level_capacity_penalty(scene,c.aircraft,c.target)/level_scale,
-            float(final_priority==2),float(final_priority==0)])
+            float(final_priority==2),float(final_priority==0),
+            math.sin(source_angle),math.cos(source_angle),math.sin(target_angle),math.cos(target_angle),
+            math.sin(heading_change),math.cos(heading_change)])
     unfolded=sum(form=='unfolded' for aid,(p,form) in state.world.items() if aid in state.positions)
     def ready_aircraft(aid, form):
         if (aid not in state.served or form != 'unfolded'
@@ -174,7 +184,7 @@ def features(scene, state, candidates, incumbent, remaining, budget, entry, *, p
 
 
 class RandomOrdering:
-    static_branch_policy_schema_version=3
+    static_branch_policy_schema_version=4
     checkpoint_metadata={'ordering':'random','schema':CANDIDATE_CONTRACT}
 
     def __init__(self, seed):
