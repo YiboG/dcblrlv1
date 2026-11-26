@@ -134,16 +134,16 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                              _buffered_outline, _departure_levels, _topological,
                              _service_sites, _catalog_cache_identity, _unavailable_site_ids,
                              _disk_connected, _worker_count, _worker_init, _worker_plan)
-    from .static_branch import Candidate, CANDIDATE_CONTRACT, features, validate_order
+    from .static_branch import Candidate, CANDIDATE_CONTRACT, SEARCH_CONTRACT, features, validate_order
     entered = time.perf_counter()
     scene = prepare(scene)
     # v1 observations omit wings, ongoing jobs and recovery progress. Explicitly
     # reject them rather than silently scoring the new action space as v1.
     scorer = policy
-    if scorer is not None and getattr(scorer,'static_branch_policy_schema_version',None)!=2:
-        raise ValueError('static_deck_rl_v1: 旧静态链 feature schema v1 不兼容按需翼态执行契约 v2；需要重新训练匹配新动作/状态的检查点')
+    if scorer is not None and getattr(scorer,'static_branch_policy_schema_version',None)!=3:
+        raise ValueError('static_deck_rl_v1: 旧策略不兼容构造与事件统一候选契约 v4；需要重新训练匹配新动作/状态的检查点')
     if require_branch_policy and scorer is None:
-        raise ValueError('static_deck_rl_v1 requires an explicit v2 branch checkpoint')
+        raise ValueError('static_deck_rl_v1 requires an explicit v3 branch checkpoint')
     solver_name='static_deck_rl_v1' if require_branch_policy else 'static_deck_v1'
     spec = scene.metadata['static_schedule_v1']
     if spec.get('parking_mode') == 'packed_forward' and len(scene.fleet) <= 12:
@@ -696,16 +696,89 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         st.positions[aid]=site.id;st.world[aid]=site.pose,form;st.busy[aid]=end+1.
         return st
 
-    def probe(st,depth,requested,seconds):
+    def state_identity(st, context):
+        # Observation history does not change physical future equivalence.
+        snapshot = copy.copy(st)
+        snapshot.trace = []
+        return hashlib.sha256(pickle.dumps((snapshot, context))).hexdigest()
+
+    def decision(st, candidates, phase, depth, resume, *, pending=(), park_index=None):
+        check()
+        candidates = list(candidates)
+        before = time.perf_counter()
+        pending = tuple(sorted(pending))
+        context = (phase, depth, pending, park_index, incumbent.key)
+        physical_id = state_identity(st, context)
+        stats['state_identity_microseconds'] += round((time.perf_counter()-before)*1e6)
+        rows = glob = None
+        if scorer is not None or (observer is not None and not probe_mode):
+            before = time.perf_counter()
+            rows, glob = features(scene,st,candidates,incumbent,deadline-time.perf_counter(),budget,entry,
+                                  phase=phase,pending=pending)
+            stats['feature_microseconds'] += round((time.perf_counter()-before)*1e6)
+        # The observation id binds budget/incumbent features; deterministic random
+        # ordering uses the physical state id rather than wall-clock jitter.
+        observation_id = hashlib.sha256(pickle.dumps((physical_id,rows,glob))).hexdigest()
+        order = list(range(len(candidates)))
+        if scorer is not None and candidates:
+            before = time.perf_counter()
+            order = validate_order(scorer.order(rows,glob,physical_id),len(candidates))
+            stats['inference_microseconds'] += round((time.perf_counter()-before)*1e6)
+            stats['scoring_calls_'+phase] += 1
+        check()
+        stats['full_candidates'] += len(candidates)
+        stats['decisions_'+phase] += 1
+        for c in candidates:
+            stats['candidate_kind_'+c.kind] += 1
+            if c.target and is_free_recovery_site(scene.slot_by_id[c.target]):
+                stats['free_recovery_'+c.kind+'_candidates'] += 1
+            if st.t1 is None and c.kind in {'fold','unfold'}:
+                stats['pre_t1_wing_candidates'] += 1
+        event = dict(state_id=observation_id,search_state_id=physical_id,phase=phase,depth=depth,
+            pending=pending,park_index=park_index,after_t1=st.t1 is not None,recovered=st.recovered,
+            has_incumbent=incumbent.report is not None,incumbent_key=incumbent.key,
+            candidate_ids=[c.identity for c in candidates],candidates=[asdict(c) for c in candidates],
+            rows=rows,global_features=glob,order=order,full_count=len(candidates),
+            limits=dict(limits),contract=CANDIDATE_CONTRACT,search_contract=SEARCH_CONTRACT)
+        if observer is not None and not probe_mode:
+            observer.decision(event,lambda indices,seconds:probe(st,depth,[candidates[i] for i in indices],
+                                                                 seconds,resume,event))
+        return event,[candidates[i] for i in order]
+
+    def selected(st, candidate, depth, event):
+        st.trace.append((event['state_id'],candidate.identity))
+        result = execute(st,candidate,depth)
+        if result is None or result is False:
+            stats['candidate_validation_unknown_or_rejected'] += 1
+        else:
+            stats['executable_candidates'] += 1
+            if observer is not None and not probe_mode:
+                validation = ('necessary_path_checks_passed'
+                              if candidate.kind in {'recover','transfer','aside','depart'}
+                              else 'operation_checks_passed')
+                observer.executed(dict(state_id=event['state_id'],candidate_id=candidate.identity,
+                    candidate=asdict(replace(candidate, validation=validation)),
+                    phase=event['phase'],validation=validation))
+        return result
+
+    def finished(event, retained, owners=None):
+        if observer is not None and not probe_mode:
+            observer.finished(dict(state_id=event['state_id'],phase=event['phase'],
+                                   retained_count=retained,targets_considered=dict(owners or {})))
+
+    def probe(st,depth,requested,seconds,resume,event):
         nonlocal stats,cache_stats,query_cache,dominance,conversion_cache,state_labels,planners
         nonlocal incumbent,deadline,search_started,probe_mode,candidate_audits,budget
+        nonlocal construction,chain_memo,progress,construct_reason
         if seconds<=0 or len(requested)<2:return []
         if deadline-time.perf_counter()<len(requested)*seconds+1.:
             return []
         saved=(stats,cache_stats,query_cache,dominance,conversion_cache,state_labels,planners,
-               incumbent,deadline,search_started,probe_mode,candidate_audits,budget)
+               incumbent,deadline,search_started,probe_mode,candidate_audits,budget,
+               construction,chain_memo,progress,construct_reason)
         state_digest=hashlib.sha256(pickle.dumps(st)).hexdigest()
         cache_digest=hashlib.sha256(pickle.dumps((query_cache,dominance,conversion_cache,state_labels))).hexdigest()
+        construction_digest=hashlib.sha256(pickle.dumps((construction,chain_memo,progress,construct_reason))).hexdigest()
         initial_key=incumbent.key
         base_history=len(incumbent.history);outcomes=[]
         try:
@@ -715,15 +788,18 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 dominance=defaultdict(list,{k:list(v) for k,v in saved[3].items()})
                 conversion_cache=dict(saved[4]);state_labels=copy.deepcopy(saved[5]);planners={}
                 incumbent=copy.deepcopy(saved[7],{id(scene):scene});candidate_audits=set(saved[11])
+                construction=Counter(saved[13]);chain_memo=set(saved[14]);progress=dict(saved[15])
+                progress['improved_at']=began;construct_reason=list(saved[16])
                 reason='finite_subtree_exhausted'
                 try:
-                    child=execute(copy.deepcopy(st),c,depth)
-                    if child is not None and child is not False:search(child,depth+1)
+                    resume(copy.deepcopy(st),c,event)
                 except BudgetExpired:
                     reason='budget_unknown'
+                except _ConstructionExhausted as error:
+                    reason=str(error)
                 elapsed=time.perf_counter()-began
                 new=incumbent.history[base_history:]
-                outcomes.append(dict(candidate_id=c.identity,budget_seconds=seconds,wall_seconds=elapsed,
+                outcomes.append(dict(candidate_id=c.identity,phase=event['phase'],budget_seconds=seconds,wall_seconds=elapsed,
                     initial_state_sha256=state_digest,initial_cache_sha256=cache_digest,initial_incumbent_key=initial_key,
                     outcome='certified_improvement' if new else 'unknown',termination=reason,
                     best_key=incumbent.key,first_new_certified_seconds=new[0]['certified_seconds'] if new else None,
@@ -731,10 +807,13 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 if time.perf_counter()>=saved[8]:break
         finally:
             (stats,cache_stats,query_cache,dominance,conversion_cache,state_labels,planners,
-             incumbent,deadline,search_started,probe_mode,candidate_audits,budget)=saved
+             incumbent,deadline,search_started,probe_mode,candidate_audits,budget,
+             construction,chain_memo,progress,construct_reason)=saved
         if (state_digest!=hashlib.sha256(pickle.dumps(st)).hexdigest() or initial_key!=incumbent.key or
                 cache_digest!=hashlib.sha256(pickle.dumps((query_cache,dominance,conversion_cache,state_labels))).hexdigest()):
             raise RuntimeError('Exact branch probe mutated its parent state/incumbent/cache')
+        if construction_digest!=hashlib.sha256(pickle.dumps((construction,chain_memo,progress,construct_reason))).hexdigest():
+            raise RuntimeError('Exact branch probe mutated its parent construction context')
         stats['probe_groups']+=1;stats['probe_microseconds']+=round(sum(o['wall_seconds'] for o in outcomes)*1e6)
         check()
         return outcomes
@@ -754,56 +833,31 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         before=time.perf_counter();candidates=candidates_for(st)
         stats['candidate_generation_microseconds']+=round((time.perf_counter()-before)*1e6)
         if not candidates:return
-        before=time.perf_counter();state_id=hashlib.sha256(pickle.dumps(st)).hexdigest()
-        stats['state_identity_microseconds']+=round((time.perf_counter()-before)*1e6)
-        rows=glob=None
-        if scorer is not None or (observer is not None and not probe_mode):
-            before=time.perf_counter()
-            rows,glob=features(scene,st,candidates,incumbent,deadline-time.perf_counter(),budget,entry)
-            stats['feature_microseconds']+=round((time.perf_counter()-before)*1e6)
-        order=list(range(len(candidates)))
-        if scorer is not None:
-            before=time.perf_counter();order=validate_order(scorer.order(rows,glob,state_id),len(candidates))
-            stats['inference_microseconds']+=round((time.perf_counter()-before)*1e6)
-        check();stats['full_candidates']+=len(candidates)
-        for c in candidates:
-            stats['candidate_kind_'+c.kind]+=1
-            if c.target and is_free_recovery_site(scene.slot_by_id[c.target]):
-                stats['free_recovery_'+c.kind+'_candidates']+=1
-            if st.t1 is None and c.kind in {'fold','unfold'}:
-                stats['pre_t1_wing_candidates']+=1
-        event=dict(state_id=state_id,depth=depth,after_t1=st.t1 is not None,recovered=st.recovered,
-            has_incumbent=incumbent.report is not None,incumbent_key=incumbent.key,
-            candidate_ids=[c.identity for c in candidates],candidates=[asdict(c) for c in candidates],
-            rows=rows,global_features=glob,order=order,full_count=len(candidates),
-            limits=dict(limits),contract=CANDIDATE_CONTRACT)
-        if observer is not None and not probe_mode:
-            observer.decision(event,lambda indices,seconds:probe(st,depth,[candidates[i] for i in indices],seconds))
+        def resume(child,c,event):
+            executed=selected(child,c,depth,event)
+            if executed is not None and executed is not False:
+                search(executed,depth+1)
+            return executed
+        event,ordered=decision(st,candidates,'event',depth,resume)
         per_owner=Counter();recovery_count=0;admitted=0
-        for index in order:
-            check();c=candidates[index]
+        for c in ordered:
+            check()
             if c.kind=='recover':
                 if recovery_count>=limits['recovery_sites']:
                     stats['recovery_site_limit']+=1;continue
-                recovery_count+=1
             if c.kind in {'transfer','aside'}:
                 if per_owner[c.aircraft]>=limits['transfer_sites']:
                     stats['transfer_site_limit']+=1;continue
-                per_owner[c.aircraft]+=1
-            child=copy.deepcopy(st);child.trace.append((state_id,c.identity))
-            executed=execute(child,c,depth)
-            if executed is None:
-                stats['candidate_validation_unknown_or_rejected']+=1
-                continue
-            stats['executable_candidates']+=1;admitted+=1
-            if observer is not None and not probe_mode:
-                observer.executed(dict(state_id=state_id,candidate_id=c.identity,
-                    validation='necessary_path_checks_passed' if c.kind in {'recover','transfer','aside','depart'} else 'operation_checks_passed'))
-            if executed is not False:search(executed,depth+1)
+            executed=resume(copy.deepcopy(st),c,event)
+            if executed is not None and executed is not False:
+                admitted+=1
+                if c.kind=='recover':
+                    recovery_count+=1
+                if c.kind in {'transfer','aside'}:
+                    per_owner[c.aircraft]+=1
             if admitted>=limits['branch_cap']:
                 stats['branch_limit']+=1;break
-        if observer is not None and not probe_mode:
-            observer.finished(dict(state_id=state_id,retained_count=admitted,targets_considered=dict(per_owner)))
+        finished(event,admitted,per_owner)
 
     initial=SearchState(clock=origin)
     for a in scene.deck_aircraft:
@@ -835,11 +889,9 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     #             layouts and chains and keep whatever certifies better, until the tree
     #             is exhausted or no better plan certifies for a while
     #   first   : construction, then the event DFS keeps the remaining budget
-    construct_mode = os.environ.get('STATIC_DECK_CONSTRUCT') or ('off' if scorer is not None or observer is not None else 'improve')
+    construct_mode = os.environ.get('STATIC_DECK_CONSTRUCT') or 'improve'
     if construct_mode not in {'first', 'only', 'improve', 'off'}:
         raise ValueError('STATIC_DECK_CONSTRUCT 必须是 first / only / improve / off')
-    if scorer is not None and construct_mode in {'only', 'improve'}:
-        raise ValueError('学习排序不能只运行未评分构造；使用 off 或 first')
     improving = construct_mode == 'improve'
     layout_cap = int(os.environ.get('STATIC_DECK_LAYOUT_CAP') or (400 if improving else 40))
     chain_cap = int(os.environ.get('STATIC_DECK_CHAIN_NODES') or (20000 if improving else 4000))
@@ -868,79 +920,104 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         return options
 
 
+    def validated_paths(st, ordered):
+        # Bounded preheat follows ranking. Unknown paths do not consume the
+        # per-owner successful-target cap or turn into infeasibility proofs.
+        batch_size=max(1,pool_workers)
+        for offset in range(0,len(ordered),batch_size):
+            batch=ordered[offset:offset+batch_size]
+            def source(c):
+                # A recovery candidate has not entered the deck state yet; its
+                # source is the common recovery entry, while all other actions
+                # start from the aircraft's current world pose.
+                return ((entry, 'unfolded') if c.kind == 'recover'
+                        else st.world[c.aircraft])
+            prewarm([(c.aircraft,source(c)[0],scene.slot_by_id[c.target].pose,
+                      st.world,source(c)[1]) for c in batch])
+            for c in batch:
+                start,form=source(c)
+                if route(c.aircraft,start,scene.slot_by_id[c.target].pose,
+                         st.world,form) is not None:
+                    yield c
+                else:
+                    stats['construction_path_unknown']+=1
+
     def chain_step(st, pending, depth):
-        check()
-        _stagnation()
-        if construction['chain_nodes'] >= chain_cap:
+        check();_stagnation()
+        if construction['chain_nodes']>=chain_cap:
             raise _ConstructionExhausted('constructive_chain_node_limit')
-        if depth > 6*len(ids)+12:
-            construction['depth_limit'] += 1
-            return False
-        construction['chain_nodes'] += 1
-        # Bind resources, jobs, vehicles, wings and the exact timeline too.
-        key = hashlib.sha256(pickle.dumps((st, pending, depth))).digest()
-        if key in chain_memo:
-            return False
+        if depth>6*len(ids)+12:
+            construction['depth_limit']+=1;return False
+        construction['chain_nodes']+=1
+        key=state_identity(st,('chain',tuple(sorted(pending)),depth))
+        if key in chain_memo:return False
         if not pending:
-            if not departures(st):
-                return False
-            construction['complete'] += 1
-            if len(incumbent.history) > progress['certified']:
-                progress['certified'] = len(incumbent.history)
-                progress['improved_at'] = time.perf_counter()
+            before=len(incumbent.history)
+            search(st,depth)
+            completed=len(incumbent.history)-before
+            construction['complete']+=completed
+            if len(incumbent.history)>progress['certified']:
+                progress['certified']=len(incumbent.history)
+                progress['improved_at']=time.perf_counter()
             return incumbent.report is not None and not improving
-        taken = set(st.positions.values()) | set(scene.deck_slot_ids)
-        options = {}
-        free = {aid: [site for site in scene.slots if site.id in supports[aid] and site.id not in taken]
-                for aid in pending}
-        prewarm([(aid, st.world[aid][0], site.pose, st.world, 'unfolded')
-                 for aid in pending for site in free[aid]])
-        for aid in pending:
-            options[aid] = [site for site in free[aid]
-                            if route(aid, st.world[aid][0], site.pose, st.world, 'unfolded') is not None]
-        if construction['chain_nodes'] <= 40 or construction['chain_nodes'] % 200 == 0:
-            emit(f"构造链节点 {construction['chain_nodes']}：待保障 {sorted(pending)}；"
-                 f"可达空保障位 { {aid: [s.id for s in reach] for aid, reach in sorted(options.items())} }")
-        if os.environ.get('STATIC_DECK_CLAIM_ORDER', 'work') == 'work':
-            # Longest service first: a stand opened at T1 goes to whoever needs it longest.
-            order = sorted(pending, key=lambda a: (-work[a], len(options[a]), a))
-        else:
-            order = sorted(pending, key=lambda a: (len(options[a]), a))
-        construction['claim_target_limit'] += sum(max(0,len(options[aid])-min(3,limits['transfer_sites'])) for aid in order)
-        branches = [('claim', aid, site) for aid in order
-                    for site in options[aid][:min(3, limits['transfer_sites'])]]
-        if not branches:
-            # Nobody can reach a free stand: a served neighbour must give one up.
-            occupants = [a for a in ids if a not in pending and st.positions[a] in supports[a]]
-            construction['yield_owner_limit'] += max(0,len(occupants)-4)
-            pairs = []
-            for owner in occupants[:4]:
-                spots = [s for s in waiting if s.id not in taken
-                         and s.id in {x.id for x in scene.compatible_slots(owner)}]
-                construction['yield_target_limit'] += max(0,len(spots)-5)
-                pairs.extend((owner,s) for s in spots[:5])
-            prewarm([(owner, st.world[owner][0], s.pose, st.world, 'unfolded') for owner, s in pairs])
-            branches.extend(('yield', owner, s) for owner, s in pairs
-                            if route(owner, st.world[owner][0], s.pose, st.world, 'unfolded') is not None)
-        construction['branch_limit'] += max(0,len(branches)-limits['branch_cap'])
-        for kind, aid, site in branches[:limits['branch_cap']]:
-            check()
-            child = copy.deepcopy(st)
-            if kind == 'claim':
-                if execute(child, Candidate('transfer', aid, site.id, 'unfolded'), 0) is None:
-                    continue
-                if execute(child, Candidate('serve', aid, site.id), 0) is None:
-                    continue
-                if child.world[aid][1] != 'unfolded':
-                    construction['wing_fallbacks'] += 1
-                    continue
-                rest = pending - {aid}
-            else:
-                if execute(child, Candidate('aside', aid, site.id, 'unfolded'), 0) is None:
-                    continue
-                rest = pending
-            if chain_step(child, rest, depth+1):
-                return True
+
+        before=time.perf_counter()
+        menu=candidates_for(st)
+        construction['candidate_generation_microseconds']+=round((time.perf_counter()-before)*1e6)
+        claims=[c for c in menu if c.kind=='transfer' and c.aircraft in pending]
+        counts=Counter(c.aircraft for c in claims)
+        # Search v2 replaces post-path reachable counts with known cheap counts.
+        # Every ordering shares this same menu, validation, caps and continuation.
+        claims.sort(key=lambda c: (-work[c.aircraft],counts[c.aircraft],c.aircraft)
+                    if os.environ.get('STATIC_DECK_CLAIM_ORDER','work')=='work'
+                    else (counts[c.aircraft],c.aircraft))
+        def claim_resume(child,c,event):
+            if selected(child,c,depth,event) is None:return False
+            if execute(child,Candidate('serve',c.aircraft,c.target),depth) is None:return False
+            if child.world[c.aircraft][1]!='unfolded':
+                construction['wing_fallbacks']+=1;return False
+            return chain_step(child,pending-{c.aircraft},depth+1)
+        event,ordered=decision(st,claims,'construct_claim',depth,claim_resume,pending=pending)
+        owners=Counter();admitted=0
+        for c in validated_paths(st,ordered):
+            if owners[c.aircraft]>=min(3,limits['transfer_sites']):
+                construction['claim_target_limit']+=1;continue
+            owners[c.aircraft]+=1;admitted+=1
+            if claim_resume(copy.deepcopy(st),c,event):
+                finished(event,admitted,owners);return True
+            if admitted>=limits['branch_cap']:
+                construction['branch_limit']+=1;break
+        finished(event,admitted,owners)
+        # Yields are alternatives after every claim continuation has been
+        # explored. A claim can have a valid path and still dead-end later in
+        # the chain, so path success alone cannot suppress the yield branch.
+        occupants={a for a in ids if a not in pending and st.positions[a] in supports[a]}
+        yields=[c for c in menu if c.kind=='aside' and c.aircraft in occupants
+                and c.target in {s.id for s in waiting}]
+        yields.sort(key=lambda c:(ids.index(c.aircraft),list(scene.slot_by_id).index(c.target)))
+        def yield_resume(child,c,event):
+            if selected(child,c,depth,event) is None:return False
+            return chain_step(child,pending,depth+1)
+        event,ordered=decision(st,yields,'construct_yield',depth,yield_resume,pending=pending)
+        selected_owners=[]
+        for c in ordered:
+            if c.aircraft not in selected_owners and len(selected_owners)>=4:
+                construction['yield_owner_limit']+=1;continue
+            if c.aircraft not in selected_owners:
+                selected_owners.append(c.aircraft)
+        allowed=[c for c in ordered if c.aircraft in selected_owners]
+        owners=Counter()
+        admitted=0
+        for c in validated_paths(st,allowed):
+            if owners[c.aircraft]>=5:
+                construction['yield_target_limit']+=1;continue
+            owners[c.aircraft]+=1
+            admitted+=1
+            if yield_resume(copy.deepcopy(st),c,event):
+                finished(event,admitted,owners);return True
+            if admitted>=limits['branch_cap']:
+                construction['branch_limit']+=1;break
+        finished(event,admitted,owners)
         chain_memo.add(key)
         return False
 
@@ -957,41 +1034,37 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
 
 
     def park(index, st):
-        check()
-        _stagnation()
-        if index == len(fleet):
-            if construction['layouts'] >= layout_cap:
+        check();_stagnation()
+        if index==len(fleet):
+            if construction['layouts']>=layout_cap:
                 raise _ConstructionExhausted('constructive_layout_limit')
-            construction['layouts'] += 1
-            if construction['layouts'] == 1 or construction['layouts'] % 25 == 0:
-                emit(f"构造：已评估布局 {construction['layouts']}，认证解 {len(incumbent.history)} 个，"
-                     f"保障链节点 {construction['chain_nodes']}")
+            construction['layouts']+=1
             return support_chain(st)
-        plane = fleet[index]
-        options = parking_sites(st, plane)
-        construction['recovery_site_limit'] += max(0,len(options)-limits['recovery_sites'])
-        for site in options[:limits['recovery_sites']]:
-            check()
-            child = copy.deepcopy(st)
-            if execute(child, Candidate('recover', plane.id, site.id), 0) is None:
-                construction['parking_route_failures'] += 1
-                continue
-            move = child.moves[f'recovery:{plane.id}']
-            swept = _sweep(scene, plane.type_name, move.poses, margin=0., form='unfolded')
+        plane=fleet[index]
+        candidates=[Candidate('recover',plane.id,s.id,estimated_min=math.hypot(s.pose.x-entry.x,s.pose.y-entry.y)/45.)
+                    for s in parking_sites(st,plane)]
+        def resume(child,c,event):
+            if selected(child,c,index,event) is None:
+                construction['parking_route_failures']+=1;return False
+            move=child.moves[f'recovery:{plane.id}']
+            swept=_sweep(scene,plane.type_name,move.poses,margin=0.,form='unfolded')
             if any(swept.intersects(aircraft_polygon(scene.aircraft_type(a),p,form=f).buffer(scene.clearance_m-1e-9))
-                   for a,(p,f) in st.world.items()):
-                continue
-            if exit_prune and site.id not in supports[plane.id]:
-                # Exit pruning: parking off a support stand is only allowed while a
-                # free stand is still reachable from it in the world as it is now.
-                taken = set(child.positions.values()) | set(scene.deck_slot_ids)
-                free = [s for s in scene.slots if s.id in supports[plane.id] and s.id not in taken]
-                if not any(route(plane.id, child.world[plane.id][0], s.pose, child.world, 'unfolded') is not None
-                           for s in free):
-                    construction['exit_pruned'] += 1
-                    continue
-            if park(index+1, child) and not improving:
-                return True
+                   for a,(p,f) in st.world.items()):return False
+            if exit_prune and c.target not in supports[plane.id]:
+                taken=set(child.positions.values())|set(scene.deck_slot_ids)
+                free=[s for s in scene.slots if s.id in supports[plane.id] and s.id not in taken]
+                if not any(route(plane.id,child.world[plane.id][0],s.pose,child.world,'unfolded') is not None for s in free):
+                    construction['exit_pruned']+=1;return False
+            return park(index+1,child)
+        event,ordered=decision(st,candidates,'construct_recover',index,resume,park_index=index)
+        admitted=0
+        for c in validated_paths(st,ordered):
+            if admitted>=limits['recovery_sites']:
+                construction['recovery_site_limit']+=1;continue
+            admitted+=1
+            if resume(copy.deepcopy(st),c,event) and not improving:
+                finished(event,admitted);return True
+        finished(event,admitted)
         return False
 
 
@@ -1029,9 +1102,9 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         stats['return_overrun_microseconds'] = max(0, round((time.perf_counter()-deadline)*1e6))
     elapsed=time.perf_counter()-search_started
     summary=dict(execution_contract=CONTRACT,objective_version=OBJECTIVE,termination_reason=reason,
-        candidate_contract=CANDIDATE_CONTRACT,
+        candidate_contract=CANDIDATE_CONTRACT,search_contract=SEARCH_CONTRACT,
         construction=dict(construction,mode=construct_mode,reason=construct_reason[0],
-            ordering='unscored_heuristic',limits=dict(layouts=layout_cap,chain_nodes=chain_cap,
+            ordering='learned' if require_branch_policy else 'random' if scorer is not None else 'heuristic',limits=dict(layouts=layout_cap,chain_nodes=chain_cap,
             claim_targets=min(3,limits['transfer_sites']),yield_owners=4,yield_targets=5,
             branches=limits['branch_cap'],stagnation_seconds=stagnation_s),
             exit_prune_is_heuristic=True),
