@@ -359,7 +359,7 @@ def audit_batch_plan(plan):
         slot = scene.slot_by_id.get(row.slot_id)
         if recovery and slot and not recovery_parking_allowed(scene,recovery[-1].poses[-1],free=is_free_recovery_site(slot)):
             issues.append(f'{aid}: actual recovery parking violates the boundary or free-parking threshold')
-        if recovery and slot and is_free_recovery_site(slot) and not _same_pose(recovery[-1].poses[-1],slot.pose):
+        if recovery and slot and is_free_recovery_site(slot) and not parking_pose_allowed(scene,recovery[-1].poses[-1],slot.pose):
             issues.append(f'{aid}: recovery endpoint differs from its sampled free pose')
         if (not recovery or abs(recovery[-1].end_min-row.recovery_end_min)>EPS or row.slot_id not in scene.slot_by_id
                 or not parking_pose_allowed(scene,recovery[-1].poses[-1],scene.slot_by_id[row.slot_id].pose)):

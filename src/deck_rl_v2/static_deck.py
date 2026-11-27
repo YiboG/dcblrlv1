@@ -161,10 +161,16 @@ def _worker_plan(task):
     from .paper_ppo_rrt import CurveRRT
     if time.perf_counter() >= _WORKER['deadline']:
         raise TimeoutError('静态调度路径预算已用完')
+    query_deadline = min(_WORKER['deadline'], task[6]) if len(task) > 6 else _WORKER['deadline']
+    if time.perf_counter() >= query_deadline:
+        return None, 'timeout', {'query_timeouts': 1}
     if _WORKER['tow'] is None:
         _WORKER['tow'] = _tow_networks(_WORKER['network_scene'], with_edges=False)
+    if len(task) > 7:
+        query_deadline = min(query_deadline, time.perf_counter() + task[7])
     scene, tow = _WORKER['scene'], _WORKER['tow']
-    aid, start, goal, world, form, guide = task
+    aid, start, goal, world, form = task[:5]
+    guide = task[5] if len(task) > 5 else ()
     definition = scene.aircraft_type(aid)
     shapes = [_buffered_outline(scene, scene.aircraft_type(other).name, pose, other_form,
                                 scene.clearance_m + .15)
@@ -183,11 +189,18 @@ def _worker_plan(task):
     before = time.perf_counter()
     try:
         route = CurveRRT(network, _WORKER['seed'], stats, iterations=_WORKER['iterations']).plan_between(
-            start, goal, obstacles=tuple(shapes), guide=guide, deadline=_WORKER['deadline'])
+            start, goal, obstacles=tuple(shapes), guide=guide, deadline=query_deadline)
+    except TimeoutError:
+        if time.perf_counter() >= _WORKER['deadline']:
+            raise
+        route = None
     finally:
         stats['path_microseconds'] += round((time.perf_counter()-before)*1e6)
     if time.perf_counter() >= _WORKER['deadline']:
         raise TimeoutError('静态调度路径预算已用完')
+    if time.perf_counter() >= query_deadline:
+        stats['query_timeouts'] += 1
+        return None, 'timeout', dict(stats)
     return route, 'violation' if hopeless and route is not None else 'planned', dict(stats)
 
 

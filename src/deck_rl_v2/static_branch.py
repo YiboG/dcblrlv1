@@ -1,5 +1,6 @@
 """Cheap, versioned candidates shared by all optional-wing search orderings."""
 from dataclasses import dataclass
+from itertools import zip_longest
 import hashlib
 import json
 import math
@@ -9,7 +10,7 @@ from .recovery_parking import is_free_recovery_site
 from .ground_actions import declared_warm_sites
 
 CANDIDATE_CONTRACT = 'static-optional-candidates/8'
-SEARCH_CONTRACT = 'static-construction-search/6'
+SEARCH_CONTRACT = 'static-construction-search/7'
 KINDS = ('recover', 'fold', 'unfold', 'serve', 'transfer', 'aside', 'depart', 'wait')
 PHASES = ('event', 'construct_recover', 'construct_claim', 'construct_yield', 'construct_depart')
 CANDIDATE_FEATURES = (*KINDS, 'source_x', 'source_y', 'target_x', 'target_y',
@@ -45,6 +46,23 @@ class Candidate:
     @property
     def identity(self):
         return json.dumps((self.kind,self.aircraft,self.target,self.to_form,self.heading_deg),separators=(',',':'))
+
+
+def heading_coverage_order(ordered):
+    """Cover ranked owners and stands before their next heading layer."""
+    owners = {}
+    for candidate in ordered:
+        owner = ('aircraft', candidate.aircraft) if candidate.aircraft else ('action', candidate.identity)
+        key = (candidate.kind, candidate.target, candidate.to_form)
+        owners.setdefault(owner, {}).setdefault(key, []).append(candidate)
+    layers = max((len(group) for groups in owners.values() for group in groups.values()), default=0)
+    result = []
+    for layer in range(layers):
+        ranked_sites = ([group[layer] for group in groups.values() if layer < len(group)]
+                        for groups in owners.values())
+        for row in zip_longest(*ranked_sites):
+            result.extend(candidate for candidate in row if candidate is not None)
+    return result
 
 
 def level_capacity_penalty(scene, aid, target):
