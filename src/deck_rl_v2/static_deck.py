@@ -153,6 +153,20 @@ def _worker_init(network_scene, scene, seed, deadline, iterations):
                    deadline=deadline, iterations=iterations, tow=None)
 
 
+def _query_observation_counts(observation):
+    """Numeric-only counters from explicit producer evidence, never from None."""
+    observation = observation if isinstance(observation, dict) else {}
+    outcome = observation.get('outcome', 'unknown')
+    if outcome not in {'path_found', 'iterations_exhausted', 'local_timeout',
+                       'precheck_disconnected', 'global_deadline', 'unknown'}:
+        outcome = 'unknown'
+    counts = {'query_outcome_' + outcome: 1}
+    origin = observation.get('origin')
+    if isinstance(origin, str) and origin:
+        counts['query_origin_' + origin] = 1
+    return counts
+
+
 def _worker_plan(task):
     """Evaluate exactly one frozen geometry query with actual wing forms."""
     import copy
@@ -163,7 +177,8 @@ def _worker_plan(task):
         raise TimeoutError('静态调度路径预算已用完')
     query_deadline = min(_WORKER['deadline'], task[6]) if len(task) > 6 else _WORKER['deadline']
     if time.perf_counter() >= query_deadline:
-        return None, 'timeout', {'query_timeouts': 1}
+        return None, 'timeout', {'query_timeouts': 1,
+            **_query_observation_counts(dict(outcome='local_timeout', origin='worker_queue_deadline'))}
     if _WORKER['tow'] is None:
         _WORKER['tow'] = _tow_networks(_WORKER['network_scene'], with_edges=False)
     if len(task) > 7:
@@ -185,10 +200,18 @@ def _worker_plan(task):
                 and not _disk_connected(network, definition, start, goal, shapes, form))
     stats['precheck_microseconds'] += round((time.perf_counter()-before)*1e6)
     if hopeless and os.environ.get('STATIC_PRECHECK_AUDIT', '0') != '1':
+        stats.update(_query_observation_counts(dict(outcome='precheck_disconnected',
+                                                   origin='worker_precheck')))
         return None, 'precheck', dict(stats)
+    planner = None
     before = time.perf_counter()
+    stats['query_compute_allowance_seconds'] = max(0.,query_deadline-before)
     try:
-        route = CurveRRT(network, _WORKER['seed'], stats, iterations=_WORKER['iterations']).plan_between(
+        planner = CurveRRT(network, task[8] if len(task) > 8 else _WORKER['seed'],
+                           stats, iterations=_WORKER['iterations'])
+        planner.last_query_observation = None
+        planner.observation_global_deadline = _WORKER['deadline']
+        route = planner.plan_between(
             start, goal, obstacles=tuple(shapes), guide=guide, deadline=query_deadline)
     except TimeoutError:
         if time.perf_counter() >= _WORKER['deadline']:
@@ -200,7 +223,10 @@ def _worker_plan(task):
         raise TimeoutError('静态调度路径预算已用完')
     if time.perf_counter() >= query_deadline:
         stats['query_timeouts'] += 1
+        stats.update(_query_observation_counts(dict(outcome='local_timeout',
+                                                   origin='worker_query_deadline')))
         return None, 'timeout', dict(stats)
+    stats.update(_query_observation_counts(getattr(planner, 'last_query_observation', None)))
     return route, 'violation' if hopeless and route is not None else 'planned', dict(stats)
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import heapq
 import math
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Iterable
@@ -217,16 +218,42 @@ class PathNetwork:
                     return False
         return True
 
-    def _curve_ok(self, curve: CurvePath, obstacles: tuple[Polygon, ...]) -> bool:
+    def _curve_samples_clear(self, poses: Iterable[Pose], obstacles: tuple[Polygon, ...]) -> bool:
+        if not obstacles:
+            return self._curve_clear(poses)
+        # Keep the full deck check before obstacles, reusing only this curve's outlines.
+        outlines = []
+        for pose in poses:
+            footprint = aircraft_polygon(self.aircraft_type, pose, form=self.wings)
+            if not self._allowed.covers(footprint):
+                return False
+            outlines.append(footprint)
+            if self.tow_radius_m > 0.0:
+                tractor = tow_polygon(self.aircraft_type, pose, self.tow_radius_m, self.tow_shape)
+                if not self._allowed.covers(tractor):
+                    return False
+                outlines.append(tractor)
+        prepared = [prep(item) for item in obstacles]
+        return not any(item.intersects(outline) for outline in outlines for item in prepared)
+
+    def _curve_ok(self, curve: CurvePath, obstacles: tuple[Polygon, ...], *, collision_stats=None) -> bool:
         if curve.length_m > 1e-12 and not validate_curvature(
             curve,
             self.aircraft_type.min_turn_radius_m,
             allow_reverse=self.allow_reverse,
         ):
             return False
-        if not self._curve_clear(curve.poses):
-            return False
-        return self._poses_clear(curve.poses, obstacles)
+        if collision_stats is None:
+            return self._curve_samples_clear(curve.poses, obstacles)
+        began = time.perf_counter()
+        try:
+            return self._curve_samples_clear(curve.poses, obstacles)
+        finally:
+            elapsed = round((time.perf_counter()-began)*1e6)
+            collision_stats['collision_sample_checks'] += 1
+            collision_stats['collision_sample_microseconds'] += elapsed
+            collision_stats['collision_checks'] += 1
+            collision_stats['collision_microseconds'] += elapsed
 
     def _zero_curve(self, pose: Pose) -> CurvePath:
         return CurvePath(

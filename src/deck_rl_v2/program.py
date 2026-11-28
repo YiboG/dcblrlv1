@@ -23,6 +23,7 @@ from .scenario import ScenarioV2, apply_mission_input, load_scenario_v2
 from .layout_input import DEFAULT_LAYOUT_INPUT, compile_layout_input
 from .simulator import DeckSimulatorV2, Frame
 from .viewer import write_viewer
+from .run_timing import RunTiming, current_timing, use_timing, phase, write_timing
 
 SCHEMA_REQUEST = "deck-v2-program/1"
 SCHEMA_RESULT = "deck-v2-program-result/1"
@@ -209,7 +210,8 @@ class ProgramResult:
             else:
                 from .basedata_audit import audit_basedata_plan
 
-                self._basedata_audit = audit_basedata_plan(self.report.scenario, self.report.plan)
+                with phase('program.business_audit'):
+                    self._basedata_audit = audit_basedata_plan(self.report.scenario, self.report.plan)
         return self._basedata_audit
 
     @property
@@ -339,6 +341,14 @@ class DeckProgram:
         )
 
     def run(self) -> ProgramResult:
+        timing = current_timing() or RunTiming()
+        try:
+            with use_timing(timing), phase('program'):
+                return self._run()
+        finally:
+            write_timing(self.output_dir / 'timing.json', timing)
+
+    def _run(self) -> ProgramResult:
         from .execution_input import prepare_execution_scenario
 
         from .algorithms import solve_with_algorithm,validate_selection,UnsupportedAlgorithmError,export_rejection
@@ -347,15 +357,17 @@ class DeckProgram:
             if self.contingency_entries or self.options.rl_candidate or self.options.rl_dispatch_actions or self.options.rl_launch_actions:
                 raise UnsupportedAlgorithmError(self.scenario,self.options.algorithm,
                     '特情/RL会改变所选搜索策略，尚未注册为独立算法；请清除这些覆盖项')
-            self.scenario=prepare_execution_scenario(self.scenario, self.options.algorithm)
+            with phase('program.execution_scenario'):
+                self.scenario=prepare_execution_scenario(self.scenario, self.options.algorithm)
             algorithm_options={}
             if self.options.algorithm=='static_deck_rl_v1':
                 algorithm_options['rl_policy_path']=self.options.rl_policy_path
             if self.options.max_repairs!=3:
                 raise UnsupportedAlgorithmError(self.scenario,self.options.algorithm,
                     '旧max_repairs选项仅适用于单阶段混合搜索，不能覆盖当前算法的内部策略')
-            self.report=solve_with_algorithm(self.scenario,algorithm=self.options.algorithm,
-                scenario_path=self.scenario_path,time_limit_seconds=self.options.time_limit_seconds,seed=self.options.seed,**algorithm_options)
+            with phase('program.solve'):
+                self.report=solve_with_algorithm(self.scenario,algorithm=self.options.algorithm,
+                    scenario_path=self.scenario_path,time_limit_seconds=self.options.time_limit_seconds,seed=self.options.seed,**algorithm_options)
         except UnsupportedAlgorithmError as error:
             export_rejection(error,self.output_dir)
             raise
@@ -363,30 +375,46 @@ class DeckProgram:
             # Surface the applied contingencies in the same diagnostics list
             # integrators already read, so the result explains itself.
             self.report.notes = tuple(self.report.notes) + self.contingency_notes
-        paths = export_report(
-            self.report,
-            self.output_dir,
-            dt_min=self.options.dt_min,
-        )
-        if self.options.write_figure:
-            paths["figure"] = write_layout_svg(
+        display_frames = None
+        components = {} if self.options.write_viewer else None
+        export_options = {}
+        if self.options.write_viewer:
+            from .viewer import _shared_display_frames
+            display_frames = _shared_display_frames(self.report, csv_dt_min=self.options.dt_min,
+                                                    dt_min=self.options.dt_min)
+            export_options = dict(_display_frames=display_frames, _components=components)
+        with phase('export.replay', shared_frames=display_frames is not None, components=components):
+            paths = export_report(
                 self.report,
-                self.output_dir / f"{self.scenario.name}_layout.svg",
-                include_images=self.options.include_images,
-            )
-        if self.options.write_viewer and self.report.plan is not None:
-            paths["viewer"] = write_viewer(
-                self.report,
-                self.output_dir / f"{self.scenario.name}_viewer.html",
-                svg_path=paths.get("figure"),
+                self.output_dir,
                 dt_min=self.options.dt_min,
+                **export_options,
             )
+            if self.options.write_figure:
+                with phase('export.figure'):
+                    paths["figure"] = write_layout_svg(
+                        self.report,
+                        self.output_dir / f"{self.scenario.name}_layout.svg",
+                        include_images=self.options.include_images,
+                    )
+            if self.options.write_viewer and self.report.plan is not None:
+                with phase('export.viewer'):
+                    paths["viewer"] = write_viewer(
+                        self.report,
+                        self.output_dir / f"{self.scenario.name}_viewer.html",
+                        svg_path=paths.get("figure"),
+                        dt_min=self.options.dt_min,
+                        **export_options,
+                    )
         paths["result"] = self.output_dir / f"{self.scenario.name}_program.json"
         self.result = ProgramResult(self.report, paths)
-        paths["result"].write_text(
-            json.dumps(self.result.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        with phase('export.program_result'):
+            payload = self.result.to_dict()
+        with phase('export.program_json'):
+            paths["result"].write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
         if self.report.plan is not None:
             self._simulator = DeckSimulatorV2(self.report.plan)
         return self.result

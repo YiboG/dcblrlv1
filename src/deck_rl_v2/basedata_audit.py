@@ -8,6 +8,8 @@ three vehicles dispatched from their real initial positions.
 
 from __future__ import annotations
 
+from .run_timing import timed
+
 import copy
 import math
 from typing import Any
@@ -542,7 +544,8 @@ def audit_stage_intervals(plan) -> dict[str, Any]:
                 transports=transports, departures=departures)
 
 
-def audit_basedata_plan(scenario, plan, mobile_tracks=None) -> dict[str, Any]:
+@timed('audit.business')
+def audit_basedata_plan(scenario, plan, mobile_tracks=None, *, _sweep_audit=None) -> dict[str, Any]:
     if getattr(plan, 'diagnostic_only', False):
         return {'status': 'NOT_RUN', 'issues': ['失败诊断轨迹不作为完整执行审计结果']}
     if scenario.metadata.get('motion_backend') == 'document_custom_v1':
@@ -560,7 +563,7 @@ def audit_basedata_plan(scenario, plan, mobile_tracks=None) -> dict[str, Any]:
             batch = audit_staged_plan(plan)
         else:
             from .batch_audit import audit_batch_plan
-            batch = audit_batch_plan(plan)
+            batch = audit_batch_plan(plan, _sweep_audit=_sweep_audit)
         mobile = batch.get('mobile_execution', {
             'status': 'NOT_IMPLEMENTED', 'issues': ['Batch tractor continuity audit is unavailable.']})
     else:

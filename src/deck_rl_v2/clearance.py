@@ -58,13 +58,14 @@ def build_clearance_report(
     plan: MissionPlan,
     *,
     clearance_m: float | None = None,
+    _sweep_audit=None,
 ) -> ClearanceReport:
     required = scenario.clearance_m if clearance_m is None else clearance_m
     if scenario.metadata.get('motion_backend') == 'document_custom_v1':
         from .custom_audit import custom_clearance_report
         return custom_clearance_report(plan, required)
     if plan.batch_context:
-        return _batch_clearance_report(scenario,plan,required)
+        return _batch_clearance_report(scenario,plan,required,_sweep_audit=_sweep_audit)
     violations: list[str] = []
     final_pairs = _final_pairs(scenario, plan, required, violations)
     path_pairs, checked_path_poses = _path_pairs(
@@ -87,13 +88,14 @@ def build_clearance_report(
     )
 
 
-def _batch_clearance_report(scenario,plan,required):
+def _batch_clearance_report(scenario,plan,required,*,_sweep_audit=None):
     """Use actual replay wing states and simultaneous aircraft occupancy."""
     from deck_rl.domain import Pose
     from .batch_audit import audit_batch_aircraft_sweeps
     from .simulator import DeckSimulatorV2
 
-    certificate=audit_batch_aircraft_sweeps(plan,clearance_m=required)
+    certificate=(_sweep_audit.audit(plan,clearance_m=required) if _sweep_audit is not None
+                 else audit_batch_aircraft_sweeps(plan,clearance_m=required))
     violations=list(certificate['issues'])
     if plan.diagnostic_only:
         violations.append('Partial diagnostic replay cannot certify complete-batch clearance')

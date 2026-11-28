@@ -9,8 +9,10 @@ from __future__ import annotations
 from .landing_route import recovery_start_pose,audit_landing_route
 from .recovery_parking import is_free_recovery_site, recovery_boundary_x, recovery_parking_allowed, uses_support_visits
 from .parking_heading import allowed as parking_pose_allowed
+from .run_timing import phase, timed
 
 import math
+from copy import deepcopy
 from functools import lru_cache
 
 from shapely.geometry import Polygon
@@ -101,7 +103,46 @@ def launch_stands(plan):
     return stands
 
 
-def audit_batch_plan(plan):
+class _SweepAuditReuse:
+    """One validation round's actual sweep result; never restored from disk."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self._plan = self._snapshot = self._required = self._result = None
+        self._computations = self._reuses = 0
+
+    def audit(self, plan, *, clearance_m=None):
+        required = plan.scenario.clearance_m if clearance_m is None else float(clearance_m)
+        with phase('audit.sweep_binding'):
+            # Replay reads these context inputs; later audit-output dictionaries are not physical data.
+            context = {key: plan.batch_context.get(key) for key in
+                       ('initial_wings', 'support_task_sites', 'staged_flow', 'takeoff_dynamics_traces')}
+            physical = (plan.scenario, plan.schedule, tuple(plan.movements.items()), plan.makespan_min,
+                        plan.wing_tasks, plan.takeoff_tracks, plan.takeoff_roll_fraction,
+                        plan.mobile_tracks, context)
+            matches = (plan is self._plan and required == self._required and physical == self._snapshot)
+            snapshot = None if matches else deepcopy(physical)
+        if matches:
+            with phase('audit.continuous_sweeps_reuse'):
+                self._reuses += 1
+                return deepcopy(self._result)
+        self._computations += 1
+        result = audit_batch_aircraft_sweeps(plan, clearance_m=clearance_m)
+        self._plan, self._snapshot, self._required = plan, snapshot, required
+        self._result = deepcopy(result)
+        return result
+
+    def summary(self):
+        result = self._result or {}
+        return dict(computations=self._computations, reuses=self._reuses, required_m=self._required,
+                    sampled_min_separation_m=result.get('sampled_min_separation_m'),
+                    certified_min_separation_m=result.get('certified_min_separation_m'))
+
+
+@timed('audit.batch_plan')
+def audit_batch_plan(plan, *, _sweep_audit=None):
     """Fail closed if the requested complete-batch contract is not proved."""
     from .static_contract import optional
     optional_wings = optional(plan)
@@ -400,7 +441,8 @@ def audit_batch_plan(plan):
     motion_issues = tuple(issues[motion_issue_start:])
     landing=audit_landing_route(plan)
     issues.extend(landing['issues'])
-    continuous = audit_batch_aircraft_sweeps(plan)
+    continuous = (audit_batch_aircraft_sweeps(plan) if _sweep_audit is None
+                  else _sweep_audit.audit(plan))
     issues.extend(continuous['issues'])
     return {'status':'FAIL' if issues else 'PASS','issues':list(dict.fromkeys(issues)),
             'audit_contract_version':'batch-ground-roll-v2','landing_route':landing,
@@ -482,6 +524,7 @@ def audit_batch_mobile_execution(plan):
             'hitch_model':'front centre of declared folded silhouette bounding length; fixed offset while attached'}
 
 
+@timed('audit.continuous_sweeps')
 def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
     """Prove each continuous interpolated interval, not just sampled poses."""
     scene = plan.scenario

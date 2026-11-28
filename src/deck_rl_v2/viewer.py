@@ -11,13 +11,14 @@ hidden in the playback page to avoid a second, stuck copy.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 
 from .figure import aircraft_image_box, aircraft_image_manifest, write_layout_svg
 from .labels import STATE_LABELS, TASK_LABELS
-from .pipeline import ScenarioReport
+from .pipeline import ScenarioReport, _record_work
 from .simulator import DeckSimulatorV2
 from .geometry import display_form_for_state
 
@@ -45,59 +46,78 @@ def _has_mobile_display(plan):
     return bool(plan.mobile_tracks or mode == 'rolling_serial')
 
 
-def _frames(report: ScenarioReport, dt_min: float | None) -> tuple[list[dict], float]:
+def _frame_times(report: ScenarioReport, dt_min: float | None):
     plan = report.plan
     if plan is None:
-        return [], 0.0
-    scenario = report.scenario
-    step = scenario.dt_min if dt_min is None else dt_min
+        return []
+    step = report.scenario.dt_min if dt_min is None else dt_min
     if dt_min is None and _has_mobile_display(plan) and not plan.mobile_tracks:
-        # Long serial missions need a compact display timeline. Certification
-        # and exported physical frames retain their own original resolution.
         step = max(step, .25)
-    simulator = DeckSimulatorV2(plan)
-    frames: list[dict] = []
-
-    def append_frame(time_min: float) -> None:
-        frame = simulator.frame_at(time_min)
-        mobile = {}
-        if _has_mobile_display(plan):
-            from .mobile_dispatch import mobile_resource_states, mobile_resource_footprint
-            for rid,state in mobile_resource_states(plan,time_min,simulator=simulator).items():
-                pose=state['pose']
-                mobile[rid]={'x':pose.x,'y':pose.y,'h':pose.heading_deg,
-                    'kind':state['kind'],'aircraftID':state['aircraftID'],
-                    'outline':[[round(x,5),round(y,5)] for x,y in mobile_resource_footprint(scenario,pose).exterior.coords[:-1]]}
-        frames.append(
-            {
-                "t": round(time_min, 4),
-                "mobile": mobile,
-                "aircraft": {
-                    aircraft_id: {
-                        "state": item.state,
-                        "x": None if item.x is None else round(item.x, 3),
-                        "y": None if item.y is None else round(item.y, 3),
-                        "h": None if item.heading_deg is None else round(item.heading_deg, 3),
-                        "slot": item.slot_id,
-                        "runway": item.runway_id,
-                        "task": item.task,
-                        "wings": item.wings,
-                        "display_wings": display_form_for_state(item.state, scenario.collision_wings, wings=item.wings)
-                        if scenario.collision_wings == "stateful" and item.x is not None else None,
-                        "wing_progress": getattr(item, 'wing_progress', None),
-                    }
-                    for aircraft_id, item in frame.aircraft.items()
-                },
-            }
-        )
-
-    time_min = 0.0
+    times = []
+    time_min = 0.
     while time_min <= plan.makespan_min + 1e-9:
-        append_frame(time_min)
+        times.append(time_min)
         time_min += step
-    if not frames or frames[-1]["t"] < plan.makespan_min - 1e-6:
-        append_frame(plan.makespan_min)
-    return frames, plan.makespan_min
+    # Preserve the display's rounded comparison, including a duplicate final time.
+    if not times or round(times[-1], 4) < plan.makespan_min - 1e-6:
+        times.append(plan.makespan_min)
+    return times
+
+
+def _shared_display_frames(report, *, csv_dt_min=None, dt_min=None):
+    from .pipeline import _frame_times as csv_times
+    if report.plan is not None and csv_times(report, csv_dt_min) == _frame_times(report, dt_min):
+        return []
+    return None
+
+
+def _display_frame(report, time_min, frame, simulator):
+    scenario, plan = report.scenario, report.plan
+    mobile = {}
+    if _has_mobile_display(plan):
+        from .mobile_dispatch import mobile_resource_states, mobile_resource_footprint
+        for rid,state in mobile_resource_states(plan,time_min,simulator=simulator,frame=frame).items():
+            pose=state['pose']
+            mobile[rid]={'x':pose.x,'y':pose.y,'h':pose.heading_deg,
+                'kind':state['kind'],'aircraftID':state['aircraftID'],
+                'outline':[[round(x,5),round(y,5)] for x,y in mobile_resource_footprint(scenario,pose).exterior.coords[:-1]]}
+    return (
+        {
+            "t": round(time_min, 4),
+            "mobile": mobile,
+            "aircraft": {
+                aircraft_id: {
+                    "state": item.state,
+                    "x": None if item.x is None else round(item.x, 3),
+                    "y": None if item.y is None else round(item.y, 3),
+                    "h": None if item.heading_deg is None else round(item.heading_deg, 3),
+                    "slot": item.slot_id,
+                    "runway": item.runway_id,
+                    "task": item.task,
+                    "wings": item.wings,
+                    "display_wings": display_form_for_state(item.state, scenario.collision_wings, wings=item.wings)
+                    if scenario.collision_wings == "stateful" and item.x is not None else None,
+                    "wing_progress": getattr(item, 'wing_progress', None),
+                }
+                for aircraft_id, item in frame.aircraft.items()
+            },
+        }
+    )
+
+
+def _frames(report: ScenarioReport, dt_min: float | None, *, _components=None) -> tuple[list[dict], float]:
+    if report.plan is None:
+        return [], 0.
+    simulator = DeckSimulatorV2(report.plan)
+    frames = []
+    for time_min in _frame_times(report, dt_min):
+        started = time.perf_counter() if _components is not None else 0.
+        frame = simulator.frame_at(time_min, include_min_separation=False)
+        _record_work(_components, 'html_frame_generation', started)
+        started = time.perf_counter() if _components is not None else 0.
+        frames.append(_display_frame(report, time_min, frame, simulator))
+        _record_work(_components, 'html_display_projection', started)
+    return frames, report.plan.makespan_min
 
 
 def _outline_for(aircraft_type, form: str):
@@ -178,6 +198,8 @@ def write_viewer(
     *,
     svg_path: str | Path | None = None,
     dt_min: float | None = None,
+    _display_frames=None,
+    _components=None,
 ) -> Path:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -185,7 +207,13 @@ def write_viewer(
         svg_path = target.with_suffix(".svg")
         write_layout_svg(report, svg_path)
     svg_text = Path(svg_path).read_text(encoding="utf-8")
-    frames, makespan = _frames(report, dt_min)
+    if _display_frames is not None:
+        frames, makespan = _display_frames, report.plan.makespan_min
+    elif _components is not None:
+        frames, makespan = _frames(report, dt_min, _components=_components)
+    else:
+        frames, makespan = _frames(report, dt_min)
+    format_started = time.perf_counter() if _components is not None else 0.
 
     scenario = report.scenario
     deck = scenario.deck_polygon
@@ -265,6 +293,7 @@ def write_viewer(
         .replace("__DATA__", data)
     )
     target.write_text(html, encoding="utf-8")
+    _record_work(_components, 'html_format_write', format_started)
     return target
 
 

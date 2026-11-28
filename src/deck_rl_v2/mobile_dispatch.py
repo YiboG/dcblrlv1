@@ -105,12 +105,13 @@ def mobile_resource_footprint(scene, pose):
     return _vehicle_shape(scene,pose)
 
 
-def mobile_resource_states(plan, time_min, *, simulator=None):
+def mobile_resource_states(plan, time_min, *, simulator=None, frame=None):
     """Actual states for all tractors, including unused/idle resources.
 
     Returns ``{resource_id: {pose: Pose, kind: str, aircraftID: str|None}}``.
     Tow poses follow the actual aircraft nose rather than independently
-    interpolating the nose samples at a different speed.
+    interpolating the nose samples at a different speed. The optional frame
+    is the caller's already generated display frame for this same plan/time.
     """
     if not math.isfinite(time_min) or time_min<0:
         raise ValueError('time_min must be finite and nonnegative')
@@ -133,7 +134,7 @@ def mobile_resource_states(plan, time_min, *, simulator=None):
                 elif plan.scenario.metadata.get('motion_backend') == 'document_custom_v1':
                     raise ValueError('自定义牵引车轨迹缺少实际时间积分状态，不能用鼻部同航向代替')
                 elif kind=='tow':
-                    current=_frame_without_pair_scan(simulator,time_min).pose(aircraft)
+                    current=(frame if frame is not None else _frame_without_pair_scan(simulator,time_min)).pose(aircraft)
                     if current is None:raise ValueError(f'{rid}: towing aircraft has no pose')
                     pose=_nose(plan.scenario.aircraft_type(aircraft),current)
                 else:

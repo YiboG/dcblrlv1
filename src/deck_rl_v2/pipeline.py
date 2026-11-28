@@ -11,6 +11,7 @@ build only for the candidate that is actually returned.
 from __future__ import annotations
 
 from .algorithms import algorithm_entry, execution_record
+from .run_timing import timed
 
 import csv
 import json
@@ -181,11 +182,13 @@ def solve_scenario_file(
     return solve_scenario(load_scenario_v2(path), scenario_path=str(path), **kwargs)
 
 
+@timed('audit.frame_plan')
 def audit_plan(
     scenario: ScenarioV2,
     plan: MissionPlan,
     *,
     dt_min: float | None = None,
+    _sweep_audit=None,
 ) -> FrameAudit:
     """Sample the fixed-step replay and check separation and containment.
 
@@ -274,7 +277,7 @@ def audit_plan(
             batch = audit_staged_plan(plan)
         else:
             from .batch_audit import audit_batch_plan
-            batch = audit_batch_plan(plan)
+            batch = audit_batch_plan(plan, _sweep_audit=_sweep_audit)
         issues.extend(batch['issues'])
         if ('civil_airport' not in scenario.metadata
                 and scenario.metadata.get('static_schedule_v1') is not None):
@@ -400,7 +403,9 @@ def _heading_delta(left: float, right: float) -> float:
     return abs((left - right + 180.0) % 360.0 - 180.0)
 
 
-def export_report(report: ScenarioReport, output_dir: str | Path, *, dt_min: float | None = None) -> dict[str, Path]:
+@timed('export.report')
+def export_report(report: ScenarioReport, output_dir: str | Path, *, dt_min: float | None = None,
+                  _display_frames=None, _components=None) -> dict[str, Path]:
     """Write allocation, candidate/diagnostic plan, frames and audit summaries."""
     export_started = time.perf_counter()
     if report.plan is None:
@@ -449,7 +454,11 @@ def export_report(report: ScenarioReport, output_dir: str | Path, *, dt_min: flo
         write_clearance_report(report.clearance, paths["clearance"])
     _write_json(paths["summary"], _summary_payload(report, paths))
     if report.plan is not None:
-        write_frames_csv(paths["frames"], report, dt_min=dt_min)
+        if _display_frames is None and _components is None:
+            write_frames_csv(paths["frames"], report, dt_min=dt_min)
+        else:
+            write_frames_csv(paths["frames"], report, dt_min=dt_min,
+                             _display_frames=_display_frames, _components=_components)
         source = report.scenario.metadata.get('layout_input', {})
         if report.plan.diagnostic_only and source.get('source_payload'):
             paths['diagnostic'] = out / 'diagnostic_replay.json'
@@ -473,62 +482,72 @@ def export_report(report: ScenarioReport, output_dir: str | Path, *, dt_min: flo
     return paths
 
 
-def write_frames_csv(
-    path: str | Path,
-    report: ScenarioReport,
-    *,
-    dt_min: float | None = None,
-) -> None:
-    plan = report.plan
-    if plan is None:
-        return
-    scenario = report.scenario
-    step = scenario.dt_min if dt_min is None else float(dt_min)
-    simulator = DeckSimulatorV2(plan)
-    with Path(path).open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.writer(handle)
+def _record_work(components, name, started):
+    if components is not None:
+        row = components.setdefault(name, dict(calls=0, seconds=0.))
+        row['calls'] += 1
+        row['seconds'] += time.perf_counter()-started
+
+
+def _frame_times(report, dt_min=None):
+    if report.plan is None:
+        return []
+    step = report.scenario.dt_min if dt_min is None else float(dt_min)
+    times = []
+    time_min = 0.
+    while time_min <= report.plan.makespan_min + 1e-9:
+        times.append(time_min)
+        time_min += step
+    if not times or times[-1] < report.plan.makespan_min - 1e-6:
+        times.append(report.plan.makespan_min)
+    return times
+
+
+def _write_csv_frame(writer, time_min, frame):
+    for aircraft_id, item in sorted(frame.aircraft.items()):
         writer.writerow(
             [
-                "time_min",
-                "aircraft_id",
-                "state",
-                "x_m",
-                "y_m",
-                "heading_deg",
-                "slot_id",
-                "runway_id",
-                "task",
-                "wings",
-                "wing_progress",
-                "min_separation_m",
+                f"{time_min:.4f}",
+                aircraft_id,
+                item.state,
+                "" if item.x is None else f"{item.x:.4f}",
+                "" if item.y is None else f"{item.y:.4f}",
+                "" if item.heading_deg is None else f"{item.heading_deg:.4f}",
+                item.slot_id or "",
+                item.runway_id or "",
+                item.task or "",
+                item.wings,
+                "" if getattr(item, 'wing_progress', None) is None else item.wing_progress,
+                "" if frame.min_separation_m is None else f"{frame.min_separation_m:.4f}",
             ]
         )
-        times: list[float] = []
-        time_min = 0.0
-        while time_min <= plan.makespan_min + 1e-9:
-            times.append(time_min)
-            time_min += step
-        if not times or times[-1] < plan.makespan_min - 1e-6:
-            times.append(plan.makespan_min)
-        for time_min in times:
+
+
+@timed('export.frames_csv')
+def write_frames_csv(path: str | Path, report: ScenarioReport, *,
+                     dt_min: float | None = None, _display_frames=None, _components=None) -> None:
+    if report.plan is None:
+        return
+    if _display_frames is not None:
+        from .viewer import _display_frame
+    simulator = DeckSimulatorV2(report.plan)
+    with Path(path).open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow([
+            "time_min", "aircraft_id", "state", "x_m", "y_m", "heading_deg",
+            "slot_id", "runway_id", "task", "wings", "wing_progress", "min_separation_m",
+        ])
+        for time_min in _frame_times(report, dt_min):
+            started = time.perf_counter() if _components is not None else 0.
             frame = simulator.frame_at(time_min)
-            for aircraft_id, item in sorted(frame.aircraft.items()):
-                writer.writerow(
-                    [
-                        f"{time_min:.4f}",
-                        aircraft_id,
-                        item.state,
-                        "" if item.x is None else f"{item.x:.4f}",
-                        "" if item.y is None else f"{item.y:.4f}",
-                        "" if item.heading_deg is None else f"{item.heading_deg:.4f}",
-                        item.slot_id or "",
-                        item.runway_id or "",
-                        item.task or "",
-                        item.wings,
-                        "" if getattr(item, 'wing_progress', None) is None else item.wing_progress,
-                        "" if frame.min_separation_m is None else f"{frame.min_separation_m:.4f}",
-                    ]
-                )
+            _record_work(_components, 'frame_generation', started)
+            started = time.perf_counter() if _components is not None else 0.
+            _write_csv_frame(writer, time_min, frame)
+            _record_work(_components, 'csv_format_write', started)
+            if _display_frames is not None:
+                started = time.perf_counter() if _components is not None else 0.
+                _display_frames.append(_display_frame(report, time_min, frame, simulator))
+                _record_work(_components, 'html_display_projection', started)
 
 
 def _allocation_payload(report: ScenarioReport) -> dict[str, Any]:

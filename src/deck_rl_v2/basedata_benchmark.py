@@ -191,27 +191,32 @@ def run_attempt(source: Path, output: Path, *, batch_id: str | None = None,
         # Repair a concrete failed recovery/launch assignment, rather than
         # interpreting a scheduling optimum as an executable geometric plan.
         payload['route_repairs'] = repairs
-        paths = export_report(report, output)
-        payload.update(status='GEOMETRIC_PLAN_PASSED' if report.feasible else 'PLAN_FAILED',
-                       geometric_plan_feasible=report.feasible, allocation_status=report.allocation.status,
-                       allocation_solver=report.allocation.solver, notes=list(report.notes),
-                       failure=None if report.failure is None else report.failure.reason,
-                       makespan_min=report.makespan_min, artifacts={k: str(v) for k, v in paths.items()},
-                       audit_issues=[] if report.audit is None else list(report.audit.issues),
-                       clearance_violations=[] if report.clearance is None else list(report.clearance.violations))
-        if report.plan is not None:
-            if report.plan.batch_context:
-                payload['batch_context'] = report.plan.batch_context
-            from .basedata_audit import audit_basedata_plan
-            payload['basedata_audit'] = audit_basedata_plan(scene, report.plan)
-            payload['full_basedata_execution_passed'] = bool(
-                report.feasible and payload['basedata_audit'].get('status') == 'PASS'
-            )
-        if report.plan is not None:
-            from .viewer import write_viewer
-            from .figure import write_layout_svg
-            payload['artifacts']['viewer'] = str(write_viewer(report, output / 'viewer.html'))
-            payload['artifacts']['figure'] = str(write_layout_svg(report, output / 'layout.svg', include_images=False))
+        from .viewer import write_viewer, _shared_display_frames
+        from .run_timing import phase
+        display_frames = _shared_display_frames(report)
+        components = {}
+        export_options = dict(_display_frames=display_frames, _components=components)
+        with phase('export.replay', shared_frames=display_frames is not None, components=components):
+            paths = export_report(report, output, **export_options)
+            payload.update(status='GEOMETRIC_PLAN_PASSED' if report.feasible else 'PLAN_FAILED',
+                           geometric_plan_feasible=report.feasible, allocation_status=report.allocation.status,
+                           allocation_solver=report.allocation.solver, notes=list(report.notes),
+                           failure=None if report.failure is None else report.failure.reason,
+                           makespan_min=report.makespan_min, artifacts={k: str(v) for k, v in paths.items()},
+                           audit_issues=[] if report.audit is None else list(report.audit.issues),
+                           clearance_violations=[] if report.clearance is None else list(report.clearance.violations))
+            if report.plan is not None:
+                if report.plan.batch_context:
+                    payload['batch_context'] = report.plan.batch_context
+                from .basedata_audit import audit_basedata_plan
+                payload['basedata_audit'] = audit_basedata_plan(scene, report.plan)
+                payload['full_basedata_execution_passed'] = bool(
+                    report.feasible and payload['basedata_audit'].get('status') == 'PASS'
+                )
+            if report.plan is not None:
+                from .figure import write_layout_svg
+                payload['artifacts']['viewer'] = str(write_viewer(report, output / 'viewer.html', **export_options))
+                payload['artifacts']['figure'] = str(write_layout_svg(report, output / 'layout.svg', include_images=False))
     except Exception as exc:
         from .algorithms import UnsupportedAlgorithmError,export_rejection
         if isinstance(exc,UnsupportedAlgorithmError):

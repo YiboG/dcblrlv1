@@ -1619,14 +1619,20 @@ class DeckDemoGUI:
             progress("导出 JSON / SVG 产物")
             from datetime import datetime
             output_dir=OUTPUT_ROOT / f"{scenario.name}_{selected_algorithm}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
-            paths = export_report(report, output_dir, dt_min=scenario.dt_min)
-            if report.plan is not None:
-                paths["figure"] = write_layout_svg(
-                    report,
-                    output_dir / f"{scenario.name}_layout.svg",
-                )
-                from .viewer import write_viewer
-                paths['viewer'] = write_viewer(report, output_dir / 'viewer.html', svg_path=paths['figure'])
+            from .viewer import write_viewer, _shared_display_frames
+            from .run_timing import phase
+            display_frames = _shared_display_frames(report, csv_dt_min=scenario.dt_min)
+            components = {}
+            export_options = dict(_display_frames=display_frames, _components=components)
+            with phase('export.replay', shared_frames=display_frames is not None, components=components):
+                paths = export_report(report, output_dir, dt_min=scenario.dt_min, **export_options)
+                if report.plan is not None:
+                    paths["figure"] = write_layout_svg(
+                        report,
+                        output_dir / f"{scenario.name}_layout.svg",
+                    )
+                    paths['viewer'] = write_viewer(report, output_dir / 'viewer.html',
+                                                   svg_path=paths['figure'], **export_options)
             if optimization:
                 timing = dict(input_seconds=input_seconds,solver_seconds=report.wall_seconds,
                               export_and_viewer_seconds=time.perf_counter()-worker_started-input_seconds-report.wall_seconds,

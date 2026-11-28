@@ -106,24 +106,56 @@ class CurveRRT:
 
     def __init__(self, network, seed, stats, iterations=160):
         self.network, self.seed, self.stats, self.iterations = network, seed, stats, iterations
+        self.last_query_observation = None
+        self.observation_global_deadline = None
 
     def plan_between(self, start_pose, goal_pose, *, obstacles=(), guide=(), extra_clear=None, deadline=None):
+        # This side channel describes this call only; it never decides feasibility.
+        observation = dict(outcome='unknown', origin='curve_rrt',
+                           iteration_limit=self.iterations, iterations_started=0)
+        self.last_query_observation = observation
+
+        def observe_deadline(observed_at):
+            total = getattr(self, 'observation_global_deadline', None)
+            outcome = ('unknown' if total is None else
+                       'global_deadline' if observed_at >= total else 'local_timeout')
+            observation.update(outcome=outcome, origin='planner_deadline', timeout=True)
+
         net = self.network
         scene, kind = net.scenario, net.aircraft_type.name
         self.stats['calls'] += 1
 
         def valid(curve):
-            if not net._curve_ok(curve, obstacles):
+            if not net._curve_ok(curve, obstacles, collision_stats=self.stats):
                 return False
-            if extra_clear is not None and not extra_clear(curve.poses):
-                return False
+            if extra_clear is not None:
+                began = time.perf_counter()
+                try:
+                    clear = extra_clear(curve.poses)
+                finally:
+                    elapsed = round((time.perf_counter()-began)*1e6)
+                    self.stats['collision_extra_checks'] += 1
+                    self.stats['collision_extra_microseconds'] += elapsed
+                    self.stats['collision_checks'] += 1
+                    self.stats['collision_microseconds'] += elapsed
+                if not clear:
+                    return False
             if len(curve.poses) == 1:
                 return True
-            swept = _sweep(scene, kind, curve.poses, form=net.wings, margin=0.)
-            return net._allowed.covers(swept) and not any(obstacle.intersects(swept) for obstacle in obstacles)
+            began = time.perf_counter()
+            try:
+                swept = _sweep(scene, kind, curve.poses, form=net.wings, margin=0.)
+                return net._allowed.covers(swept) and not any(obstacle.intersects(swept) for obstacle in obstacles)
+            finally:
+                elapsed = round((time.perf_counter()-began)*1e6)
+                self.stats['collision_sweep_checks'] += 1
+                self.stats['collision_sweep_microseconds'] += elapsed
+                self.stats['collision_checks'] += 1
+                self.stats['collision_microseconds'] += elapsed
 
         def curve_between(left, right):
-            if deadline is not None and time.perf_counter() >= deadline:
+            if deadline is not None and (observed_at := time.perf_counter()) >= deadline:
+                observe_deadline(observed_at)
                 raise TimeoutError('curve path deadline')
             try:
                 return net._connector(left, right)
@@ -142,8 +174,11 @@ class CurveRRT:
             for edge in edges:
                 poses.extend(edge.poses[1:])
             length = sum(edge.length_m for edge in edges)
-            return PathResult(('pose:start', 'pose:goal'), tuple(poses), length,
-                              length / net.speed_mps / 60., direct=direct)
+            result = PathResult(('pose:start', 'pose:goal'), tuple(poses), length,
+                                length / net.speed_mps / 60., direct=direct)
+            observation.update(outcome='path_found',
+                               origin='direct_connector' if direct else 'guide_or_tree')
+            return result
 
         direct = connector(start_pose, goal_pose)
         if direct is not None:
@@ -183,8 +218,10 @@ class CurveRRT:
                     return complete(parent, tail)
         hints = tuple(net.nodes.values())
         for index in range(self.iterations):
-            if deadline is not None and time.perf_counter() >= deadline:
+            if deadline is not None and (observed_at := time.perf_counter()) >= deadline:
+                observe_deadline(observed_at)
                 raise TimeoutError('curve path deadline')
+            observation['iterations_started'] = index + 1
             if index % 5 == 0:
                 sample = goal_pose
             elif index < len(hints):
@@ -204,6 +241,8 @@ class CurveRRT:
             tail = connector(nodes[child][0], goal_pose)
             if tail is not None:
                 return complete(child, tail)
+        observation.update(outcome='iterations_exhausted', origin='rrt_iterations',
+                           iterations_completed=max(0, self.iterations))
         self.stats['failed'] += 1
         return None
 

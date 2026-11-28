@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .algorithms import restore_execution
+from .run_timing import phase, timed
 
 import json
 import math
@@ -128,12 +129,15 @@ def _schedule(raw: dict) -> AircraftSchedule:
     return row
 
 
-def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> ScenarioReport:
+@timed('saved.load')
+def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False, _sweep_audit=None) -> ScenarioReport:
     """Restore real movement samples and *actual* schedule from a saved bundle.
 
     A geometric pass is not upgraded to a full BaseData resource pass. Vehicle
     limitations remain in metadata and the original attempt document.
     """
+    if _sweep_audit is not None:
+        _sweep_audit.reset()  # Every independent deserialize must earn a new sweep result.
     run_dir = Path(run_dir).resolve()
     if allow_failed and (run_dir / 'diagnostic_replay.json').exists():
         return _load_diagnostic_report(run_dir / 'diagnostic_replay.json')
@@ -225,7 +229,8 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> Sce
                        wing_tasks=_wing_tasks(plan_raw),batch_context=plan_raw.get('batch_context', {}))
     if scene.metadata.get('static_schedule_v1') is not None:
         from .static_deck import audit_static_deck
-        rebuilt = audit_static_deck(plan)
+        with phase('saved.static_contract'):
+            rebuilt = audit_static_deck(plan)
         if rebuilt['status'] != 'PASS':
             raise SavedReportError('保存计划未通过当前静态翼态契约：' + '；'.join(rebuilt['issues'][:5]))
     batch_mode = scene.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('simulation', {}).get('scheduling_mode') in {'batch','staged_batch'}
@@ -244,7 +249,7 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> Sce
             current = audit_staged_plan(plan)
         else:
             from .batch_audit import audit_batch_plan
-            current = audit_batch_plan(plan)
+            current = audit_batch_plan(plan, _sweep_audit=_sweep_audit)
         if current['status'] != 'PASS':
             raise SavedReportError('保存批次未通过当前整批执行检查：' + '；'.join(current['issues'][:5]))
         engine_events = plan.batch_context.get('ground_engine_events')
@@ -259,10 +264,11 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False) -> Sce
                 aid: tuple(EngineAction(**item) for item in values)
                 for aid, values in plan.batch_context['ground_engine_events'].items()
             }
-            engine = audit_ground_engine_states(plan, events)
-            zone = (partial(rear_clearance, from_center=True)
-                    if scene.metadata.get('static_schedule_v1') is not None else rear_clearance)
-            sweeps = audit_rear_sweeps(plan, engine['protected_windows'], rear_zone=zone)
+            with phase('saved.engine_rear'):
+                engine = audit_ground_engine_states(plan, events)
+                zone = (partial(rear_clearance, from_center=True)
+                        if scene.metadata.get('static_schedule_v1') is not None else rear_clearance)
+                sweeps = audit_rear_sweeps(plan, engine['protected_windows'], rear_zone=zone)
             plan.batch_context['ground_engine_audit'] = engine
             plan.batch_context['rear_clearance_audit'] = sweeps
             if engine['status'] != 'PASS' or sweeps['status'] != 'PASS':

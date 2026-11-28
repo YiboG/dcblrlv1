@@ -156,12 +156,14 @@ class DeckSimulatorV2:
             raise ValueError("dt_min must be positive and finite")
         return self._frame(self.time_min + step, window=(self.time_min, self.time_min + step))
 
-    def frame_at(self, time_min: float) -> Frame:
+    def frame_at(self, time_min: float, *, include_min_separation: bool = True) -> Frame:
+        """Replay one time; display-only callers may omit the unused pairwise gap."""
         if not math.isfinite(time_min) or time_min < 0.0:
             raise ValueError("time_min must be non-negative and finite")
-        return self._frame(time_min, window=None)
+        return self._frame(time_min, window=None, include_min_separation=include_min_separation)
 
-    def _frame(self, time_min: float, window: tuple[float, float] | None) -> Frame:
+    def _frame(self, time_min: float, window: tuple[float, float] | None,
+               *, include_min_separation: bool = True) -> Frame:
         aircraft: dict[str, AircraftFrame] = {}
         events: list[str] = []
         for definition in self.scenario.fleet:
@@ -203,7 +205,7 @@ class DeckSimulatorV2:
             time_min=time_min,
             aircraft=aircraft,
             events=tuple(events),
-            min_separation_m=self._min_separation(aircraft),
+            min_separation_m=self._min_separation(aircraft) if include_min_separation else None,
         )
 
     def _batch_aircraft_frame(self, aid, time_min):
