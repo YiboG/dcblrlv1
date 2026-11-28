@@ -124,9 +124,13 @@ class CurveRRT:
         net = self.network
         scene, kind = net.scenario, net.aircraft_type.name
         self.stats['calls'] += 1
+        prepared_obstacles = [] if extra_clear is None else None
 
         def valid(curve):
-            if not net._curve_ok(curve, obstacles, collision_stats=self.stats):
+            sample_type, sample_wings = net.aircraft_type, net.wings
+            footprints = []
+            if not net._curve_ok(curve, obstacles, collision_stats=self.stats,
+                                 _footprints=footprints, _prepared_obstacles=prepared_obstacles):
                 return False
             if extra_clear is not None:
                 began = time.perf_counter()
@@ -144,7 +148,9 @@ class CurveRRT:
                 return True
             began = time.perf_counter()
             try:
-                swept = _sweep(scene, kind, curve.poses, form=net.wings, margin=0.)
+                shapes = (footprints if sample_type is scene.aircraft_types[kind]
+                          and sample_wings == net.wings else None)
+                swept = _sweep(scene, kind, curve.poses, form=net.wings, margin=0., _shapes=shapes)
                 return net._allowed.covers(swept) and not any(obstacle.intersects(swept) for obstacle in obstacles)
             finally:
                 elapsed = round((time.perf_counter()-began)*1e6)

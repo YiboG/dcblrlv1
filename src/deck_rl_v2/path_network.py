@@ -218,8 +218,9 @@ class PathNetwork:
                     return False
         return True
 
-    def _curve_samples_clear(self, poses: Iterable[Pose], obstacles: tuple[Polygon, ...]) -> bool:
-        if not obstacles:
+    def _curve_samples_clear(self, poses: Iterable[Pose], obstacles: tuple[Polygon, ...], *,
+                             _footprints=None, _prepared_obstacles=None) -> bool:
+        if not obstacles and _footprints is None:
             return self._curve_clear(poses)
         # Keep the full deck check before obstacles, reusing only this curve's outlines.
         outlines = []
@@ -228,15 +229,25 @@ class PathNetwork:
             if not self._allowed.covers(footprint):
                 return False
             outlines.append(footprint)
+            if _footprints is not None:
+                _footprints.append(footprint)
             if self.tow_radius_m > 0.0:
                 tractor = tow_polygon(self.aircraft_type, pose, self.tow_radius_m, self.tow_shape)
                 if not self._allowed.covers(tractor):
                     return False
                 outlines.append(tractor)
-        prepared = [prep(item) for item in obstacles]
+        if not obstacles:
+            return True
+        if _prepared_obstacles is None:
+            prepared = [prep(item) for item in obstacles]
+        else:
+            if not _prepared_obstacles:
+                _prepared_obstacles.extend(prep(item) for item in obstacles)
+            prepared = _prepared_obstacles
         return not any(item.intersects(outline) for outline in outlines for item in prepared)
 
-    def _curve_ok(self, curve: CurvePath, obstacles: tuple[Polygon, ...], *, collision_stats=None) -> bool:
+    def _curve_ok(self, curve: CurvePath, obstacles: tuple[Polygon, ...], *, collision_stats=None,
+                  _footprints=None, _prepared_obstacles=None) -> bool:
         if curve.length_m > 1e-12 and not validate_curvature(
             curve,
             self.aircraft_type.min_turn_radius_m,
@@ -244,10 +255,12 @@ class PathNetwork:
         ):
             return False
         if collision_stats is None:
-            return self._curve_samples_clear(curve.poses, obstacles)
+            return self._curve_samples_clear(curve.poses, obstacles,
+                _footprints=_footprints, _prepared_obstacles=_prepared_obstacles)
         began = time.perf_counter()
         try:
-            return self._curve_samples_clear(curve.poses, obstacles)
+            return self._curve_samples_clear(curve.poses, obstacles,
+                _footprints=_footprints, _prepared_obstacles=_prepared_obstacles)
         finally:
             elapsed = round((time.perf_counter()-began)*1e6)
             collision_stats['collision_sample_checks'] += 1

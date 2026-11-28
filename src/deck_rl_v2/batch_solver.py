@@ -38,9 +38,12 @@ def _settings(scene):
     return scene.metadata.get('batch') or scene.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('batch', {})
 
 
-def _sweep(scene, kind, poses, form='unfolded', margin=None):
+def _sweep(scene, kind, poses, form='unfolded', margin=None, *, _shapes=None):
     """Conservative continuous enclosure of interpolated body silhouettes."""
-    shapes = [aircraft_polygon(scene.aircraft_types[kind], p, form=form) for p in poses]
+    if _shapes is not None and len(_shapes) != len(poses):
+        raise ValueError(f'_shapes must contain one footprint per pose (got {len(_shapes)} for {len(poses)} poses)')
+    shapes = ([aircraft_polygon(scene.aircraft_types[kind], p, form=form) for p in poses]
+              if _shapes is None else _shapes)
     pieces = list(shapes)
     for a, b, pa, pb in zip(shapes, shapes[1:], poses, poses[1:]):
         angle = abs((pb.heading_deg-pa.heading_deg+180)%360-180)*math.pi/180

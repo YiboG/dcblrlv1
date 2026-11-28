@@ -19,14 +19,18 @@ from deck_rl.domain import Pose
 from .scenario import AircraftTypeV2, ScenarioV2, SlotV2
 
 
+@lru_cache(maxsize=128)
+def _outline_center(outline: tuple[tuple[float, float], ...]) -> tuple[float, float]:
+    xs = [point[0] for point in outline]
+    ys = [point[1] for point in outline]
+    return 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys))
+
+
 def _rotated_outline(
     outline: tuple[tuple[float, float], ...],
     pose: Pose,
 ) -> tuple[tuple[float, float], ...]:
-    xs = [point[0] for point in outline]
-    ys = [point[1] for point in outline]
-    center_x = 0.5 * (min(xs) + max(xs))
-    center_y = 0.5 * (min(ys) + max(ys))
+    center_x, center_y = _outline_center(outline)
     theta = math.radians(pose.heading_deg)
     cos_t, sin_t = math.cos(theta), math.sin(theta)
     return tuple(
