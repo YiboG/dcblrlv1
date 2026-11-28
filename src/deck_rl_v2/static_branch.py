@@ -10,7 +10,7 @@ from .recovery_parking import is_free_recovery_site
 from .ground_actions import declared_warm_sites
 
 CANDIDATE_CONTRACT = 'static-optional-candidates/8'
-SEARCH_CONTRACT = 'static-construction-search/12'
+SEARCH_CONTRACT = 'static-construction-search/13'
 KINDS = ('recover', 'fold', 'unfold', 'serve', 'transfer', 'aside', 'depart', 'wait')
 PHASES = ('event', 'construct_recover', 'construct_claim', 'construct_yield', 'construct_depart')
 CANDIDATE_FEATURES = (*KINDS, 'source_x', 'source_y', 'target_x', 'target_y',

@@ -555,6 +555,77 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     def query_key(aid, start, end, world, form, guide=()):
         return (scene.aircraft_type(aid), form, pose_key(start), pose_key(end), tuple(guide)), obstacles_key(world, aid)
 
+    def revalidate_dominant_path(key, aid, start, end, world, form, forward=False):
+        base, obs = key
+        prior_paths = dominance.get(base, ())
+        if not prior_paths:
+            return None
+        kind = scene.aircraft_type(aid).name
+        network = copy.copy(taxi[kind] if forward else tow[kind])
+        network.wings = form
+        sample_obstacles = tuple(_buffered_outline(scene, scene.aircraft_type(other).name, pose, other_form,
+            scene.clearance_m + .15, stats=cache_stats)
+            for other, (pose, other_form) in world.items() if other != aid) + (
+                island_polygon(scene).buffer(scene.clearance_m + .15),)
+        began = time.perf_counter()
+        for _, answer in reversed(prior_paths):
+            check()
+            cache_stats['path_revalidation_candidates'] += 1
+            sample_started = time.perf_counter()
+            try:
+                clear = network._curve_samples_clear(answer.poses, sample_obstacles)
+            finally:
+                elapsed = round((time.perf_counter()-sample_started)*1e6)
+                cache_stats['path_revalidation_sample_checks'] += 1
+                cache_stats['path_revalidation_sample_microseconds'] += elapsed
+                stats['collision_sample_checks'] += 1
+                stats['collision_sample_microseconds'] += elapsed
+                stats['collision_checks'] += 1
+                stats['collision_microseconds'] += elapsed
+            check()
+            if not clear:
+                continue
+            if len(answer.poses) > 1:
+                sweep_started = time.perf_counter()
+                try:
+                    swept = _sweep(scene, kind, answer.poses, form=form, margin=0.)
+                    clear = network._allowed.covers(swept) and not any(
+                        obstacle.intersects(swept) for obstacle in sample_obstacles)
+                finally:
+                    elapsed = round((time.perf_counter()-sweep_started)*1e6)
+                    cache_stats['path_revalidation_sweep_checks'] += 1
+                    cache_stats['path_revalidation_sweep_microseconds'] += elapsed
+                    stats['collision_sweep_checks'] += 1
+                    stats['collision_sweep_microseconds'] += elapsed
+                    stats['collision_checks'] += 1
+                    stats['collision_microseconds'] += elapsed
+                check()
+                if not clear:
+                    continue
+            if forward:
+                extra_started = time.perf_counter()
+                try:
+                    clear = engine_path_clear(aid, answer.poses, world)
+                finally:
+                    elapsed = round((time.perf_counter()-extra_started)*1e6)
+                    cache_stats['path_revalidation_extra_checks'] += 1
+                    cache_stats['path_revalidation_extra_microseconds'] += elapsed
+                    stats['collision_extra_checks'] += 1
+                    stats['collision_extra_microseconds'] += elapsed
+                    stats['collision_checks'] += 1
+                    stats['collision_microseconds'] += elapsed
+                if not clear:
+                    continue
+            check()
+            cache_stats['path_revalidation_hits'] += 1
+            query_cache[key] = answer
+            dominance[base].append((obs, answer))
+            cache_stats['path_revalidation_microseconds'] += round((time.perf_counter()-began)*1e6)
+            return answer
+        cache_stats['path_revalidation_misses'] += 1
+        cache_stats['path_revalidation_microseconds'] += round((time.perf_counter()-began)*1e6)
+        return None
+
     def prewarm(tasks, candidates=()):
         nonlocal pool, pool_batches
         if probe_mode or pool_workers < 2 or len(tasks) < 2:
@@ -569,6 +640,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             if (key in seen or key in query_cache or key in pending_paths
                     or any(old_key == key for old_key,item in retired_paths)
                     or any(superset >= key[1] for superset, _ in dominance[key[0]])):
+                continue
+            if revalidate_dominant_path(key, task[0], task[1], task[2], task[3], task[4]):
                 continue
             if attempted(identity,allowance):
                 cache_stats['attempt_repeat_deferred'] += 1
@@ -626,6 +699,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     diagnostics.sources[key] = diagnostics.sources.get((base,superset))
                     diagnostics.consumed(request,answer,'subset_cache',task=diagnostics.sources[key])
                 return answer
+        answer = revalidate_dominant_path(key, aid, start, end, world, form, forward)
+        if answer is not None:
+            cache_stats['query_revalidated_hits'] += 1
+            if request:
+                diagnostics.consumed(request, answer, 'path_revalidated_cache')
+            return answer
         identity,effective_seed,allowance = attempt_details(key)
         if not probe_mode and any(old_key == key for old_key,item in retired_paths):
             cache_stats['pool_retired_pending'] += 1
@@ -1491,7 +1570,13 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         raise ValueError('构造布局/节点上限及停滞秒数必须为正数')
     progress = dict(certified=0, improved_at=math.inf)
     deferred_layouts = deque()
-    layout_slice_seconds = min(local_seconds['layout'], max(15., min(60., budget * .06)))
+    default_layout_slice = min(local_seconds['layout'], max(15., min(60., budget * .06)))
+    layout_slice_seconds = min(local_seconds['layout'],float(os.environ.get(
+        'STATIC_DECK_LAYOUT_SLICE_SECONDS',default_layout_slice)))
+    layout_resume_burst = int(os.environ.get('STATIC_DECK_LAYOUT_RESUME_BURST','2'))
+    if (not math.isfinite(layout_slice_seconds) or layout_slice_seconds <= 0
+            or layout_resume_burst < 0 or layout_resume_burst > 4):
+        raise ValueError('静态布局切片秒数必须为正，续搜burst必须在0到4之间')
     layout_idle_seconds = max(10., min(30., layout_slice_seconds * .5))
 
 
@@ -1974,7 +2059,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             if not done:
                 construction['continuation_pauses'] += 1
                 if len(deferred_layouts) < 16:
-                    deferred_layouts.append((session,attempt+1))
+                    item = (session,attempt+1)
+                    if attempt:
+                        deferred_layouts.appendleft(item)
+                    else:
+                        deferred_layouts.append(item)
                 else:
                     construction['continuation_capacity_unknown'] += 1
                     session.steps.close()
@@ -2034,8 +2123,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             solved = retry_layout(st)
             if solved:
                 return True
-            if construction['layouts'] % 2 == 0 and revisit_layout():
-                return True
+            for _ in range(layout_resume_burst):
+                if not deferred_layouts:
+                    break
+                if revisit_layout():
+                    return True
             return False
         plane=fleet[index]
         candidates=parking_candidates(st,plane)
@@ -2163,7 +2255,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             site_limit_unit='distinct_site',local_seconds=dict(local_seconds),
             final_nodes=limits['nodes'],final_depth=limits['depth'],
             branches=limits['branch_cap'],stagnation_seconds=stagnation_s,
-            first_layout_slice_seconds=layout_slice_seconds,layout_idle_seconds=layout_idle_seconds,layout_retries='until_global_budget',deferred_layout_capacity=16),
+            first_layout_slice_seconds=layout_slice_seconds,layout_idle_seconds=layout_idle_seconds,
+            layout_resume_burst=layout_resume_burst,layout_retries='until_global_budget',deferred_layout_capacity=16),
             exit_prune_is_heuristic=True),
         pool=dict(workers=pool_workers,armed=pool is not None,batches=pool_batches,wait_seconds=pool_wait,fallbacks=0),
         timing_contract=dict(main_wait='pool.wait_seconds; main thread blocked only',
