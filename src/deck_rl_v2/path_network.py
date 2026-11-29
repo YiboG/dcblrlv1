@@ -75,6 +75,7 @@ class PathNetwork:
         tow_radius_m: float = 0.0,
         tow_shape: str = "circle",
         wings: str = "folded",
+        adaptive_sampling: bool = False,
         build_edges: bool = True,
     ) -> None:
         if curve_model not in {"dubins", "reeds_shepp"}:
@@ -92,6 +93,7 @@ class PathNetwork:
         self.tow_radius_m = tow_radius_m
         self.tow_shape = tow_shape
         self.wings = wings
+        self.adaptive_sampling = adaptive_sampling
         self.speed_mps = aircraft_type.speed_mps
         self.margin_m = 0.5 * scenario.clearance_m
         self.nodes: dict[str, Pose] = {}
@@ -141,12 +143,14 @@ class PathNetwork:
                 goal,
                 self.aircraft_type.min_turn_radius_m,
                 step_m=self._sample_step_m,
+                adaptive_sampling=self.adaptive_sampling,
             )
         return reeds_shepp_path(
             start,
             goal,
             self.aircraft_type.min_turn_radius_m,
             step_m=self._sample_step_m,
+            adaptive_sampling=self.adaptive_sampling,
         )
 
     def _curve_clear(self, poses: Iterable[Pose]) -> bool:
