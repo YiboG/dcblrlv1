@@ -331,7 +331,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     from .static_deck import (_cached_route_catalog, _with_packed_slots, restricted_region,
                              _buffered_outline, _topological,
                              _service_sites, _catalog_cache_identity, _unavailable_site_ids,
-                             _disk_connected, _inscribed_radius, _worker_count, _worker_init, _worker_plan)
+                             _disk_connected, _inscribed_radius, _worker_count, _worker_plan)
     from .static_branch import Candidate, CANDIDATE_CONTRACT, SEARCH_CONTRACT, features, validate_order, level_capacity_penalty, final_action_priority, heading_coverage_order
     entered = time.perf_counter()
     scene = prepare(scene)
@@ -457,7 +457,14 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                          for other,(p,form) in world.items() if other != aid)
 
     pool = None
-    pool_workers = _worker_count() if len(scene.fleet) > 8 else 1
+    # Explicit worker settings apply to every fleet size.  Without one, keep
+    # tiny scenes sequential and scale larger searches with available cores.
+    explicit_workers = os.environ.get('STATIC_DECK_WORKERS') is not None
+    pool_workers = (_worker_count(len(scene.fleet))
+                    if explicit_workers or len(scene.fleet) > 8 else 1)
+    # Keep enough frozen queries queued to hide worker startup and branch
+    # handoff gaps while retaining the existing per-branch retirement checks.
+    pool_queue_capacity = 2 * pool_workers
     pool_batches, pool_wait = 0, 0.
     pending_paths = {}
     retired_paths = []
@@ -651,15 +658,18 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             frozen = (*task[:3],dict(task[3]),task[4],tuple(task[5]))
             todo.append((key, frozen, identity, effective_seed, allowance,
                          candidates[index] if candidates else None))
-        available = max(0, pool_workers-len(pending_paths)-len(retired_paths))
+        available = max(0, pool_queue_capacity-len(pending_paths)-len(retired_paths))
         todo = todo[:available]
         if not todo or (pool is None and len(todo) < 2):
             return
         import multiprocessing
         if pool is None:
+            from deck_rl_worker import initialize
             began = time.perf_counter()
-            pool = multiprocessing.get_context('spawn').Pool(pool_workers, initializer=_worker_init,
-                initargs=(network_scene, scene, seed, deadline, limits['path_iterations']))
+            context = pickle.dumps((network_scene, scene, seed, deadline, limits['path_iterations']),
+                                   protocol=pickle.HIGHEST_PROTOCOL)
+            pool = multiprocessing.get_context('spawn').Pool(pool_workers, initializer=initialize,
+                initargs=(context,))
             cache_stats['pool_start_microseconds'] += round((time.perf_counter()-began)*1e6)
         owner = local_deadlines[-1] if local_deadlines else None
         for key,task,identity,effective_seed,allowance,candidate in todo:
