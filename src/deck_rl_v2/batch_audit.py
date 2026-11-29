@@ -555,6 +555,19 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
             knots.add(row.launch_start_min+duration*fraction)
     for times in simulator._landing_times.values():knots.update(times)
     deck,island=Polygon(scene.deck_polygon),Polygon(scene.island_polygon)
+
+    @lru_cache(maxsize=8192)
+    def cached_island_distance(shape):
+        return shape.distance(island)
+
+    @lru_cache(maxsize=8192)
+    def cached_pair_distance(left, right):
+        return left.distance(right)
+
+    @lru_cache(maxsize=8192)
+    def cached_deck_covers(shape, margin):
+        return deck.covers(shape.buffer(margin))
+
     issues=[];checks=0;point_checks=0;pair_minima={};certified_min=math.inf
 
     @lru_cache(maxsize=16384)
@@ -578,13 +591,13 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
         point_checks+=1;items=bodies(time_min);names=sorted(items)
         for aid,(shape,pose,item) in items.items():
             flying=airborne(aid,item,time_min)
-            if not flying and not deck.covers(shape.buffer(required*.5)):
+            if not flying and not cached_deck_covers(shape,required*.5):
                 issues.append(f'{aid}: exact event footprint leaves deck at {time_min:.8f} min')
-            if shape.distance(island)<required-EPS:
+            if cached_island_distance(shape)<required-EPS:
                 issues.append(f'{aid}: exact event island clearance at {time_min:.8f} min')
         for i,left_id in enumerate(names):
             for right_id in names[i+1:]:
-                gap=items[left_id][0].distance(items[right_id][0]);key=(left_id,right_id)
+                gap=cached_pair_distance(items[left_id][0],items[right_id][0]);key=(left_id,right_id)
                 if key not in pair_minima or gap<pair_minima[key]['distance_m']:
                     pair_minima[key]={'aircraft_a':left_id,'aircraft_b':right_id,'distance_m':gap,
                                       'context':f'batch replay at {time_min:.8f} min'}
@@ -621,15 +634,15 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
         for aid,(shape,pose,item) in start_bodies.items():
             bound=bounds.get(aid,0.)
             flying=airborne(aid,item,left)
-            if not flying and not deck.covers(shape.buffer(bound+required*.5)):
+            if not flying and not cached_deck_covers(shape,bound+required*.5):
                 unresolved.append(f'{aid}: aircraft swept footprint leaves deck near {left:.6f} min')
-            if shape.distance(island)<bound+required-EPS:
+            if cached_island_distance(shape)<bound+required-EPS:
                 unresolved.append(f'{aid}: aircraft swept island clearance near {left:.6f} min')
         names=sorted(start_bodies)
         lower_bounds=[]
         for i,left_id in enumerate(names):
             for right_id in names[i+1:]:
-                distance=start_bodies[left_id][0].distance(start_bodies[right_id][0])
+                distance=cached_pair_distance(start_bodies[left_id][0],start_bodies[right_id][0])
                 lower=distance-bounds.get(left_id,0.)-bounds.get(right_id,0.)
                 lower_bounds.append(lower)
                 key=(left_id,right_id)
