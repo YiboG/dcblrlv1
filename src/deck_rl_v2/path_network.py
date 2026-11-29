@@ -48,6 +48,19 @@ class PathResult:
     direct: bool = False
 
 
+class _PreparedObstacleCache(list):
+    """Per-query prepared geometries with matching cached AABBs."""
+
+    def __init__(self):
+        super().__init__()
+        self.bounds = []
+
+    def extend(self, obstacles):
+        prepared = list(obstacles)
+        super().extend(prepared)
+        self.bounds.extend(item.context.bounds for item in prepared)
+
+
 class PathNetwork:
     """Static keypoint graph for one aircraft type."""
 
@@ -222,29 +235,40 @@ class PathNetwork:
                              _footprints=None, _prepared_obstacles=None) -> bool:
         if not obstacles and _footprints is None:
             return self._curve_clear(poses)
-        # Keep the full deck check before obstacles, reusing only this curve's outlines.
-        outlines = []
-        for pose in poses:
-            footprint = aircraft_polygon(self.aircraft_type, pose, form=self.wings)
-            if not self._allowed.covers(footprint):
-                return False
-            outlines.append(footprint)
-            if _footprints is not None:
-                _footprints.append(footprint)
-            if self.tow_radius_m > 0.0:
-                tractor = tow_polygon(self.aircraft_type, pose, self.tow_radius_m, self.tow_shape)
-                if not self._allowed.covers(tractor):
-                    return False
-                outlines.append(tractor)
-        if not obstacles:
-            return True
         if _prepared_obstacles is None:
             prepared = [prep(item) for item in obstacles]
         else:
             if not _prepared_obstacles:
                 _prepared_obstacles.extend(prep(item) for item in obstacles)
             prepared = _prepared_obstacles
-        return not any(item.intersects(outline) for outline in outlines for item in prepared)
+        obstacle_aabbs = getattr(_prepared_obstacles, "bounds", None)
+        if obstacle_aabbs is None or len(obstacle_aabbs) != len(prepared):
+            obstacle_aabbs = [item.context.bounds for item in prepared]
+        obstacle_pairs = tuple(zip(prepared, obstacle_aabbs))
+        # Reject at the first blocked pose; only successful curves reuse all bodies.
+        for pose in poses:
+            footprint = aircraft_polygon(self.aircraft_type, pose, form=self.wings)
+            outlines = [footprint]
+            if self.tow_radius_m > 0.0:
+                outlines.append(tow_polygon(self.aircraft_type, pose, self.tow_radius_m, self.tow_shape))
+            for outline in outlines:
+                if not self._allowed.covers(outline):
+                    return False
+                if obstacle_pairs:
+                    outline_aabb = outline.bounds
+                    for item, obstacle_aabb in obstacle_pairs:
+                        if (
+                            outline_aabb[2] < obstacle_aabb[0]
+                            or outline_aabb[0] > obstacle_aabb[2]
+                            or outline_aabb[3] < obstacle_aabb[1]
+                            or outline_aabb[1] > obstacle_aabb[3]
+                        ):
+                            continue
+                        if item.intersects(outline):
+                            return False
+            if _footprints is not None:
+                _footprints.append(footprint)
+        return True
 
     def _curve_ok(self, curve: CurvePath, obstacles: tuple[Polygon, ...], *, collision_stats=None,
                   _footprints=None, _prepared_obstacles=None) -> bool:

@@ -27,7 +27,7 @@ from deck_rl_v2.ground_actions import (audit_ground_engine_states, audit_rear_sw
                                        declared_warm_sites,
                                        insert_ground_engine_events, rear_clearance)
 from deck_rl_v2.mission import PlanBuildFailure, diagnostic_plan
-from deck_rl_v2.path_network import PathResult
+from deck_rl_v2.path_network import PathResult, _PreparedObstacleCache
 from deck_rl_v2.pipeline import ScenarioReport, audit_plan
 from deck_rl_v2.recovery_parking import continuous_free_recovery, is_free_recovery_site, sample_continuous_free_recovery
 
@@ -124,7 +124,7 @@ class CurveRRT:
         net = self.network
         scene, kind = net.scenario, net.aircraft_type.name
         self.stats['calls'] += 1
-        prepared_obstacles = [] if extra_clear is None else None
+        prepared_obstacles = _PreparedObstacleCache() if extra_clear is None else None
 
         def valid(curve):
             sample_type, sample_wings = net.aircraft_type, net.wings
