@@ -26,6 +26,7 @@ def _outline_center(outline: tuple[tuple[float, float], ...]) -> tuple[float, fl
     return 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys))
 
 
+@lru_cache(maxsize=2048)
 def _rotated_outline(
     outline: tuple[tuple[float, float], ...],
     pose: Pose,
@@ -56,6 +57,25 @@ def _rectangle(pose: Pose, length_m: float, width_m: float) -> tuple[tuple[float
     )
 
 
+@lru_cache(maxsize=2048)
+def _aircraft_polygon_cached(
+    points_source: tuple[tuple[float, float], ...],
+    length_m: float,
+    width_m: float,
+    unfolded_span_m: float,
+    pose: Pose,
+    form: str,
+) -> Polygon:
+    if points_source:
+        points = _rotated_outline(points_source, pose)
+    elif form == "unfolded":
+        points = _rectangle(pose, length_m, unfolded_span_m or width_m)
+    else:
+        points = _rectangle(pose, length_m, width_m)
+    # Shapely 2 geometries are immutable, so repeated callers can share this body.
+    return Polygon(points)
+
+
 def aircraft_polygon(
     aircraft_type: AircraftTypeV2,
     pose: Pose,
@@ -69,16 +89,10 @@ def aircraft_polygon(
         polygon = aircraft_polygon(aircraft_type, pose, form='folded').union(
             aircraft_polygon(aircraft_type, pose, form='unfolded')).convex_hull
         return polygon.buffer(margin_m, join_style='round', cap_style='round') if margin_m > 0 else polygon
-    points_source = aircraft_type.outline_points(form)
-    if points_source:
-        points = _rotated_outline(points_source, pose)
-    elif form == "unfolded":
-        points = _rectangle(
-            pose, aircraft_type.length_m, aircraft_type.unfolded_span_m or aircraft_type.width_m
-        )
-    else:
-        points = _rectangle(pose, aircraft_type.length_m, aircraft_type.width_m)
-    polygon = Polygon(points)
+    polygon = _aircraft_polygon_cached(
+        aircraft_type.outline_points(form), aircraft_type.length_m,
+        aircraft_type.width_m, aircraft_type.unfolded_span_m, pose, form,
+    )
     if margin_m > 0.0:
         polygon = polygon.buffer(margin_m, join_style="round", cap_style="round")
     return polygon
@@ -151,25 +165,17 @@ def slot_envelope(slot: SlotV2) -> Polygon:
     return Polygon(_rectangle(slot.pose, slot.envelope_length_m, slot.envelope_width_m))
 
 
-def tow_polygon(
-    aircraft_type: AircraftTypeV2,
+@lru_cache(maxsize=512)
+def _tow_polygon_cached(
+    outline: tuple[tuple[float, float], ...],
+    length_m: float,
     pose: Pose,
     radius_m: float,
-    shape: str = "circle",
+    shape: str,
 ) -> Polygon:
-    """Tractor collision volume centred on the aircraft nose.
-
-    The requirement models the tractor as a circle or square of configurable
-    size centred at the nose rather than as a separate vehicle.  ``radius_m``
-    is the circle radius or the square half-side.
-    """
-
-    if radius_m <= 0.0:
-        return Polygon()
     nose_offset = 0.5 * (
-        aircraft_type.outline_length_m
-        if aircraft_type.outline_points_m
-        else aircraft_type.length_m
+        max(point[0] for point in outline) - min(point[0] for point in outline)
+        if outline else length_m
     )
     theta = math.radians(pose.heading_deg)
     cx = pose.x + nose_offset * math.cos(theta)
@@ -185,6 +191,26 @@ def tow_polygon(
             )
         return Polygon(points)
     return Point(cx, cy).buffer(radius_m, quad_segs=8)
+
+
+def tow_polygon(
+    aircraft_type: AircraftTypeV2,
+    pose: Pose,
+    radius_m: float,
+    shape: str = "circle",
+) -> Polygon:
+    """Tractor collision volume centred on the aircraft nose.
+
+    The requirement models the tractor as a circle or square of configurable
+    size centred at the nose rather than as a separate vehicle.  ``radius_m``
+    is the circle radius or the square half-side.
+    """
+
+    if radius_m <= 0.0:
+        return Polygon()
+    return _tow_polygon_cached(
+        aircraft_type.outline_points_m, aircraft_type.length_m, pose, radius_m, shape,
+    )
 
 
 def tow_footprint(

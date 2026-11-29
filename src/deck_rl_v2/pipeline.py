@@ -229,7 +229,7 @@ def audit_plan(
     previous_key: tuple[Any, ...] | None = None
     final_states: dict[str, str] = {}
     for time_min in times:
-        frame = simulator.frame_at(min(time_min, plan.makespan_min + 1.0))
+        frame = simulator.frame_at(min(time_min, plan.makespan_min + 1.0), include_min_separation=False)
         frames += 1
         final_states = {key: item.state for key, item in frame.aircraft.items()}
         key = tuple(
