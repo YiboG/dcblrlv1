@@ -136,14 +136,57 @@ def _disk_connected(network, definition, start, goal, shapes, form='unfolded'):
 _WORKER = {}
 
 
-def _worker_count():
+def _available_memory_bytes():
+    if os.name == 'nt':
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong),
+                        *[(name, ctypes.c_ulonglong) for name in (
+                            'total', 'available', 'total_page', 'available_page',
+                            'total_virtual', 'available_virtual', 'extended_virtual')]]
+
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(status)
+        return status.available if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else None
+    try:
+        return os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    except (OSError, ValueError):
+        return None  # Some platforms do not expose available physical pages.
+
+
+def _worker_count(fleet_size=None):
+    """Choose a bounded pool size without overriding an explicit setting.
+
+    Static path queries are CPU-bound and each child owns its geometry state.
+    Keep a small reserve for the coordinator/OS, then cap the pool at the
+    largest useful tier for the fleet.  ``STATIC_DECK_WORKERS`` remains an
+    explicit escape hatch for reproducible runs and constrained hosts.
+    """
     raw = os.environ.get('STATIC_DECK_WORKERS')
-    if raw is None:
-        return min(12, max(1, (os.cpu_count() or 2) - 4))
-    count = int(raw)
-    if count < 1:
-        raise ValueError('STATIC_DECK_WORKERS 必须是正整数')
-    return count
+    if raw is not None:
+        try:
+            count = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError('STATIC_DECK_WORKERS 必须是正整数') from exc
+        if count < 1:
+            raise ValueError('STATIC_DECK_WORKERS 必须是正整数')
+        return count
+
+    cpu_count = os.cpu_count() or 1
+    available_cores = max(1, cpu_count - 2)
+    if fleet_size is None:
+        target = 8
+    elif fleet_size <= 20:
+        target = 8
+    else:
+        target = 16
+    available_memory = _available_memory_bytes()
+    # Budget 500 MiB per child and retain 20% headroom; explicit runs keep
+    # their requested size for reproducible measurements.
+    memory_limit = (target if available_memory is None else
+                    max(1, int(available_memory / (500 * 1024**2 * 1.2))))
+    return min(target, available_cores, memory_limit)
 
 
 def _worker_init(network_scene, scene, seed, deadline, iterations):

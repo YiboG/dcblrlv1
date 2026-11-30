@@ -64,12 +64,13 @@ def _integrate(
     radius: float,
     step: float,
     word: str,
+    adaptive_sampling: bool = False,
 ) -> CurvePath:
     segments = tuple(
         CurveSegment(kind, length * radius, 0 if kind == "S" else (1 if kind == "L" else -1))
         for kind, length in zip(kinds, normalized_lengths)
     )
-    return _integrate_segments(start, segments, radius, step, word)
+    return _integrate_segments(start, segments, radius, step, word, adaptive_sampling)
 
 
 def _integrate_segments(
@@ -78,6 +79,7 @@ def _integrate_segments(
     radius: float,
     step: float,
     word: str,
+    adaptive_sampling: bool = False,
 ) -> CurvePath:
     poses = [start]
     distances = [0.0]
@@ -89,7 +91,12 @@ def _integrate_segments(
         length = segment.length
         if abs(length) <= 1e-15:
             continue
-        subdivisions = max(1, int(math.ceil(abs(length) / step)))
+        segment_step = step
+        if adaptive_sampling and segment.kind == "S":
+            segment_step *= 2.5
+        elif adaptive_sampling and radius < 10.0:
+            segment_step *= 0.8
+        subdivisions = max(1, int(math.ceil(abs(length) / segment_step)))
         for index in range(1, subdivisions + 1):
             signed_distance = length * index / subdivisions
             if segment.kind == "S":
@@ -169,7 +176,14 @@ def _dubins_candidates(start: Pose, goal: Pose) -> tuple[tuple[tuple[float, ...]
     return tuple(candidates)
 
 
-def dubins_path(start: Pose, goal: Pose, min_radius_m: float, step_m: float = 0.25) -> CurvePath:
+def dubins_path(
+    start: Pose,
+    goal: Pose,
+    min_radius_m: float,
+    step_m: float = 0.25,
+    *,
+    adaptive_sampling: bool = False,
+) -> CurvePath:
     _validate_radius_step(min_radius_m, step_m)
     if start == goal:
         return CurvePath((start,), (), 0.0, "S", (0.0,), min_radius_m)
@@ -179,14 +193,17 @@ def dubins_path(start: Pose, goal: Pose, min_radius_m: float, step_m: float = 0.
     local_start = Pose(0.0, 0.0, math.degrees(_mod_positive(math.radians(start.heading_deg) - theta)))
     local_goal = Pose(distance / min_radius_m, 0.0, math.degrees(_mod_positive(math.radians(goal.heading_deg) - theta)))
     candidates = _dubins_candidates(local_start, local_goal)
-    paths: list[CurvePath] = []
-    for lengths, kinds in candidates:
-        path = _integrate(start, kinds, lengths, min_radius_m, step_m, "".join(kinds))
+    # Use the same physical-length sum as integration; stable ties keep the
+    # original candidate order without sampling every longer alternative.
+    for lengths, kinds in sorted(
+        candidates, key=lambda candidate: sum(abs(length * min_radius_m) for length in candidate[0])
+    ):
+        path = _integrate(
+            start, kinds, lengths, min_radius_m, step_m, "".join(kinds), adaptive_sampling
+        )
         if _closed(path, goal):
-            paths.append(path)
-    if not paths:
-        raise ValueError("no numerically valid Dubins path")
-    return min(paths, key=lambda path: path.length_m)
+            return path
+    raise ValueError("no numerically valid Dubins path")
 
 
 def _lsl(x: float, y: float, phi: float):
@@ -352,7 +369,14 @@ def _rs_candidates(x: float, y: float, phi: float):
             yield lengths, kinds
 
 
-def reeds_shepp_path(start: Pose, goal: Pose, min_radius_m: float, step_m: float = 0.25) -> CurvePath:
+def reeds_shepp_path(
+    start: Pose,
+    goal: Pose,
+    min_radius_m: float,
+    step_m: float = 0.25,
+    *,
+    adaptive_sampling: bool = False,
+) -> CurvePath:
     _validate_radius_step(min_radius_m, step_m)
     if start == goal:
         return CurvePath((start,), (), 0.0, "S", (0.0,), min_radius_m)
@@ -361,7 +385,7 @@ def reeds_shepp_path(start: Pose, goal: Pose, min_radius_m: float, step_m: float
     x = (math.cos(heading) * dx + math.sin(heading) * dy) / min_radius_m
     y = (-math.sin(heading) * dx + math.cos(heading) * dy) / min_radius_m
     phi = math.radians(goal.heading_deg - start.heading_deg)
-    paths: list[CurvePath] = []
+    candidates = []
     seen: set[tuple[tuple[str, ...], int]] = set()
     for lengths, kinds in _rs_candidates(x, y, phi):
         total = sum(abs(value) for value in lengths)
@@ -369,16 +393,19 @@ def reeds_shepp_path(start: Pose, goal: Pose, min_radius_m: float, step_m: float
         if key in seen:
             continue
         seen.add(key)
+        candidates.append((lengths, kinds))
+    for lengths, kinds in sorted(
+        candidates, key=lambda candidate: sum(abs(length * min_radius_m) for length in candidate[0])
+    ):
         word = "".join(kind + ("+" if length >= 0.0 else "-") for kind, length in zip(kinds, lengths))
-        path = _integrate(start, kinds, lengths, min_radius_m, step_m, word)
+        path = _integrate(start, kinds, lengths, min_radius_m, step_m, word, adaptive_sampling)
         if _closed(path, goal):
-            paths.append(path)
-    if not paths:
-        raise ValueError("no numerically valid Reeds-Shepp path")
-    return min(paths, key=lambda path: path.length_m)
+            return path
+    raise ValueError("no numerically valid Reeds-Shepp path")
 
 
-def truncate_curve(path: CurvePath, distance_m: float, step_m: float = 0.25) -> CurvePath:
+def truncate_curve(path: CurvePath, distance_m: float, step_m: float = 0.25, *,
+                   adaptive_sampling: bool = False) -> CurvePath:
     if not math.isfinite(distance_m) or distance_m < 0.0:
         raise ValueError("distance_m must be non-negative and finite")
     _validate_radius_step(1.0, step_m)
@@ -399,7 +426,8 @@ def truncate_curve(path: CurvePath, distance_m: float, step_m: float = 0.25) -> 
         segment.kind + ("+" if segment.length >= 0.0 else "-")
         for segment in segments
     )
-    return _integrate_segments(path.poses[0], segments, path.min_radius_m, step_m, word)
+    return _integrate_segments(path.poses[0], segments, path.min_radius_m, step_m, word,
+                               adaptive_sampling)
 
 
 def validate_curvature(path: CurvePath, min_radius_m: float, allow_reverse: bool) -> bool:

@@ -1,6 +1,7 @@
 """Frozen masked PPO with curve-RRT reconstruction for batch cases."""
 
 from collections import Counter
+from copy import copy
 from itertools import product
 import json
 import math
@@ -27,7 +28,7 @@ from deck_rl_v2.ground_actions import (audit_ground_engine_states, audit_rear_sw
                                        declared_warm_sites,
                                        insert_ground_engine_events, rear_clearance)
 from deck_rl_v2.mission import PlanBuildFailure, diagnostic_plan
-from deck_rl_v2.path_network import PathResult
+from deck_rl_v2.path_network import PathResult, _PreparedObstacleCache
 from deck_rl_v2.pipeline import ScenarioReport, audit_plan
 from deck_rl_v2.recovery_parking import continuous_free_recovery, is_free_recovery_site, sample_continuous_free_recovery
 
@@ -105,6 +106,14 @@ class CurveRRT:
     """Grow a pose tree with checked curve edges and exact goal connections."""
 
     def __init__(self, network, seed, stats, iterations=160):
+        self.launch_network = network
+        # Only RRT certifies the body between samples. Leave ordinary graph
+        # sampling unchanged and retain dense checks for attached tractor bodies.
+        if getattr(network, 'tow_radius_m', 0.0) == 0.0:
+            network = copy(network)
+            network.adaptive_sampling = True
+            from functools import lru_cache
+            network._cached_static_connector = lru_cache(maxsize=2048)(network._static_connector)
         self.network, self.seed, self.stats, self.iterations = network, seed, stats, iterations
         self.last_query_observation = None
         self.observation_global_deadline = None
@@ -124,10 +133,14 @@ class CurveRRT:
         net = self.network
         scene, kind = net.scenario, net.aircraft_type.name
         self.stats['calls'] += 1
-        prepared_obstacles = [] if extra_clear is None else None
+        prepared_obstacles = _PreparedObstacleCache() if extra_clear is None else None
 
         def valid(curve):
             sample_type, sample_wings = net.aircraft_type, net.wings
+            self.stats['curve_sample_poses'] += len(curve.poses)
+            self.stats['curve_fixed_sample_poses'] += 1 + sum(
+                max(1, math.ceil(abs(segment.length) / net._sample_step_m))
+                for segment in curve.segments if abs(segment.length) > 1e-15)
             footprints = []
             if not net._curve_ok(curve, obstacles, collision_stats=self.stats,
                                  _footprints=footprints, _prepared_obstacles=prepared_obstacles):
@@ -240,7 +253,8 @@ class CurveRRT:
             if curve is None:
                 continue
             if curve.length_m > 7.:
-                curve = truncate_curve(curve, 7., step_m=1.)
+                curve = truncate_curve(curve, 7., step_m=net._sample_step_m,
+                                       adaptive_sampling=net.adaptive_sampling)
             if curve.length_m <= 1e-6 or not valid(curve):
                 continue
             child = extend(parent, curve)
@@ -254,7 +268,7 @@ class CurveRRT:
 
     def plan_launch(self, *args, **kwargs):
         # The batch model starts aligned at the runway entry, yielding zero taxi.
-        return self.network.plan_launch(*args, **kwargs)
+        return self.launch_network.plan_launch(*args, **kwargs)
 
 
 def reconstruct(scene, guide, policy, taxi, tow, seed, route_catalog=None):

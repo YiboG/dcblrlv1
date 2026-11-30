@@ -21,6 +21,9 @@ assets = ["Pillow>=10", "PyMuPDF>=1.24"]
 [project.scripts]
 deck-rl = "deck_rl.cli:main"
 
+[tool.setuptools]
+py-modules = ["deck_rl_worker"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
