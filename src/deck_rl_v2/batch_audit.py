@@ -150,6 +150,7 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
     issues = []
     rows = plan.schedule.schedules
     expected = {a.id for a in scene.fleet}
+    departing = {a.id for a in scene.fleet if a.launch_required}
     if set(rows) != expected:
         return {'status':'FAIL','issues':['Batch schedule does not contain the exact complete fleet.']}
     if plan.diagnostic_only:
@@ -195,10 +196,25 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
             task_end.append(end)
         if abs(row.support_end_min-max(row.task_ends.values(),default=gate))>EPS:
             issues.append(f'{aircraft.id}: support completion does not match the scheduled jobs')
+        if not aircraft.launch_required and optional_wings:
+            if (row.runway_id or row.launch_slot_id or any(t is not None for t in
+                 (row.launch_move_start_min, row.launch_move_end_min, row.launch_start_min, row.launch_end_min))):
+                issues.append(f'{aircraft.id}: retained aircraft has a departure assignment or time')
+            retained_end = max([row.support_end_min] +
+                [m.end_min for m in plan.movements.values() if m.aircraft_id == aircraft.id] +
+                [task.end_min for task in plan.wing_tasks if task.aircraft_id == aircraft.id])
+            if row.finish_min < retained_end-EPS:
+                issues.append(f'{aircraft.id}: retained aircraft finish precedes its last operation')
     all_service_end = max(task_end+[task.end_min for task in plan.wing_tasks],default=gate)
     launch_rows = [row for row in rows.values() if row.launch_start_min is not None]
-    if len(launch_rows) != sum(a.launch_required for a in scene.fleet):
-        issues.append('Not all requested aircraft have a real departure interval')
+    actual_departures = {row.aircraft_id for row in launch_rows}
+    if actual_departures != departing:
+        issues.append('Actual departure intervals must match the requested aircraft')
+    if set(plan.takeoff_tracks) - departing or set(plan.takeoff_roll_fraction) - departing:
+        issues.append('Takeoff tracks or roll fractions include an aircraft designated to remain on deck')
+    if any(move.kind in {'launch_tow','launch'} and move.aircraft_id not in departing
+           for move in plan.movements.values()):
+        issues.append('A departure movement belongs to an aircraft designated to remain on deck')
     for row in launch_rows:
         if row.launch_start_min < all_service_end-EPS:
             issues.append(f'{row.aircraft_id}: takeoff precedes complete-fleet service gate')
@@ -219,13 +235,15 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
     from .static_contract import CONTRACT, RANKED_CONTRACT
     if plan.batch_context.get('execution_contract') in {RANKED_CONTRACT, CONTRACT}:
         from .layout_input import compile_layout_input
-        from .static_contract import departure_issues, departure_order, prepare
+        from .static_contract import departure_issues, expected_departure_order, prepare
         selected = scene.metadata['layout_input']
         source_scene = prepare(compile_layout_input(selected['source_payload'],
             batch_id=selected.get('batch_id'), layout_id=selected.get('layout_id')),
             execution_contract=plan.batch_context['execution_contract'])
         issues.extend(departure_issues(plan, source_scene))
-        launch_order = departure_order(source_scene)
+        self_taxi = source_scene.metadata['static_schedule_v1'].get('ground_movement_policy') == 'self_taxi_outside_support'
+        stands = launch_stands(plan, departure_kind='launch' if self_taxi else 'launch_tow')
+        launch_order = expected_departure_order(plan, source_scene, stands)
     elif scene.metadata.get('static_schedule_v1') is not None:
         # 静态调度口径（2026-11-23 用户确认）：放飞顺序由阵位出发等级 departureLevel
         # 决定（0 最高，同级弓侧优先），不比对输入 postOrder。
@@ -239,7 +257,7 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
             except (TypeError, ValueError):
                 levels[str(sid)] = 0
         stands = launch_stands(plan)
-        for aid in sorted(expected):
+        for aid in sorted(departing):
             if aid not in stands:
                 issues.append(f'{aid}: cannot rebuild the actual pre-launch stand')
             elif (static_final or {}).get(aid) != stands[aid]:
@@ -248,18 +266,18 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
             sid = stands.get(aid)
             site = scene.slot_by_id.get(sid)
             return (levels.get(sid, 0), -(site.pose.x if site is not None else 0.), aid)
-        launch_order = sorted(expected, key=_static_departure_key)
+        launch_order = sorted(departing, key=_static_departure_key)
     else:
-        priorities = {a.id:getattr(a,'launch_order',None) for a in scene.fleet}
+        priorities = {a.id:getattr(a,'launch_order',None) for a in scene.fleet if a.launch_required}
         if not all(isinstance(v,int) and v>0 for v in priorities.values()):
-            priorities = {aid:source.get(aid,{}).get('postOrder') for aid in expected}
-        if not all(isinstance(v,int) and v>0 for v in priorities.values()) or len(set(priorities.values()))!=len(expected):
-            issues.append('Source does not define one explicit unique launch order for the full batch')
+            priorities = {aid:source.get(aid,{}).get('postOrder') for aid in departing}
+        if not all(isinstance(v,int) and v>0 for v in priorities.values()) or len(set(priorities.values()))!=len(departing):
+            issues.append('Source does not define one explicit unique launch order for the requested aircraft')
             launch_order = list(plan.batch_context.get('launch_order', ()))
         else:
-            launch_order = sorted(expected,key=lambda aid:priorities[aid])
-    if set(launch_order) != expected:
-        issues.append('Launch order does not contain the exact complete fleet')
+            launch_order = sorted(departing,key=lambda aid:priorities[aid])
+    if len(launch_order) != len(departing) or set(launch_order) != departing:
+        issues.append('Launch order does not contain exactly the requested aircraft')
     else:
         for previous,current in zip(launch_order,launch_order[1:]):
             if rows[current].launch_start_min is None or rows[previous].launch_end_min is None or rows[current].launch_start_min < rows[previous].launch_end_min-EPS:
@@ -449,10 +467,10 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
             'recovery_gate_min':gate,'all_service_gate_min':all_service_end,
             'recovery_parking_min_x_m':recovery_boundary_x(scene),
             'arrival_order':[a.id for a in ordered],'launch_order':launch_order,
-            'objective_elapsed_min':max((row.launch_end_min for row in launch_rows),default=gate)-ordered[0].arrival_time_min,
+            'objective_elapsed_min':plan.makespan_min-ordered[0].arrival_time_min,
             'objective_anchor_min':ordered[0].arrival_time_min,
             'requirements':{'batch_recovery_before_service':all(start>=gate-EPS for row in rows.values() for start in row.task_starts.values()) and (optional_wings or all(w.start_min>=gate-EPS for w in plan.wing_tasks)),
-                'all_service_before_takeoff':len(launch_rows)==len(expected) and all(row.launch_start_min>=all_service_end-EPS for row in launch_rows),
+                'all_service_before_takeoff':actual_departures==departing and all(row.launch_start_min>=all_service_end-EPS for row in launch_rows),
                 'preset_orders_and_original_task_timing':not flow_issues,
                 'explicit_resource_free_wing_operations':not wing_issues,
                 'forward_engine_taxi_and_attached_reverse_tow':not motion_issues,

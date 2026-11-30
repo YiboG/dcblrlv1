@@ -617,6 +617,14 @@ def layout_to_scenario_dict(
             if ground_movement_policy != 'self_taxi_outside_support':
                 _error(f'{field}.ground_movement_policy', "expected 'self_taxi_outside_support'")
             static_profile['ground_movement_policy'] = ground_movement_policy
+        if 'allow_same_site_departure' in raw_static:
+            key = f'{field}.allow_same_site_departure'
+            same_site = _flag(raw_static['allow_same_site_departure'], key)
+            if same_site and static_profile.get('ground_movement_policy') != 'self_taxi_outside_support':
+                _unsupported(key, 'same-site departure requires static self-taxi scheduling')
+            static_profile['allow_same_site_departure'] = same_site
+    optional_departures = (mode == 'batch' and static_profile is not None
+                           and static_profile.get('ground_movement_policy') == 'self_taxi_outside_support')
     for field in ("keypoints", "rows"):
         _array(geom.get(field), f"baseData.geometry.{field}")
     stage_intervals = {
@@ -750,14 +758,20 @@ def layout_to_scenario_dict(
         defaults = cat.types[kind].get("default_support_job_ids")
         if "tasks" not in aircraft and defaults is not None:
             ap = f"{lp}.aircrafts[{ai}]"
-            if mode != "batch" or aircraft.get("pointType", 0) != 0 or not aircraft.get("launchRequired"):
-                _unsupported(ap, "automatic task generation requires batch inbound recovery with mandatory departure")
+            launch_required = aircraft.get("launchRequired")
+            if mode != "batch" or aircraft.get("pointType", 0) != 0:
+                _unsupported(ap, "automatic task generation requires batch inbound recovery")
+            if not launch_required and not (optional_departures and launch_required is False):
+                _unsupported(f"{ap}.launchRequired", "automatic task generation requires a supported departure selection")
             if aircraft.get("ewingStatus") not in ("展开", "unfolded"):
                 _unsupported(f"{ap}.ewingStatus", "batch recovery requires an initially unfolded aircraft")
-            takeoff_jobs = [jid for jid, job in cat.jobs.items() if job.get("bifOccupy") and kind in job["vjzjTypes"]]
-            if len(takeoff_jobs) != 1:
-                _error(ap, f"expected exactly one compatible takeoff job for {kind}")
-            for jid in (*defaults, "W_FOLD", "W_UNFOLD", takeoff_jobs[0]):
+            task_ids = [*defaults, "W_FOLD", "W_UNFOLD"]
+            if launch_required:
+                takeoff_jobs = [jid for jid, job in cat.jobs.items() if job.get("bifOccupy") and kind in job["vjzjTypes"]]
+                if len(takeoff_jobs) != 1:
+                    _error(ap, f"expected exactly one compatible takeoff job for {kind}")
+                task_ids.extend(takeoff_jobs)
+            for jid in task_ids:
                 digest = hashlib.sha256(json.dumps([str(batch["batchID"]), str(layout["layoutID"]), aid, jid]).encode()).hexdigest()
                 tid = f"auto-{digest[:24]}"
                 if tid in used_task_ids:
@@ -942,11 +956,12 @@ def layout_to_scenario_dict(
     if not fleet:
         _unsupported(f"{lp}.aircrafts", "a static-only layout is preserved by the reader but V2 requires at least one active inbound aircraft")
     if batch_mode:
-        launch_order = [a['launch_order'] for a in fleet if a['launch_required']]
+        departing = [aircraft for aircraft in fleet if aircraft['launch_required']]
+        launch_order = [aircraft['launch_order'] for aircraft in departing]
         if len(launch_order) != len(set(launch_order)):
             _error(f'{lp}.aircrafts.postOrder','launch orders must be distinct')
-        if not all(a['launch_required'] for a in fleet):
-            _unsupported(f'{lp}.aircrafts.launchRequired', 'batch flow currently requires the complete batch to depart')
+        if not optional_departures and len(departing) != len(fleet):
+            _unsupported(f'{lp}.aircrafts.launchRequired', 'selective departure requires static self-taxi scheduling')
         settings = _object(geom.get('batch'), 'baseData.geometry.batch')
         if simulation.get('ignore_tractor_collision') is not True and not geom.get('custom_dynamics'):
             _unsupported('baseData.geometry.simulation.ignore_tractor_collision', 'batch flow currently uses the explicitly requested zero-volume tractor model')
@@ -957,7 +972,7 @@ def layout_to_scenario_dict(
         for field in ('tow_radius_m', 'tow_speed_mps'):
             if field in settings:
                 _number(settings[field], f'baseData.geometry.batch.{field}', minimum=1e-9)
-        expected_order = [a['id'] for a in sorted(fleet, key=lambda a: a['launch_order'])]
+        expected_order = [a['id'] for a in sorted(departing, key=lambda a: a['launch_order'])]
         if settings.get('launch_order', expected_order) != expected_order:
             _error('baseData.geometry.batch.launch_order', 'conflicts with aircraft postOrder')
         for jid in ('W_FOLD','W_UNFOLD'):

@@ -71,6 +71,12 @@ class CaseDraft:
     def fleet(self):
         return self.layout["aircrafts"]
 
+    @property
+    def can_select_departure(self):
+        static = self.geometry.get("static_schedule_v1") or {}
+        return (self.geometry["simulation"].get("scheduling_mode") == "batch"
+                and static.get("ground_movement_policy") == "self_taxi_outside_support")
+
     def job_id(self, aircraft, task):
         if task.get("jobID"):
             return str(task["jobID"])
@@ -81,7 +87,7 @@ class CaseDraft:
         return [value for value in self.jobs[key].get(field, ()) if value]
 
     def set_aircraft(self, index, *, sid, kind, wings, arrival, recovery, departure, runways=(), jobs=None,
-                     fixed_runway="", relations=None):
+                     fixed_runway="", relations=None, launch_required=True):
         sid = sid.strip()
         if not sid or any(item["sid"] == sid for pos, item in enumerate(self.fleet) if pos != index):
             raise ValueError("飞机编号不能为空或重复。")
@@ -114,7 +120,9 @@ class CaseDraft:
                 raise ValueError(f"{kind} 缺少明确的默认保障清单，请选择含该机型标准保障配置的整批模板。")
             if "tasks" in previous:
                 raise ValueError("不能覆盖已有飞机的显式任务。")
-            result["launchRequired"] = True
+            if not launch_required and not self.can_select_departure:
+                raise ValueError("逐机选择放飞要求静态自行滑行流程。")
+            result["launchRequired"] = launch_required
             self.store_aircraft(index, result, departure)
             return
         existing = {self.job_id(previous, task): task for task in previous.get("tasks", [])}
@@ -128,7 +136,7 @@ class CaseDraft:
             if missing:
                 raise ValueError(f"作业 {key} 缺少必选前置作业：{', '.join(sorted(missing))}")
         launches = [key for key in selected if self.jobs[key].get("bifOccupy")]
-        if len(launches) > 1 or ((runways or fixed_runway) and not launches):
+        if len(launches) > 1 or ((runways or fixed_runway) and not launches and not self.can_select_departure):
             raise ValueError("每架飞机最多选一项起飞作业；指定候选起飞位时必须选择起飞作业。")
         ids = {key: existing[key]["taskID"] if key in existing else f"task-{uuid4().hex[:24]}"
                for key in selected}
@@ -154,6 +162,10 @@ class CaseDraft:
         self.store_aircraft(index, result, departure)
 
     def store_aircraft(self, index, result, departure):
+        if self.can_select_departure and not result["launchRequired"]:
+            result.update(flightSite="", eligibleFlightSites=[], postOrder=0)
+            for field in ("takeoffTime", "takeoffTimeMin", "launchDeadlineMin"):
+                result.pop(field, None)
         self.launch_ranks[result["sid"]] = departure
         if index is None:
             self.fleet.append(result)
@@ -240,7 +252,10 @@ class AircraftDialog(_Form):
                                        self.draft.launch_ranks.get(str(item.get("sid")), rank),
                                        locked=self.flow not in BATCH_FLOWS)
         if self.draft.simple_batch:
-            ttk.Label(master, text="按机型默认清单保障；折翼、展翼和起飞任务由运行时生成。").pack(anchor="w", pady=5)
+            self.launch_required = tk.BooleanVar(master, value=item.get("launchRequired", True))
+            if self.draft.can_select_departure:
+                ttk.Checkbutton(master, text="本机完成保障后放飞", variable=self.launch_required).pack(anchor="w")
+            ttk.Label(master, text="按机型默认清单生成保障作业。").pack(anchor="w", pady=5)
             return focus
         self.runways, _ = self.field(master, "候选起飞位（空格分隔）", " ".join(map(str, item.get("eligibleFlightSites", []))))
         fixed = str(item.get("flightSite") or "")
@@ -303,6 +318,7 @@ class AircraftDialog(_Form):
                 recovery=self.recovery.get(), departure=self.departure.get(),
                 runways=self.original.get("eligibleFlightSites", ()) if simple else self.runways.get().split(),
                 jobs=None if simple else [self.keys[pos] for pos in self.job_box.curselection()], relations=self.relations,
+                launch_required=self.launch_required.get() if simple else True,
             )
         except (ValueError, TypeError) as exc:
             return self.warn(exc)
@@ -353,7 +369,13 @@ class CaseDialog(_Form):
         for item in self.draft.fleet:
             jobs = (", ".join(self.draft.job_id(item, task) for task in item["tasks"])
                     if "tasks" in item else "机型默认保障")
-            self.table.insert(tk.END, f'{item["sid"]}   {item["stype"]}   到达 {item.get("arrivalTimeMin", "自动")}   {jobs}')
+            required = item.get("launchRequired")
+            if required is None:
+                required = any(str(task.get("statue", "0")) == "0"
+                               and self.draft.jobs[self.draft.job_id(item, task)].get("bifOccupy")
+                               for task in item.get("tasks", ()))
+            departure = "放飞" if required else "留场"
+            self.table.insert(tk.END, f'{item["sid"]}   {item["stype"]}   到达 {item.get("arrivalTimeMin", "自动")}   {departure}   {jobs}')
         if self.draft.fleet:
             self.table.selection_set(min(index, len(self.draft.fleet) - 1))
 

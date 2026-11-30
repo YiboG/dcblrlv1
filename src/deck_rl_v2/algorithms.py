@@ -134,6 +134,13 @@ def _validate_business_selection(scene, selected):
             '输入声明了 static_schedule_v1，只能由已注册的静态启发式或静态链 RL 算法执行；其它算法会忽略 F1–F6 约束')
     if selected in static_algorithms and flow != 'static_deck':
         raise UnsupportedAlgorithmError(scene,selected,'该算法要求输入包含 baseData.geometry.static_schedule_v1')
+    if flow == 'static_deck':
+        static = scene.metadata['static_schedule_v1']
+        if static.get('ground_movement_policy') != 'self_taxi_outside_support':
+            if any(not aircraft.launch_required for aircraft in scene.fleet):
+                raise UnsupportedAlgorithmError(scene, selected, '逐机选择放飞要求静态自行滑行流程')
+            if static.get('allow_same_site_departure'):
+                raise UnsupportedAlgorithmError(scene, selected, '在起飞位原地暖车放飞要求静态自行滑行流程')
     if continuous_free_recovery(scene) and selected not in {'batch_cmax_cp','masked_ppo_curve_rrt',*static_algorithms}:
         raise UnsupportedAlgorithmError(scene,selected,'该算法未接入连续自由回收位姿采样')
     geometry=scene.metadata.get('layout_input',{}).get('source_payload',{}).get('baseData',{}).get('geometry',{})

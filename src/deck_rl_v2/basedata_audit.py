@@ -48,10 +48,12 @@ def _static_visits(plan, row):
     visits = []
     moves = sorted((m for m in plan.movements.values() if m.aircraft_id == row.aircraft_id
                     and m.kind not in {'landing', 'recovery', 'launch'}), key=lambda m:m.start_min)
+    last = (row.launch_end_min if scene.aircraft_by_id[row.aircraft_id].launch_required
+            else plan.makespan_min)
     for move in [*moves, None]:
         site = scene.slot_by_id.get(node.removeprefix('slot:'))
-        end = move.start_min if move is not None else row.launch_end_min
-        if site is None or not allowed(scene, pose, site.pose) or end < first-EPS:
+        end = move.start_min if move is not None else last
+        if site is None or not allowed(scene, pose, site.pose) or end is None or end < first-EPS:
             raise ValueError('invalid actual static visit location or interval')
         visits.append((site.id, first, end))
         if move is not None:

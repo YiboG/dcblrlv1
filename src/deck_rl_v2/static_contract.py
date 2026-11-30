@@ -55,6 +55,21 @@ def ordered_stands(scene, positions):
     return all(levels[positions[a]] <= levels[positions[b]] for a, b in zip(order, order[1:]))
 
 
+def expected_departure_order(plan, scene, stands):
+    """Move the occupant of the common runway to the head of the source order."""
+    order = departure_order(scene)
+    if not scene.metadata['static_schedule_v1'].get('allow_same_site_departure'):
+        return order
+    rows = plan.schedule.schedules
+    runway_ids = {rows[aid].runway_id for aid in order if aid in rows}
+    if len(runway_ids) == 1:
+        runway_id, = runway_ids
+        for aid in order:
+            if stands.get(aid) == runway_id:
+                return [aid, *(other for other in order if other != aid)]
+    return order
+
+
 def prepare(scene, *, execution_contract=CONTRACT):
     """Project legacy wing instances into capabilities without editing sources."""
     if scene.metadata.get('static_execution_contract') == execution_contract:
@@ -131,6 +146,7 @@ def prepare(scene, *, execution_contract=CONTRACT):
         if any(item.get('jobID') in WINGS and str(item.get('statue', '0')) != '0' for item in items):
             raise ValueError(f'{aid}: 已完成/跳过翼任务无法确定当前回收翼态')
     ready_ids = raw.get('ready_slot_ids')
+    departure_required = any(a.launch_required for a in scene.fleet)
     if (meta.get('static_schedule_v1') or {}).get('ground_movement_policy') == 'self_taxi_outside_support':
         from .ground_actions import declared_warm_sites
         warm_sites = declared_warm_sites(scene)
@@ -140,14 +156,14 @@ def prepare(scene, *, execution_contract=CONTRACT):
             raise ValueError('自行滑行流程的 ready_slot_ids 必须全部是暖机位')
     elif ready_ids is None:
         ready_ids = [s.id for s in scene.slots if set(s.roles) & {'recovery_slot', 'support_slot', FREE_RECOVERY_ROLE}]
-    if not ready_ids or set(ready_ids) - set(scene.slot_by_id):
+    if (departure_required and not ready_ids) or set(ready_ids) - set(scene.slot_by_id):
         raise ValueError('ready_slot_ids 必须是非空有效起飞前位置集合')
     if execution_contract in {RANKED_CONTRACT, CONTRACT}:
         levels = stand_levels(scene)
         if raw.get('ready_slot_ids') is not None and any(sid not in levels for sid in ready_ids):
             raise ValueError('起飞前 ready_slot_ids 中的阵位必须声明 nLevel')
         ready_ids = [sid for sid in ready_ids if sid in levels]
-        if not ready_ids:
+        if departure_required and not ready_ids:
             raise ValueError('没有声明 nLevel 的可用起飞前阵位')
         meta.update(static_nlevels=levels, static_launch_order=departure_order(scene))
     meta.update(static_execution_contract=execution_contract, static_wing_capabilities=abilities,
@@ -161,9 +177,11 @@ def prepare(scene, *, execution_contract=CONTRACT):
                     '关机1分钟、停妥准备1分钟、暖机3分钟沿用静态模型工程时长；牵引车体积沿用输入显式约定。'])
     if execution_contract in {RANKED_CONTRACT, CONTRACT}:
         meta['static_engineering_assumptions'][2] = (
-            '起飞前位置须声明 nLevel，并按来源 postOrder 非递减布列；全批同时展开并完成普通保障才开放 T2。')
-        meta['static_engineering_assumptions'].append(
-            '飞机先在来源声明的可暖车位置开车暖车，暖车完成后以真实前进滑行轨迹到达实际起飞位再放飞。')
+            '全批完成保障后，放飞飞机须同时展开并按来源 postOrder 在 nLevel 非递减的起飞前位置就绪。')
+        departure_assumption = '飞机在来源声明的可暖车位置暖车后，自行前进滑行至实际起飞位放飞。'
+        if raw.get('allow_same_site_departure'):
+            departure_assumption += '占用所选起飞位的飞机可原地暖车后首飞。'
+        meta['static_engineering_assumptions'].append(departure_assumption)
     fleet = tuple(replace(a, tasks=tuple(j for j in a.tasks if j not in WINGS)) for a in scene.fleet)
     return replace(scene, metadata=meta, fleet=fleet,
                    task_rules=replace(scene.task_rules, precedence={**precedence, **projected}))
@@ -183,7 +201,7 @@ def transition_clear(scene, aid, site, world, restricted=None, *, pose=None):
 
 def metrics(plan):
     origin = min(a.arrival_time_min for a in plan.scenario.fleet)
-    finish = max(r.launch_end_min for r in plan.schedule.schedules.values())
+    finish = max(r.finish_min for r in plan.schedule.schedules.values())
     transfers = [m for m in plan.movements.values() if m.kind not in {'landing', 'recovery', 'launch'}]
     moving = [m for m in plan.movements.values() if m.kind != 'landing'
               and (m.kind != 'launch' or plan.batch_context.get('execution_contract') in {RANKED_CONTRACT, CONTRACT})]
@@ -208,8 +226,9 @@ def departure_issues(plan, expected):
     issues = []
     strict = plan.batch_context.get('execution_contract',expected.metadata.get('static_execution_contract',CONTRACT)) == CONTRACT
     self_taxi = expected.metadata['static_schedule_v1'].get('ground_movement_policy') == 'self_taxi_outside_support'
-    order = departure_order(expected)
     stands = launch_stands(plan, departure_kind='launch' if self_taxi else 'launch_tow')
+    same_site_enabled = expected.metadata['static_schedule_v1'].get('allow_same_site_departure', False)
+    order = expected_departure_order(plan, expected, stands)
     levels = stand_levels(expected)
     claimed = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots', {})
     if stands != claimed:
@@ -217,12 +236,18 @@ def departure_issues(plan, expected):
     if not ordered_stands(expected, stands):
         issues.append('实际起飞前站位的 nLevel 未按来源 postOrder 非递减排列')
     rows = plan.schedule.schedules
-    actual = sorted(rows, key=lambda aid: (rows[aid].launch_start_min, aid))
+    actual = sorted((aid for aid, row in rows.items() if row.launch_start_min is not None),
+                    key=lambda aid: (rows[aid].launch_start_min, aid))
     if actual != order:
-        issues.append('实际放飞顺序与来源 postOrder 不一致')
+        issues.append('实际放飞顺序与来源 postOrder 或起飞位占用优先规则不一致')
+    if same_site_enabled and len({rows[aid].runway_id for aid in order if aid in rows}) > 1:
+        issues.append('起飞位原地放飞规则要求使用同一选定起飞位')
     warm_sites = declared_warm_sites(expected)
     for aid in order:
-        row = rows[aid]
+        row = rows.get(aid)
+        if row is None or None in (row.launch_start_min, row.launch_move_start_min, row.launch_move_end_min):
+            issues.append(f'{aid}: 缺少实际离场时间')
+            continue
         tows = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == 'launch_tow']
         taxis = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == 'launch']
         warms = [e for e in plan.batch_context.get('ground_engine_events', {}).get(aid, ())
@@ -253,6 +278,10 @@ def departure_issues(plan, expected):
                 issues.append(f'{aid}: 暖车早于离场牵引结束')
         if runway is None or not taxi.poses or not _same_pose(taxi.poses[-1], runway.entry_pose):
             issues.append(f'{aid}: 滑行未到达实际起飞位')
+        elif same_site_enabled and warm_site.id == runway.id:
+            if (aid != order[0] or stands.get(aid) != runway.id or not _same_pose(warm_site.pose, runway.entry_pose)
+                    or len(taxi.poses) != 1 or taxi.length_m != 0. or taxi.duration_min != 0.):
+                issues.append(f'{aid}: 同址放飞须由起飞位原地暖机的飞机率先执行并保留零长滑行事件')
         elif ((strict or math.hypot(warm_site.pose.x-runway.entry_pose.x,warm_site.pose.y-runway.entry_pose.y)>1e-5)
               and (taxi.length_m <= 1e-7 or taxi.duration_min <= 1e-7 or len(taxi.poses) < 2)):
             issues.append(f'{aid}: 暖车完成后没有真实滑行轨迹；必须非零前进滑行到实际起飞位')
@@ -327,6 +356,9 @@ def audit_optional(plan):
     expected = prepare(compile_layout_input(selected['source_payload'],
                        batch_id=selected.get('batch_id'),layout_id=selected.get('layout_id')),
                        execution_contract=contract)
+    departing = set(departure_order(expected))
+    if {a.id for a in scene.fleet if a.launch_required} != departing:
+        issues.append('执行场景的放飞选择与来源重新编译不一致')
     if scene.task_rules != expected.task_rules or scene.metadata.get('basedata') != expected.metadata.get('basedata'):
         issues.append('普通工序/资源契约与来源重新编译不一致')
     for name in ('static_wing_capabilities','static_task_wing_requirements','static_wing_migration'):
@@ -337,6 +369,9 @@ def audit_optional(plan):
     self_taxi = ground_movement_policy == 'self_taxi_outside_support'
     if scene.metadata['static_schedule_v1'].get('ground_movement_policy') != ground_movement_policy:
         issues.append('ground_movement_policy: 执行契约与来源输入重新编译不一致')
+    if (scene.metadata['static_schedule_v1'].get('allow_same_site_departure', False)
+            != expected.metadata['static_schedule_v1'].get('allow_same_site_departure', False)):
+        issues.append('allow_same_site_departure: 执行契约与来源输入重新编译不一致')
     recovery_right_of_entry = expected.metadata['static_schedule_v1'].get('recovery_right_of_entry')
     if scene.metadata['static_schedule_v1'].get('recovery_right_of_entry') != recovery_right_of_entry:
         issues.append('recovery_right_of_entry: 执行契约与来源输入重新编译不一致')
@@ -377,16 +412,17 @@ def audit_optional(plan):
             issues.append(f'{wing.aircraft_id}: 翼态转换使用不可用阵位')
     stands = launch_stands(plan, departure_kind='launch' if self_taxi else 'launch_tow')
     final_claim = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots', {})
-    if set(stands) != set(rows) or stands != final_claim:
+    if set(stands) != departing or stands != final_claim:
         issues.append('final_slots: 声明起飞前站位与实际离场起点不一致')
     if contract in {RANKED_CONTRACT, CONTRACT}:
         issues.extend(departure_issues(plan, expected))
-    elif set(stands) == set(rows):
+    elif set(stands) == departing:
         from .static_deck import _departure_levels
         levels = _departure_levels(expected)
-        expected_order = sorted(rows, key=lambda aid:(levels.get(stands[aid], 0),
+        expected_order = sorted(departing, key=lambda aid:(levels.get(stands[aid], 0),
                                 -scene.slot_by_id[stands[aid]].pose.x, aid))
-        actual_order = sorted(rows, key=lambda aid:(rows[aid].launch_start_min, aid))
+        actual_order = sorted((aid for aid, row in rows.items() if row.launch_start_min is not None),
+                              key=lambda aid: (rows[aid].launch_start_min, aid))
         if actual_order != expected_order:
             issues.append('实际放飞顺序与真实起飞前站位的出发等级/弓侧优先不一致')
     simulator = DeckSimulatorV2(plan)
@@ -410,7 +446,8 @@ def audit_optional(plan):
         for aid, row in rows.items():
             if max(row.task_ends.values(), default=t1) > t + 1e-7:
                 return False
-            if wing_state_at(plan, aid, t+2e-6) != 'unfolded':
+            wings = wing_state_at(plan, aid, t+2e-6)
+            if wings == 'transition' or (aid in departing and wings != 'unfolded'):
                 return False
             active = [m for m in plan.movements.values() if m.aircraft_id == aid and
                       m.start_min <= t+1e-7 and m.end_min > t+1e-7
@@ -423,6 +460,8 @@ def audit_optional(plan):
             frame, _ = simulator._batch_aircraft_frame(aid, t)
             if frame.x is None:
                 return False
+            if aid not in departing:
+                continue
             pose = Pose(frame.x,frame.y,frame.heading_deg)
             at_ready_stand = (any(_same_pose(pose,expected.slot_by_id[s].pose) for s in ready_ids) if self_taxi
                               else any(pose_allowed(expected,pose,expected.slot_by_id[s].pose) for s in ready_ids))
@@ -449,10 +488,11 @@ def audit_optional(plan):
                 previous_ready_intervals.append(dict(start_min=t2,end_min=t))
             t2 = None
     if t2 is None:
-        issues.append('不存在全批同时完成保障、静止、展开且位于允许位置的 T2')
-    elif any(w.start_min >= t2-1e-7 and w.to_form != 'unfolded' for w in plan.wing_tasks):
-        issues.append('T2 后再次折翼使准备条件失效')
-    if t2 is not None and (first_warm < t2-1e-7 or any(r.launch_start_min < t2-1e-7 for r in rows.values())):
+        issues.append('不存在全批同时完成保障且待放飞飞机就绪的 T2')
+    elif any(w.end_min > t2+1e-7 for w in plan.wing_tasks):
+        issues.append('T2 后仍有翼态转换')
+    if t2 is not None and (first_warm < t2-1e-7 or any(
+            r.launch_start_min is not None and r.launch_start_min < t2-1e-7 for r in rows.values())):
         issues.append('暖机/放飞早于实际 T2')
     if t2 is not None and any(m.kind not in {'launch_tow','launch'} and m.start_min>=t2-1e-7
                              and m.duration_min>1e-7 for m in plan.movements.values()):

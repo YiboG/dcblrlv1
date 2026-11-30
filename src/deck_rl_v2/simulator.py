@@ -226,6 +226,7 @@ class DeckSimulatorV2:
                 active_wing = task
                 break
         pose, state, slot_id, job = None, STATE_OFF_DECK, None, None
+        parked_slot = None
         moves = sorted((m for m in self.plan.movements.values() if m.aircraft_id == aid),key=lambda m:m.start_min)
         for move in moves:
             events.extend(((move.start_min,move.kind+'_start'),(move.end_min,move.kind+'_end')))
@@ -246,8 +247,12 @@ class DeckSimulatorV2:
                 wings = move.wing_form or wings
                 break
             state = STATE_PARKED
+            if move.node_ids and move.node_ids[-1].startswith('slot:'):
+                parked_slot = move.node_ids[-1].removeprefix('slot:')
         if row is not None:
             slot_id = row.slot_id
+            if context.get('static_schedule_v1'):
+                slot_id = parked_slot or slot_id
             if context.get('support_task_sites'):
                 from .batch_visits import HOP
                 from .path_network import slot_node

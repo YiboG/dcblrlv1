@@ -152,12 +152,18 @@ def audit_ground_engine_states(plan, events):
     simulator = DeckSimulatorV2(plan)
     issues, windows = [], {}
     for aid, row in plan.schedule.schedules.items():
-        if row.launch_start_min is None or row.launch_end_min is None:
-            issues.append(f'{aid}: missing departure time for engine-state audit')
-            continue
-        fraction = plan.takeoff_roll_fraction[aid]
-        leave = row.launch_start_min + (row.launch_end_min - row.launch_start_min) * fraction
+        departing = scene.aircraft_by_id[aid].launch_required
         actions = tuple(events.get(aid, ()))
+        if departing:
+            if row.launch_start_min is None or row.launch_end_min is None:
+                issues.append(f'{aid}: missing departure time for engine-state audit')
+                continue
+            fraction = plan.takeoff_roll_fraction[aid]
+            leave = row.launch_start_min + (row.launch_end_min - row.launch_start_min) * fraction
+        else:
+            leave = plan.makespan_min
+            if any(action.kind == 'warmup' for action in actions):
+                issues.append(f'{aid}: aircraft retained on deck has a departure warm-up')
         moves = [move for move in plan.movements.values() if move.aircraft_id == aid]
         try:
             windows[aid] = engine_intervals(row.recovery_start_min, leave, actions, warm_sites)
@@ -166,7 +172,7 @@ def audit_ground_engine_states(plan, events):
         except ValueError as error:
             issues.append(f'{aid}: {error}')
             continue
-        if actions and max(actions, key=lambda action: action.end_min).kind == 'shutdown':
+        if departing and actions and max(actions, key=lambda action: action.end_min).kind == 'shutdown':
             issues.append(f'{aid}: engine is off at the start of flight')
         for action in actions:
             if action.kind != 'warmup':
