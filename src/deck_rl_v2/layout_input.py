@@ -212,8 +212,9 @@ class _Catalogue:
                 if value not in (None, ""):
                     self.aliases.setdefault(str(value), set()).add(sid)
             _location(site.get("location"), f"baseData.cursite[{sid}].location")
-            if "bIsToSite" in site:
-                _flag(site["bIsToSite"], f"baseData.cursite[{sid}].bIsToSite")
+            for field in ("bIsToSite", "bcanWarm"):
+                if field in site:
+                    _flag(site[field], f"baseData.cursite[{sid}].{field}")
             for field in ("vsuppJZJTypes",):
                 for kind in _strings(site.get(field, []), f"baseData.cursite[{sid}].{field}"):
                     if kind not in self.types:
@@ -608,6 +609,11 @@ def layout_to_scenario_dict(
         }
         if parking_mode:
             static_profile['parking_mode'] = parking_mode
+        if 'ground_movement_policy' in raw_static:
+            ground_movement_policy = raw_static['ground_movement_policy']
+            if ground_movement_policy != 'self_taxi_outside_support':
+                _error(f'{field}.ground_movement_policy', "expected 'self_taxi_outside_support'")
+            static_profile['ground_movement_policy'] = ground_movement_policy
     for field in ("keypoints", "rows"):
         _array(geom.get(field), f"baseData.geometry.{field}")
     stage_intervals = {

@@ -522,11 +522,19 @@ def audit_stage_intervals(plan) -> dict[str, Any]:
                           f'actual transport gap is below timeIntervalTransport={transport:.6f} min')
         previous = item
     if static:
-        ordered = sorted((m.aircraft_id, m.start_min, plan.schedule.schedules[m.aircraft_id].launch_end_min)
-                         for m in plan.movements.values() if m.kind == 'launch_tow')
+        profile = plan.scenario.metadata.get('static_schedule_v1') or {}
+        self_taxi = profile.get('ground_movement_policy') == 'self_taxi_outside_support'
+        if self_taxi:
+            ordered = [(aid, event['start_min'], plan.schedule.schedules[aid].launch_end_min)
+                       for aid, events in plan.batch_context.get('ground_engine_events', {}).items()
+                       for event in events if event['kind'] == 'warmup']
+        else:
+            ordered = [(m.aircraft_id, m.start_min, plan.schedule.schedules[m.aircraft_id].launch_end_min)
+                       for m in plan.movements.values() if m.kind == 'launch_tow']
         ordered.sort(key=lambda item:(item[1],item[0]))
         if {aid for aid, _, _ in ordered} != {a.id for a in plan.scenario.fleet if a.launch_required}:
-            issues.append('Static departure audit requires every actual launch_tow')
+            issues.append('Static departure audit requires every actual warmup' if self_taxi
+                          else 'Static departure audit requires every actual launch_tow')
     else:
         ordered = sorted(((row.aircraft_id, row.relocation_start_min, row.launch_end_min)
                           for row in plan.schedule.schedules.values()

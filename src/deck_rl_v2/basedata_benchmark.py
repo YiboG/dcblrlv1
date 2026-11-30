@@ -165,8 +165,9 @@ def run_attempt(source: Path, output: Path, *, batch_id: str | None = None,
                 'active_slot_ids': sorted(slot.id for slot in scene.slots),
                 'coordinates_changed': False, 'clearance_changed': False,
             })
-            _write_execution_snapshot(scene, layout_to_scenario_dict(selected['source_payload'],
-                                      batch_id=payload['batch_id'], layout_id=payload['layout_id']), derived)
+            snapshot_template = layout_to_scenario_dict(selected['source_payload'],
+                                                        batch_id=payload['batch_id'], layout_id=payload['layout_id'])
+            _write_execution_snapshot(scene, snapshot_template, derived)
         else:
             if batch_id is not None or layout_id is not None:
                 raise ValueError('batch_id/layout_id are only available for the unified layout JSON input')
@@ -184,6 +185,9 @@ def run_attempt(source: Path, output: Path, *, batch_id: str | None = None,
         policy_options = {'rl_policy_path': rl_policy_path} if selected_algorithm == 'static_deck_rl_v1' else {}
         report=solve_with_algorithm(scene,algorithm=selected_algorithm,scenario_path=str(derived),time_limit_seconds=time_limit,
             progress=lambda msg:print(msg,flush=True),**policy_options)
+        if (payload['input_kind'] == 'layout_input' and report.feasible
+                and report.scenario.metadata.get('static_execution_contract')):
+            _write_execution_snapshot(report.scenario, snapshot_template, derived)
         payload['execution']=execution_record(report)
         payload['route']=ALGORITHMS[selected_algorithm]['label']
         repairs = []

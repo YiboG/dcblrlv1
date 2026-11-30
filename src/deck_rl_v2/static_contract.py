@@ -131,7 +131,14 @@ def prepare(scene, *, execution_contract=CONTRACT):
         if any(item.get('jobID') in WINGS and str(item.get('statue', '0')) != '0' for item in items):
             raise ValueError(f'{aid}: 已完成/跳过翼任务无法确定当前回收翼态')
     ready_ids = raw.get('ready_slot_ids')
-    if ready_ids is None:
+    if (meta.get('static_schedule_v1') or {}).get('ground_movement_policy') == 'self_taxi_outside_support':
+        from .ground_actions import declared_warm_sites
+        warm_sites = declared_warm_sites(scene)
+        if ready_ids is None:
+            ready_ids = [slot.id for slot in scene.slots if slot.id in warm_sites]
+        elif set(ready_ids) - warm_sites:
+            raise ValueError('自行滑行流程的 ready_slot_ids 必须全部是暖机位')
+    elif ready_ids is None:
         ready_ids = [s.id for s in scene.slots if set(s.roles) & {'recovery_slot', 'support_slot', FREE_RECOVERY_ROLE}]
     if not ready_ids or set(ready_ids) - set(scene.slot_by_id):
         raise ValueError('ready_slot_ids 必须是非空有效起飞前位置集合')
@@ -193,19 +200,20 @@ def objective_key(value):
 
 
 def departure_issues(plan, expected):
-    """Reconstruct source-ranked stands and the tow/warm-up/taxi chain."""
-    from .batch_audit import _same_pose, launch_stands
+    """Reconstruct source-ranked stands and the actual departure chain."""
+    from .batch_audit import _same_pose, launch_stands, stationary_pose_matches
     from .ground_actions import declared_warm_sites
     from .parking_heading import allowed as pose_allowed
 
     issues = []
     strict = plan.batch_context.get('execution_contract',expected.metadata.get('static_execution_contract',CONTRACT)) == CONTRACT
+    self_taxi = expected.metadata['static_schedule_v1'].get('ground_movement_policy') == 'self_taxi_outside_support'
     order = departure_order(expected)
-    stands = launch_stands(plan)
+    stands = launch_stands(plan, departure_kind='launch' if self_taxi else 'launch_tow')
     levels = stand_levels(expected)
     claimed = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots', {})
     if stands != claimed:
-        issues.append('final_slots: 声明起飞前站位与实际离场牵引起点不一致')
+        issues.append('final_slots: 声明起飞前站位与实际离场起点不一致')
     if not ordered_stands(expected, stands):
         issues.append('实际起飞前站位的 nLevel 未按来源 postOrder 非递减排列')
     rows = plan.schedule.schedules
@@ -219,31 +227,40 @@ def departure_issues(plan, expected):
         taxis = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == 'launch']
         warms = [e for e in plan.batch_context.get('ground_engine_events', {}).get(aid, ())
                  if e.get('kind') == 'warmup']
-        if len(tows) != 1 or len(taxis) != 1 or len(warms) != 1:
-            issues.append(f'{aid}: 离场必须包含一次牵引、一次暖车和一次前进滑行')
+        if len(tows) != (0 if self_taxi else 1) or len(taxis) != 1 or len(warms) != 1:
+            required = '一次暖车和一次前进滑行，且无离场牵引' if self_taxi else '一次牵引、一次暖车和一次前进滑行'
+            issues.append(f'{aid}: 离场要求{required}')
             continue
-        tow, taxi, warm = tows[0], taxis[0], warms[0]
+        taxi, warm = taxis[0], warms[0]
         warm_site = expected.slot_by_id.get(warm.get('site'))
         runway = next((r for r in expected.runways if r.id == row.runway_id), None)
         if warm_site is None or warm_site.id not in warm_sites:
             issues.append(f'{aid}: 暖车位置未由来源声明为可暖车位')
             continue
-        if (not tow.poses or not taxi.poses
-                or not (_same_pose(tow.poses[-1], warm_site.pose) if strict else pose_allowed(expected,tow.poses[-1],warm_site.pose))
-                or not _same_pose(taxi.poses[0], tow.poses[-1])):
-            issues.append(f'{aid}: 牵引终点、暖车位与滑行起点不连续')
+        if self_taxi:
+            if (stands.get(aid) != warm_site.id or not taxi.poses or not _same_pose(taxi.poses[0], warm_site.pose)
+                    or not stationary_pose_matches(plan,aid,warm_site.pose,warm['start_min'],warm['end_min'])):
+                issues.append(f'{aid}: 暖车位与实际静止位置或自行滑行起点不一致')
+        else:
+            tow = tows[0]
+            if (not tow.poses or not taxi.poses
+                    or not (_same_pose(tow.poses[-1], warm_site.pose) if strict else pose_allowed(expected,tow.poses[-1],warm_site.pose))
+                    or not _same_pose(taxi.poses[0], tow.poses[-1])):
+                issues.append(f'{aid}: 牵引终点、暖车位与滑行起点不连续')
+            if tow.engine_on is not False or tow.motion_model != 'tow_reversible':
+                issues.append(f'{aid}: 暖车前调运未使用发动机关机的牵引模式')
+            if warm['start_min'] < tow.end_min-1e-7:
+                issues.append(f'{aid}: 暖车早于离场牵引结束')
         if runway is None or not taxi.poses or not _same_pose(taxi.poses[-1], runway.entry_pose):
             issues.append(f'{aid}: 滑行未到达实际起飞位')
         elif ((strict or math.hypot(warm_site.pose.x-runway.entry_pose.x,warm_site.pose.y-runway.entry_pose.y)>1e-5)
               and (taxi.length_m <= 1e-7 or taxi.duration_min <= 1e-7 or len(taxi.poses) < 2)):
             issues.append(f'{aid}: 暖车完成后没有真实滑行轨迹；必须非零前进滑行到实际起飞位')
-        if tow.engine_on is not False or tow.motion_model != 'tow_reversible':
-            issues.append(f'{aid}: 暖车前调运未使用发动机关机的牵引模式')
         if taxi.engine_on is not True or taxi.motion_model != 'taxi_forward':
             issues.append(f'{aid}: 暖车后滑行未使用发动机开启的前进模式')
-        if (warm['start_min'] < tow.end_min-1e-7 or abs(warm['end_min']-warm['start_min']-3.) > 1e-7
+        if (abs(warm['end_min']-warm['start_min']-3.) > 1e-7
                 or taxi.start_min < warm['end_min']-1e-7 or row.launch_start_min < taxi.end_min-1e-7):
-            issues.append(f'{aid}: 牵引、暖车完成、滑行和放飞的时间顺序不满足')
+            issues.append(f'{aid}: 暖车完成、滑行和放飞的时间顺序不满足')
         if (abs(row.launch_move_start_min-taxi.start_min) > 1e-7
                 or abs(row.launch_move_end_min-taxi.end_min) > 1e-7):
             issues.append(f'{aid}: 排程滑行时间与实际轨迹不一致')
@@ -252,9 +269,50 @@ def departure_issues(plan, expected):
     return issues
 
 
+def _self_taxi_movement_issues(plan, t1, t2):
+    from .batch_audit import stationary_pose_matches
+
+    issues = []
+    for aid, row in plan.schedule.schedules.items():
+        recovery = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == 'recovery']
+        if (len(recovery) != 1 or len(recovery[0].poses) < 2 or recovery[0].length_m <= 1e-7
+                or recovery[0].duration_min <= 1e-7 or recovery[0].motion_model != 'taxi_forward'
+                or recovery[0].engine_on is not True or recovery[0].tractor_id is not None
+                or abs(recovery[0].end_min-row.recovery_end_min) > 1e-7):
+            issues.append(f'{aid}: 回收必须由发动机开启的前进滑行到实际停妥时刻')
+            continue
+        shutdown = [e for e in plan.batch_context.get('ground_engine_events', {}).get(aid, ())
+                    if e['kind'] == 'shutdown']
+        if (len(shutdown) != 1 or shutdown[0].get('site') != row.slot_id
+                or abs(shutdown[0]['start_min']-row.recovery_end_min) > 1e-7
+                or not stationary_pose_matches(plan,aid,recovery[0].poses[-1],
+                                               shutdown[0]['start_min'],shutdown[0]['end_min'])):
+            issues.append(f'{aid}: 必须在回收停妥位静止关车')
+    if t2 is None:
+        return issues
+
+    def in_support(start, end):
+        return (isinstance(start, (int, float)) and isinstance(end, (int, float))
+                and t1-1e-7 <= start <= end <= t2+1e-7)
+
+    for move in plan.movements.values():
+        if move.start_min < t1-1e-7 and move.duration_min > 1e-7 and move.kind not in {'landing','recovery'}:
+            issues.append(f'{move.aircraft_id}/{move.kind}: 回收阶段仅允许滑入回收位')
+        if ((move.motion_model == 'tow_reversible' or move.tractor_id is not None)
+                and not in_support(move.start_min, move.end_min)):
+            issues.append(f'{move.aircraft_id}/{move.kind}: 调运必须在全批保障阶段')
+    for track in plan.mobile_tracks:
+        if not in_support(track.get('startMin'),track.get('endMin')):
+            issues.append(f"{track.get('resourceID')}: 调运车轨迹必须在全批保障阶段")
+    for attach in plan.batch_context.get('tow_attachments', ()):
+        if not in_support(attach.get('start_min',attach.get('startMin')),attach.get('end_min',attach.get('endMin'))):
+            issues.append(f"{attach.get('resource_id',attach.get('resourceID'))}: 调运车挂接必须在全批保障阶段")
+    return issues
+
+
 def audit_optional(plan):
     """Rebuild gate readiness, operations and objective from the event stream."""
-    from .batch_audit import wing_state_at, launch_stands, stationary_pose_matches
+    from .batch_audit import _same_pose, wing_state_at, launch_stands, stationary_pose_matches
     from .simulator import DeckSimulatorV2
     from .static_deck import restricted_region
     from .parking_heading import allowed as pose_allowed
@@ -274,6 +332,12 @@ def audit_optional(plan):
         if scene.metadata.get(name) != expected.metadata.get(name):
             issues.append(f'{name}: 执行契约与来源输入重新编译不一致')
     raw = selected['source_payload']['baseData']['geometry'].get('static_schedule_v1', {})
+    ground_movement_policy = expected.metadata['static_schedule_v1'].get('ground_movement_policy')
+    self_taxi = ground_movement_policy == 'self_taxi_outside_support'
+    if scene.metadata['static_schedule_v1'].get('ground_movement_policy') != ground_movement_policy:
+        issues.append('ground_movement_policy: 执行契约与来源输入重新编译不一致')
+    if self_taxi and contract != CONTRACT:
+        issues.append('自行滑行流程要求当前静态执行契约')
     ready_ids = set(expected.metadata['static_ready_slot_ids'])
     if raw.get('parking_mode') == 'packed_forward':
         from .static_deck import _with_packed_slots
@@ -300,10 +364,10 @@ def audit_optional(plan):
         if any(s in expected.slot_by_id and math.hypot(expected.slot_by_id[s].pose.x-wing.pose.x,
                    expected.slot_by_id[s].pose.y-wing.pose.y)<1e-5 for s in unavailable):
             issues.append(f'{wing.aircraft_id}: 翼态转换使用不可用阵位')
-    stands = launch_stands(plan)
+    stands = launch_stands(plan, departure_kind='launch' if self_taxi else 'launch_tow')
     final_claim = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots', {})
     if set(stands) != set(rows) or stands != final_claim:
-        issues.append('final_slots: 声明起飞前站位与实际离场牵引起点不一致')
+        issues.append('final_slots: 声明起飞前站位与实际离场起点不一致')
     if contract in {RANKED_CONTRACT, CONTRACT}:
         issues.extend(departure_issues(plan, expected))
     elif set(stands) == set(rows):
@@ -346,8 +410,12 @@ def audit_optional(plan):
                    and m.kind in {'recovery','relocate','relocate_step'} and m.start_min<=t+1e-7):
                 return False
             frame, _ = simulator._batch_aircraft_frame(aid, t)
-            if frame.x is None or not any(pose_allowed(expected,Pose(frame.x,frame.y,frame.heading_deg),
-                    expected.slot_by_id[s].pose) for s in ready_ids):
+            if frame.x is None:
+                return False
+            pose = Pose(frame.x,frame.y,frame.heading_deg)
+            at_ready_stand = (any(_same_pose(pose,expected.slot_by_id[s].pose) for s in ready_ids) if self_taxi
+                              else any(pose_allowed(expected,pose,expected.slot_by_id[s].pose) for s in ready_ids))
+            if not at_ready_stand:
                 return False
         return True
 
@@ -378,6 +446,8 @@ def audit_optional(plan):
     if t2 is not None and any(m.kind not in {'launch_tow','launch'} and m.start_min>=t2-1e-7
                              and m.duration_min>1e-7 for m in plan.movements.values()):
         issues.append('T2 后的非离场移动使准备条件失效')
+    if self_taxi:
+        issues.extend(_self_taxi_movement_issues(plan,t1,t2))
     region = restricted_region(scene)
     if region is not None:
         from .batch_solver import _sweep

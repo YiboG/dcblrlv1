@@ -19,6 +19,7 @@ from functools import partial
 from itertools import product
 
 from .allocator import AircraftSchedule
+from .batch_audit import _same_pose
 from .batch_rl import _earliest_calendar_slot, _within_availability_window
 from .batch_solver import GAP, _allocation, _networks, _recovery_handoff, _sweep
 from .clearance import build_clearance_report
@@ -344,6 +345,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         raise ValueError('static_deck_rl_v1 requires an explicit v4 branch checkpoint')
     solver_name='static_deck_rl_v1' if require_branch_policy else 'static_deck_v1'
     spec = scene.metadata['static_schedule_v1']
+    self_taxi = spec.get('ground_movement_policy') == 'self_taxi_outside_support'
     if spec.get('parking_mode') == 'packed_forward' and len(scene.fleet) <= 12:
         raise ValueError('packed_forward 自由回收仅允许超过 12 架的机队')
     stats = Counter()
@@ -401,6 +403,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     warm_sites = [s for s in scene.slots if s.id not in unavailable and s.id in declared_warm_sites(scene)]
     if not warm_sites:
         raise ValueError('没有可用的开车暖车位置')
+    warm_ids = {site.id for site in warm_sites}
+    if self_taxi:
+        available_ready = (warm_ids & set(scene.metadata['static_ready_slot_ids'])) - set(scene.deck_slot_ids)
+        if len(available_ready) < len(ids):
+            raise ValueError(f'全批离场就绪需要 {len(ids)} 个独占暖机位，只有 {len(available_ready)} 个可用')
     sequence = departure_order(scene)
     order_index = {aid: index for index, aid in enumerate(sequence)}
     levels = stand_levels(scene)
@@ -894,10 +901,14 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         target_nose = nose(aid,result.poses[0])
         options = []
         for rid,(position,free,speed) in st.tugs.items():
+            if self_taxi:
+                free = max(free, st.t1)
             travel = math.hypot(position.x-target_nose.x,position.y-target_nose.y)/(speed*60)
             options.append((max(desired,st.clock,free+travel),rid,travel))
         begin,rid,travel = min(options)
         position,free,speed = st.tugs[rid]
+        if self_taxi:
+            free = max(free, st.t1)
         if travel>1e-9:
             st.mobile.append(dict(resourceID=rid,kind='empty',startMin=free,endMin=free+travel,
                                   poses=[list(pose_key(position)),list(pose_key(target_nose))]))
@@ -1166,7 +1177,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 occupied = {sid for other,sid in state.positions.items()
                             if other!=aid and other in state.world}
                 available = [site for site in warm_sites if site.id not in occupied
-                             and scene.aircraft_type(aid).name in site.supported_types]
+                             and scene.aircraft_type(aid).name in site.supported_types
+                             and (not self_taxi or site.id == state.positions[aid])]
                 available.sort(key=lambda site:(math.hypot(p.x-site.pose.x,p.y-site.pose.y)
                                +math.hypot(site.pose.x-runway.entry_pose.x,site.pose.y-runway.entry_pose.y),site.id))
                 for warm_site in available:
@@ -1181,15 +1193,21 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                         continue
                     if not engine_path_clear(aid,(warm_site.pose,),state.world):
                         continue
-                    tow_result = route(aid,p,warm_site.pose,state.world,form)
-                    if tow_result is None:
-                        continue
+                    if self_taxi:
+                        if not _same_pose(p, warm_site.pose):
+                            continue
+                    else:
+                        tow_result = route(aid,p,warm_site.pose,state.world,form)
+                        if tow_result is None:
+                            continue
                     taxi_result = launch_path(aid,warm_site.pose,runway,state.world)
                     if taxi_result is None:
                         continue
                     candidate = copy.deepcopy(state)
-                    _,end = dispatch(candidate,aid,tow_result,max(candidate.clock,candidate.t2),'launch_tow',
-                                     slot_node(candidate.positions[aid]),slot_node(warm_site.id),form)
+                    end = max(candidate.clock,candidate.t2)
+                    if not self_taxi:
+                        _,end = dispatch(candidate,aid,tow_result,end,'launch_tow',
+                                         slot_node(candidate.positions[aid]),slot_node(warm_site.id),form)
                     release = scene.aircraft_by_id[aid].takeoff_time_min or 0.
                     warm_begin = max(end,release-3.-taxi_result.duration_min)
                     warm_end = warm_begin+3.
@@ -1219,7 +1237,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         others = [_buffered_outline(scene, scene.aircraft_type(a).name, p, f, 0., stats=cache_stats)
                   for a, (p, f) in st.world.items() if a != aid]
         definition = scene.aircraft_type(aid)
-        for pose in poses_by_site[site.id]:
+        poses = (site.pose,) if self_taxi and site.id in warm_ids else poses_by_site[site.id]
+        for pose in poses:
             check()
             if (kind != 'recover' and math.hypot(pose.x-start.x, pose.y-start.y) < 1e-7
                     and abs((pose.heading_deg-start.heading_deg+180.) % 360.-180.) < 1e-7):
@@ -1259,8 +1278,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 result.append(Candidate('fold' if target=='folded' else 'unfold',aid,st.positions[aid],target,cap['duration_min']))
             if st.t1 is not None and aid not in st.served and st.positions[aid] in supports[aid]:
                 result.append(Candidate('serve',aid,st.positions[aid],estimated_min=sum(rules.duration(j,scene.aircraft_by_id[aid]) for j in scene.aircraft_by_id[aid].tasks)))
+            if self_taxi and st.t1 is None:
+                continue
             for site in scene.compatible_slots(aid):
-                if site.id in unavailable or (site.id in taken and site.id != st.positions[aid]) or 'launch_staging' in site.roles:
+                if site.id in unavailable or (site.id in taken and site.id != st.positions[aid]):
+                    continue
+                if 'launch_staging' in site.roles and not (self_taxi and site.id in warm_ids):
                     continue
                 if st.t1 is not None and aid not in st.served and site.id in supports[aid]:
                     kind='transfer'
@@ -1309,7 +1332,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         if c.kind=='recover':
             plane=scene.aircraft_by_id[aid]
             stats['recovery_attempt_'+aid]+=1
-            result=route(aid,entry,target_pose,st.world,'unfolded',candidate_guide(c))
+            result=route(aid,entry,target_pose,st.world,'unfolded',candidate_guide(c),forward=self_taxi)
             if result is None:return None
             if not spec.get('recovery_rollout_exempt',True) and region is not None and _sweep(scene,plane.type_name,result.poses,form='unfolded',margin=0.).intersects(region):
                 stats['restricted_recovery_rejections']+=1
@@ -1317,8 +1340,17 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             previous=st.rows[ids[st.recovered-1]].recovery_start_min if st.recovered else -math.inf
             begin=max(st.clock,plane.arrival_time_min,previous+scene.recovery_interval_min)
             st.moves[f'landing:{aid}']=PlannedMovement(aid,'landing',begin,begin,(entry,),0.,('recovery_entry','recovery_entry'),None,'unfolded','taxi_forward',True)
-            st.events[aid]=[asdict(EngineAction('shutdown',begin,begin+1.,site.id))]
-            _,end=dispatch(st,aid,result,begin+1.+GAP,'recovery','recovery_entry',slot_node(site.id),'unfolded')
+            if self_taxi:
+                if result.length_m <= 1e-7 or result.duration_min <= 1e-7:
+                    return None
+                end = begin + result.duration_min
+                st.moves[f'recovery:{aid}'] = PlannedMovement(
+                    aid,'recovery',begin,end,result.poses,result.length_m,
+                    ('recovery_entry',slot_node(site.id)),None,'unfolded','taxi_forward',True)
+                st.events[aid] = [asdict(EngineAction('shutdown',end,end+1.,site.id))]
+            else:
+                st.events[aid]=[asdict(EngineAction('shutdown',begin,begin+1.,site.id))]
+                _,end=dispatch(st,aid,result,begin+1.+GAP,'recovery','recovery_entry',slot_node(site.id),'unfolded')
             st.rows[aid]=AircraftSchedule(aid,site.id,'',begin,end,{}, {},end+1.,None,None,None,None,end+1.)
             st.world[aid]=result.poses[-1],'unfolded';st.positions[aid]=site.id;st.parking[aid]=site.id
             st.busy[aid]=end+1.;st.clock=max(st.clock,end+1.+GAP);st.recovered+=1
@@ -1718,16 +1750,17 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                         else st.world[c.aircraft])
             if diagnostics and not probe_mode:
                 diagnostics.checkpoint('prewarm_batch',st)
+            pool_candidates = [c for c in batch if not (self_taxi and c.kind == 'recover')]
             prewarm([(c.aircraft,source(c)[0],_target_pose(scene,c),
-                      st.world,source(c)[1],candidate_guide(c)) for c in batch], batch)
+                      st.world,source(c)[1],candidate_guide(c)) for c in pool_candidates], pool_candidates)
             for c in batch:
                 yield checkpoint('path_candidate', st, candidate=c)
                 if not eligible(c):
                     stats['target_site_limit_pruned']+=1
                     continue
                 start,form=source(c)
-                if route(c.aircraft,start,_target_pose(scene,c),
-                         st.world,form,candidate_guide(c)) is not None:
+                if route(c.aircraft,start,_target_pose(scene,c),st.world,form,candidate_guide(c),
+                         forward=self_taxi and c.kind == 'recover') is not None:
                     yield c
                 else:
                     stats['construction_path_unknown']+=1
@@ -1896,6 +1929,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                         abs((c.heading_deg-nominal+180.)%360.-180.),c.estimated_min)
             return (2 if c.kind=='wait' else 3,(),c.aircraft,0.)
         choices.sort(key=final_priority)
+        improving_moves = [c for c in choices if c.kind=='aside'
+                           and c.target!=st.positions[c.aircraft] and rank_after[id(c)]<current_rank]
+        improving_moves.sort(key=lambda c:(rank_after[id(c)],c.aircraft,c.estimated_min))
+        waits = [c for c in choices if c.kind=='wait']
+        primary_ids = {id(c) for c in improving_moves+waits}
         def stages():
             if ordered_stands(scene,st.positions):
                 folded = {aid for aid in ids if st.world[aid][1]=='folded'}
@@ -1916,7 +1954,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                             diagnostics.write('departure_frontier',frontier=best)
                         yield 'departure_frontier',focused
                     retained = {id(c) for c in focused}
-                    yield 'ordered',[c for c in choices if id(c) not in retained]
+                    # Equal-rank shifts must not take the place of an event wait.
+                    yield 'progress',[c for c in improving_moves if id(c) not in retained]
+                    yield 'wait',waits
+                    yield 'ordered',[c for c in choices if id(c) not in retained | primary_ids]
                     return
                 unfolds = [c for c in choices if c.kind=='unfold']
                 yield 'unfold',unfolds
@@ -1935,11 +1976,6 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 retained = {id(c) for c in unfolds+releases}
                 yield 'fallback',[c for c in choices if id(c) not in retained]
                 return
-            improving_moves = [c for c in choices if c.kind=='aside'
-                               and c.target!=st.positions[c.aircraft] and rank_after[id(c)]<current_rank]
-            improving_moves.sort(key=lambda c:(rank_after[id(c)],c.aircraft,c.estimated_min))
-            waits = [c for c in choices if c.kind=='wait']
-            primary_ids = {id(c) for c in improving_moves+waits}
             fallback = [c for c in choices if id(c) not in primary_ids]
             yield 'progress',improving_moves
             yield 'wait',waits

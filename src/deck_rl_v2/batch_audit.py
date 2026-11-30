@@ -88,11 +88,11 @@ def _nose(scene, aid, pose):
     return Pose(pose.x + offset * math.cos(theta), pose.y + offset * math.sin(theta), pose.heading_deg)
 
 
-def launch_stands(plan):
-    """Rebuild pre-launch stands from actual launch-tow origins."""
+def launch_stands(plan, *, departure_kind='launch_tow'):
+    """Rebuild pre-launch stands from actual departure movement origins."""
     stands = {}
     for aid in plan.schedule.schedules:
-        moves = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == 'launch_tow']
+        moves = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == departure_kind]
         if len(moves) != 1 or not moves[0].poses:
             continue
         move = moves[0]
