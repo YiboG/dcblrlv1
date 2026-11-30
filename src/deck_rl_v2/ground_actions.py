@@ -10,6 +10,9 @@ from shapely.geometry import box
 from .geometry import aircraft_polygon
 
 
+DEFAULT_REAR_DISTANCE_M = 20.
+
+
 @dataclass(frozen=True)
 class EngineAction:
     kind: str
@@ -18,15 +21,20 @@ class EngineAction:
     site: str | None = None
 
 
-def rear_clearance(aircraft_type, pose, *, wing_form='unfolded', distance_m=20., from_center=False):
+def rear_clearance(aircraft_type, pose, *, wing_form='unfolded', distance_m=DEFAULT_REAR_DISTANCE_M, from_center=False):
     """The protected rectangle begins at the current tail, at fixed folded width."""
     from deck_rl.domain import Pose
 
     tail = (0. if from_center else
             aircraft_polygon(aircraft_type, Pose(0., 0., 0.), form=wing_form).bounds[0])
     half_width = aircraft_type.outline_width_for('folded') / 2.
+    return _rear_rectangle(tail, half_width, distance_m, pose.x, pose.y, pose.heading_deg)
+
+
+@lru_cache(maxsize=2048)
+def _rear_rectangle(tail, half_width, distance_m, x, y, heading):
     region = box(tail - distance_m, -half_width, tail, half_width)
-    return translate(rotate(region, pose.heading_deg, origin=(0., 0.)), pose.x, pose.y)
+    return translate(rotate(region, heading, origin=(0., 0.)), x, y)
 
 
 EPS = 1e-8
@@ -45,6 +53,48 @@ def swept_outline(left, right, outline):
     radius = max(math.hypot(x-pa.x, y-pa.y) for x,y in a.exterior.coords)
     angle = math.radians(abs((pb.heading_deg-pa.heading_deg+180)%360-180))
     return a.union(b).convex_hull.buffer(radius*(1-math.cos(angle*.5)) + EPS)
+
+
+def _centered_rear_radius(aircraft_type):
+    return math.hypot(DEFAULT_REAR_DISTANCE_M, aircraft_type.outline_width_for('folded') / 2)
+
+
+def centered_rear_parking_core(aircraft_type, pose):
+    """Interior shared by endpoints within the parking and heading tolerances."""
+    # Allow 1 mm of translation and 1 microradian of rotation, both larger than
+    # the parking-centre (1e-5 m) and connector-heading (1e-7 rad) tolerances.
+    inset = .001 + _centered_rear_radius(aircraft_type) * 1e-6
+    return rear_clearance(aircraft_type, pose, from_center=True).buffer(-inset)
+
+
+def centered_rear_path_clear(aircraft_type, poses, obstacles):
+    """Test the same continuous rear sweeps, constructing only those near an obstacle."""
+    radius = _centered_rear_radius(aircraft_type)
+    obstacles_with_bounds = [(obstacle, obstacle.bounds) for obstacle in obstacles]
+
+    def outline(pose, form):
+        return rear_clearance(aircraft_type, pose, wing_form=form, from_center=True)
+
+    previous = poses[0]
+    for current in poses[1:] or (previous,):
+        angle = math.radians(abs((current.heading_deg - previous.heading_deg + 180) % 360 - 180))
+        # Endpoint hull fits within one radius of the centre segment. Include the
+        # rotational padding used by swept_outline and round the box outwards.
+        reach = radius + radius * (1 - math.cos(angle * .5)) + 2 * EPS
+        min_x = math.nextafter(min(previous.x, current.x) - reach, -math.inf)
+        max_x = math.nextafter(max(previous.x, current.x) + reach, math.inf)
+        min_y = math.nextafter(min(previous.y, current.y) - reach, -math.inf)
+        max_y = math.nextafter(max(previous.y, current.y) + reach, math.inf)
+        sweep = None
+        for obstacle, (left, bottom, right, top) in obstacles_with_bounds:
+            if right < min_x or top < min_y or left > max_x or bottom > max_y:
+                continue
+            if sweep is None:
+                sweep = swept_outline((previous, 'unfolded'), (current, 'unfolded'), outline)
+            if sweep.intersects(obstacle):
+                return False
+        previous = current
+    return True
 
 
 def engine_intervals(enter_min, leave_min, actions, warm_sites):

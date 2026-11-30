@@ -9,13 +9,17 @@ def recovery_boundary_x(scene):
     return next(point.pose.x for point in scene.keypoints if point.id == "recovery_entry")
 
 
+def right_of_recovery_entry(scene, pose):
+    return pose.x > recovery_boundary_x(scene)
+
+
 def recovery_parking_allowed(scene, pose, *, free=False):
     if not (not free or free_recovery_parking_allowed(scene)):
         return False
     spec = scene.metadata.get("static_schedule_v1")
     if spec is not None:
-        # The static-schedule profile replaces the legacy forward-of-entry boundary
-        # with its declared forbidden region only.
+        if spec.get("recovery_right_of_entry") and not right_of_recovery_entry(scene, pose):
+            return False
         from shapely.geometry import Point
 
         from .static_deck import restricted_region

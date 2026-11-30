@@ -24,14 +24,16 @@ from .batch_rl import _earliest_calendar_slot, _within_availability_window
 from .batch_solver import GAP, _allocation, _networks, _recovery_handoff, _sweep
 from .clearance import build_clearance_report
 from .geometry import aircraft_polygon, island_polygon, deck_polygon
-from .ground_actions import EngineAction, audit_ground_engine_states, audit_rear_sweeps, declared_warm_sites, rear_clearance, swept_outline
+from .ground_actions import (EngineAction, audit_ground_engine_states, audit_rear_sweeps,
+                             centered_rear_parking_core, centered_rear_path_clear,
+                             declared_warm_sites, rear_clearance)
 from .mission import MissionPlan, PlannedMovement, WingTask, PlanBuildFailure, diagnostic_plan
 from .path_network import PathResult, build_takeoff_track, slot_node
 from .parking_heading import candidates as parking_poses, policy as parking_policy
 from .pipeline import ScenarioReport, audit_plan
 from .static_contract import (CONTRACT, OBJECTIVE, WINGS, prepare, transition_clear, metrics,
                               objective_key, departure_order, stand_levels, ordered_stands)
-from .recovery_parking import is_free_recovery_site
+from .recovery_parking import is_free_recovery_site, right_of_recovery_entry
 from .static_deck import _query_observation_counts
 from .run_timing import phase, timed
 
@@ -414,6 +416,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     supports = {aid:{s.id for s in _service_sites(scene, scene.aircraft_by_id[aid])} for aid in ids}
     support_ids = set().union(*supports.values())
     entry, _ = _recovery_handoff(scene)
+    recovery_sites = {
+        site.id for site in scene.slots
+        if site.id not in unavailable and 'launch_staging' not in site.roles
+        and (spec.get('parking_mode') != 'packed_forward' or site.id.startswith('__free_recovery__:PK'))
+        and (not spec.get('recovery_right_of_entry') or right_of_recovery_entry(scene, site.pose))
+    }
     poses_by_site = {s.id: parking_poses(scene, s.pose) for s in scene.slots}
     deck, island = deck_polygon(scene), island_polygon(scene)
     planners = {}
@@ -708,6 +716,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             cache_stats['query_hits'] += 1
             if request: diagnostics.consumed(request,query_cache[key],'cache',task=diagnostics.sources.get(key))
             return query_cache[key]
+        if forward and aid not in world:
+            # The arriving aircraft must end at this parking pose in this world.
+            # A blocked interior rules out every approach; boundary cases go to RRT.
+            core = centered_rear_parking_core(scene.aircraft_type(aid), end)
+            if any(core.intersects(obstacle) for obstacle in engine_obstacles(aid, world)):
+                cache_stats['recovery_endpoint_rear_blocked'] += 1
+                if request:
+                    diagnostics.consumed(request, None, 'endpoint_check', reason='endpoint_rear_blocked')
+                return None
         for superset, answer in dominance[base]:
             if superset >= obs:
                 cache_stats['subset_hits'] += 1
@@ -838,19 +855,14 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         # Attempts are generation-bound UNKNOWN; other layouts/allowances may retry.
         return answer
 
-    def engine_path_clear(aid, poses, world):
-        definition = scene.aircraft_type(aid)
+    def engine_obstacles(aid, world):
         obstacles = [aircraft_polygon(scene.aircraft_type(other), pose, form=form)
                      for other, (pose, form) in world.items() if other != aid]
         obstacles.append(island_polygon(scene))
-        outline = partial(rear_clearance, definition, wing_form='unfolded', from_center=True)
-        pairs = zip(poses, poses[1:]) if len(poses) > 1 else [(poses[0], poses[0])]
-        for left, right in pairs:
-            plume = swept_outline((left, 'unfolded'), (right, 'unfolded'),
-                                  lambda pose, form: outline(pose))
-            if any(plume.intersects(obstacle) for obstacle in obstacles):
-                return False
-        return True
+        return obstacles
+
+    def engine_path_clear(aid, poses, world):
+        return centered_rear_path_clear(scene.aircraft_type(aid), poses, engine_obstacles(aid, world))
 
     def launch_path(aid, start, runway, world):
         from deck_rl.domain import Pose
@@ -1261,9 +1273,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         if st.recovered<len(fleet):
             plane=fleet[st.recovered]
             for site in scene.compatible_slots(plane.id):
-                if site.id in unavailable or site.id in taken or 'launch_staging' in site.roles:
-                    continue
-                if spec.get('parking_mode') == 'packed_forward' and not site.id.startswith('__free_recovery__:PK'):
+                if site.id not in recovery_sites or site.id in taken:
                     continue
                 result.extend(placements(st,plane.id,site,'recover','unfolded',entry,region))
         if recovery_only:
@@ -1686,9 +1696,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 finally:
                     construction['capacity_component_microseconds'] += round((time.perf_counter()-before)*1e6)
                 for site in scene.compatible_slots(plane.id):
-                    if site.id in occupied or site.id in unavailable or 'launch_staging' in site.roles:
-                        continue
-                    if spec.get('parking_mode')=='packed_forward' and not site.id.startswith('__free_recovery__:PK'):
+                    if site.id not in recovery_sites or site.id in occupied:
                         continue
                     if disconnected or (component is not None and not component.covers(Point(site.pose.x,site.pose.y))):
                         construction['capacity_connectivity_edges_pruned'] += 1

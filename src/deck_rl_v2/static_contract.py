@@ -316,6 +316,7 @@ def audit_optional(plan):
     from .simulator import DeckSimulatorV2
     from .static_deck import restricted_region
     from .parking_heading import allowed as pose_allowed
+    from .recovery_parking import right_of_recovery_entry
     from deck_rl.domain import Pose
     scene = plan.scenario
     rows = plan.schedule.schedules
@@ -336,6 +337,9 @@ def audit_optional(plan):
     self_taxi = ground_movement_policy == 'self_taxi_outside_support'
     if scene.metadata['static_schedule_v1'].get('ground_movement_policy') != ground_movement_policy:
         issues.append('ground_movement_policy: 执行契约与来源输入重新编译不一致')
+    recovery_right_of_entry = expected.metadata['static_schedule_v1'].get('recovery_right_of_entry')
+    if scene.metadata['static_schedule_v1'].get('recovery_right_of_entry') != recovery_right_of_entry:
+        issues.append('recovery_right_of_entry: 执行契约与来源输入重新编译不一致')
     if self_taxi and contract != CONTRACT:
         issues.append('自行滑行流程要求当前静态执行契约')
     ready_ids = set(expected.metadata['static_ready_slot_ids'])
@@ -356,10 +360,17 @@ def audit_optional(plan):
             issues.append(f'{aid}: packed_forward 回收未使用前挤位置')
         if row.slot_id in unavailable or row.launch_slot_id in unavailable:
             issues.append(f'{aid}: 停放/起飞使用不可用阵位')
+        if recovery_right_of_entry:
+            site = expected.slot_by_id.get(row.slot_id)
+            if site is None or not right_of_recovery_entry(expected, site.pose):
+                issues.append(f'{aid}: 回收位中心必须在来源回收点右侧')
     for move in plan.movements.values():
         endpoints = (move.node_ids[0], move.node_ids[-1]) if move.node_ids else ()
         if any(node.removeprefix('slot:') in unavailable for node in endpoints):
             issues.append(f'{move.aircraft_id}/{move.kind}: 实际移动使用不可用阵位')
+        if (recovery_right_of_entry and move.kind == 'recovery'
+                and (not move.poses or not right_of_recovery_entry(expected, move.poses[-1]))):
+            issues.append(f'{move.aircraft_id}: 实际回收终点必须在来源回收点右侧')
     for wing in plan.wing_tasks:
         if any(s in expected.slot_by_id and math.hypot(expected.slot_by_id[s].pose.x-wing.pose.x,
                    expected.slot_by_id[s].pose.y-wing.pose.y)<1e-5 for s in unavailable):

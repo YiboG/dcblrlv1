@@ -609,6 +609,9 @@ def layout_to_scenario_dict(
         }
         if parking_mode:
             static_profile['parking_mode'] = parking_mode
+        if 'recovery_right_of_entry' in raw_static:
+            static_profile['recovery_right_of_entry'] = _flag(
+                raw_static['recovery_right_of_entry'], f'{field}.recovery_right_of_entry')
         if 'ground_movement_policy' in raw_static:
             ground_movement_policy = raw_static['ground_movement_policy']
             if ground_movement_policy != 'self_taxi_outside_support':
