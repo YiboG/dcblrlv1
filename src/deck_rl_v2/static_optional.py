@@ -38,6 +38,56 @@ from .static_deck import _query_observation_counts
 from .run_timing import phase, timed
 
 
+class _RecoveryBandit:
+    """A small online model for the cost of advancing one recovery prefix."""
+    def __init__(self, fleet_size, entry_heading, query_seconds):
+        self.fleet_size = fleet_size
+        self.entry_heading = entry_heading
+        self.query_seconds = query_seconds
+        self.counts = Counter()
+        self.rewards = Counter()
+        self.metrics = Counter()
+
+    def group(self, candidate, recovered):
+        turn = abs((candidate.heading_deg-self.entry_heading+180.) % 360.-180.)
+        return recovered * 2 >= self.fleet_size, turn >= 90.
+
+    def rank(self, candidates, order, recovered):
+        before = time.perf_counter()
+        leading, targets = [], set()
+        for index in order[:3]:
+            target = candidates[index].target
+            if target in targets:
+                break
+            targets.add(target)
+            leading.append(index)
+        groups = [self.group(candidates[index], recovered) for index in leading]
+        self.metrics['decisions'] += 1
+        if groups and sum(self.counts[groups[0][0], turn] for turn in (False, True)) >= 2:
+            # Two neutral pseudo-observations and a rank penalty preserve the heuristic at low evidence.
+            scores = [self.rewards[group] / (self.counts[group] + 2) - rank * .10
+                      for rank, group in enumerate(groups)]
+            ranked = sorted(range(len(leading)), key=lambda rank: -scores[rank])
+            new_leading = [leading[rank] for rank in ranked]
+            if new_leading != leading:
+                self.metrics['reordered'] += 1
+                order[:len(leading)] = new_leading
+        self.metrics['ranking_seconds'] += time.perf_counter()-before
+
+    def observe(self, candidate, recovered, observation, advanced):
+        elapsed, allowance, outcome, within_budget = observation
+        if (advanced is None or allowance + 1e-6 < self.query_seconds
+                or outcome not in {'path_found', 'local_timeout', 'iterations_exhausted'}):
+            self.metrics['censored'] += 1
+            return
+        group = self.group(candidate, recovered)
+        advanced = advanced and within_budget
+        self.counts[group] += 1
+        self.rewards[group] += float(advanced) - min(elapsed / allowance, 1.)
+        self.metrics['feedback_updates'] += 1
+        self.metrics['advanced'] += int(advanced)
+
+
 class _LayoutProgress:
     """A first-solution search slice; only physical high-water progress renews idle time."""
     def __init__(self, now, seconds, idle_seconds):
@@ -335,16 +385,16 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                              _buffered_outline, _topological,
                              _service_sites, _catalog_cache_identity, _unavailable_site_ids,
                              _disk_connected, _inscribed_radius, _worker_count, _worker_plan)
-    from .static_branch import Candidate, CANDIDATE_CONTRACT, SEARCH_CONTRACT, features, validate_order, level_capacity_penalty, final_action_priority, heading_coverage_order
+    from .static_branch import (Candidate, CANDIDATE_CONTRACT, CHECKPOINT_VERSION, SEARCH_CONTRACT,
+                                features, final_action_priority, heading_coverage_order,
+                                level_capacity_penalty, validate_order)
     entered = time.perf_counter()
     scene = prepare(scene)
-    # v1 observations omit wings, ongoing jobs and recovery progress. Explicitly
-    # reject them rather than silently scoring the new action space as v1.
     scorer = policy
-    if scorer is not None and getattr(scorer,'static_branch_policy_schema_version',None)!=4:
-        raise ValueError('static_deck_rl_v1: 旧策略不兼容自由朝向候选；需要重新训练匹配新动作/状态的 v4 检查点')
+    if scorer is not None and getattr(scorer,'static_branch_policy_schema_version',None)!=CHECKPOINT_VERSION:
+        raise ValueError(f'static_deck_rl_v1: 需要与当前观测匹配的 v{CHECKPOINT_VERSION} 检查点')
     if require_branch_policy and scorer is None:
-        raise ValueError('static_deck_rl_v1 requires an explicit v4 branch checkpoint')
+        raise ValueError(f'static_deck_rl_v1 requires an explicit v{CHECKPOINT_VERSION} branch checkpoint')
     solver_name='static_deck_rl_v1' if require_branch_policy else 'static_deck_v1'
     spec = scene.metadata['static_schedule_v1']
     self_taxi = spec.get('ground_movement_policy') == 'self_taxi_outside_support'
@@ -709,7 +759,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             cache_stats['pool_attempt_started'] += 1
         pool_batches += 1
 
-    def route(aid, start, end, world, form, guide=(), *, forward=False):
+    def route(aid, start, end, world, form, guide=(), *, forward=False, path_observation=None):
         nonlocal pool_wait
         check()
         cache_stats['query_consumed'] += 1
@@ -831,10 +881,14 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         start_attempt(identity,actual_allowance)
         trace = diagnostics.task(key,identity=identity,allowance=actual_allowance) if request else None
         answer = None
+        planner_started = time.perf_counter()
         try:
-            answer = planners[planner_key].plan_between(start,end,obstacles=shapes,guide=guide,
-                extra_clear=(lambda poses: engine_path_clear(aid, poses, world)) if forward else None,
-                deadline=until)
+            try:
+                answer = planners[planner_key].plan_between(start,end,obstacles=shapes,guide=guide,
+                    extra_clear=(lambda poses: engine_path_clear(aid, poses, world)) if forward else None,
+                    deadline=until)
+            finally:
+                planner_ended = time.perf_counter()
         except TimeoutError:
             remember_attempt(identity,actual_allowance,getattr(planners[planner_key], 'last_query_observation', None))
             if request: diagnostics.consumed(request,None,'sync_timeout',
@@ -844,12 +898,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             cache_stats['query_unknown'] += 1
             return None
         finally:
+            elapsed = planner_ended-planner_started
+            observation = planners[planner_key].last_query_observation
+            outcome = (observation or {}).get('outcome','unknown')
             cache_stats['path_microseconds'] += round((time.perf_counter()-before)*1e6)
-            cache_stats.update(_query_observation_counts(
-                getattr(planners[planner_key], 'last_query_observation', None)))
-            if trace: diagnostics.result(trace,answer,
-                (planners[planner_key].last_query_observation or {}).get('outcome','unknown'),
-                evidence=dict(receipt='sync_planner_return_or_exception'))
+            cache_stats.update(_query_observation_counts(observation))
+            if path_observation is not None:
+                path_observation.append((elapsed, actual_allowance, outcome, planner_ended <= until))
+            if trace: diagnostics.result(trace,answer,outcome,
+                evidence=dict(receipt='sync_planner_return_or_exception',planner_seconds=elapsed))
         if request: diagnostics.consumed(request,answer,'sync',task=trace['id'],
             reason=(planners[planner_key].last_query_observation or {}).get('outcome','unknown'))
         check()
@@ -1439,6 +1496,14 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         index_by_object = {id(candidate):index for index,candidate in enumerate(candidates)}
         order = [index_by_object[id(candidate)]
                  for candidate in heading_coverage_order([candidates[index] for index in order])]
+        if phase == 'construct_recover' and scorer is None and not probe_mode and incumbent.report is None:
+            leading = order[:3] if diagnostics else None
+            if bandit is not None:
+                bandit.rank(candidates, order, st.recovered)
+            if diagnostics:
+                diagnostics.write('recovery_candidate_order', recovered=st.recovered,
+                    heuristic=[candidates[i].identity for i in leading],
+                    ordered=[candidates[i].identity for i in order[:3]])
         check()
         stats['full_candidates'] += len(candidates)
         stats['decisions_'+phase] += 1
@@ -1636,6 +1701,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     construct_mode = os.environ.get('STATIC_DECK_CONSTRUCT') or 'improve'
     if construct_mode not in {'first', 'only', 'improve', 'off'}:
         raise ValueError('STATIC_DECK_CONSTRUCT 必须是 first / only / improve / off')
+    bandit = (_RecoveryBandit(len(fleet), entry.heading_deg, local_seconds['query'])
+              if os.environ.get('STATIC_DECK_RECOVERY_BANDIT') == '1'
+              and self_taxi and scorer is None and construct_mode in {'first', 'only'}
+              else None)
     improving = construct_mode == 'improve'
     layout_cap = int(os.environ.get('STATIC_DECK_LAYOUT_CAP') or (400 if improving else 40))
     chain_cap = int(os.environ.get('STATIC_DECK_CHAIN_NODES') or (20000 if improving else 4000))
@@ -1758,12 +1827,13 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         finally:
             construction['capacity_precheck_microseconds'] += round((time.perf_counter()-began)*1e6)
 
-    def validated_paths(st, ordered, *, targets, site_limit, prefix_check=None):
-        for item in path_steps(st,ordered,targets=targets,site_limit=site_limit,prefix_check=prefix_check):
+    def validated_paths(st, ordered, *, targets, site_limit, prefix_check=None, path_feedback=None):
+        for item in path_steps(st,ordered,targets=targets,site_limit=site_limit,prefix_check=prefix_check,
+                               path_feedback=path_feedback):
             if isinstance(item,Candidate):
                 yield item
 
-    def path_steps(st, ordered, *, targets, site_limit, prefix_check=None):
+    def path_steps(st, ordered, *, targets, site_limit, prefix_check=None, path_feedback=None):
         # Bounded preheat follows ranking. Unknown paths do not consume the
         # per-owner successful-target cap or turn into infeasibility proofs.
         batch_size=max(1,pool_workers)
@@ -1790,8 +1860,16 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     stats['target_site_limit_pruned']+=1
                     continue
                 start,form=source(c)
-                if route(c.aircraft,start,_target_pose(scene,c),st.world,form,candidate_guide(c),
-                         forward=self_taxi and c.kind == 'recover') is not None:
+                observation = [] if path_feedback is not None else None
+                has_path = None
+                try:
+                    has_path = route(c.aircraft,start,_target_pose(scene,c),st.world,form,candidate_guide(c),
+                                     forward=self_taxi and c.kind == 'recover',
+                                     path_observation=observation) is not None
+                finally:
+                    if observation:
+                        path_feedback(c, observation[0], has_path)
+                if has_path:
                     yield c
                 else:
                     stats['construction_path_unknown']+=1
@@ -2213,13 +2291,32 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         plane=fleet[index]
         candidates=parking_candidates(st,plane)
         construction['recovery_decisions_'+plane.id]+=1
+        learning = bandit is not None and incumbent.report is None and not probe_mode
+        pending_observation = None
+        def path_feedback(candidate, observation, has_path):
+            nonlocal pending_observation
+            if incumbent.report is not None:
+                return
+            if has_path:
+                pending_observation = observation
+            else:
+                bandit.observe(candidate, st.recovered, observation, has_path)
+
+        def prefix_feedback(candidate, advanced):
+            nonlocal pending_observation
+            if pending_observation is not None:
+                bandit.observe(candidate, st.recovered, pending_observation, advanced)
+                pending_observation = None
+
         def resume(child,c,event):
             if selected(child,c,index,event) is None:
+                prefix_feedback(c, False)
                 construction['parking_route_failures']+=1;return False
             move=child.moves[f'recovery:{plane.id}']
             swept=_sweep(scene,plane.type_name,move.poses,margin=0.,form='unfolded')
             if any(swept.intersects(aircraft_polygon(scene.aircraft_type(a),p,form=f).buffer(scene.clearance_m-1e-9))
                    for a,(p,f) in st.world.items()):
+                prefix_feedback(c, False)
                 construction['recovery_sweep_rejected_'+plane.id]+=1
                 return False
             if exit_prune and c.target not in supports[plane.id]:
@@ -2252,6 +2349,9 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                         construction['exit_unknown_deferred']+=1
             with local_budget('recovery') as scope:
                 try:
+                    if pending_observation is not None:
+                        check()
+                        prefix_feedback(c, True)
                     return park(index+1,child)
                 except LocalBudgetExpired as error:
                     if error.scope is not scope:
@@ -2263,11 +2363,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         event,ordered=decision(st,candidates,'construct_recover',index,resume,park_index=index)
         admitted=0;targets=defaultdict(set)
         for c in validated_paths(st,ordered,targets=targets,site_limit=limits['recovery_sites'],
-                                 prefix_check=lambda candidate:recovery_capacity(st,candidate)):
+                                 prefix_check=lambda candidate:recovery_capacity(st,candidate),
+                                 path_feedback=path_feedback if learning else None):
             targets[c.aircraft].add(c.target)
             admitted+=1
-            if resume(copy.deepcopy(st),c,event) and not improving:
-                finished(event,admitted);return True
+            try:
+                if resume(copy.deepcopy(st),c,event) and not improving:
+                    finished(event,admitted);return True
+            finally:
+                prefix_feedback(c, None)
         finished(event,admitted)
         return False
 
@@ -2338,7 +2442,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             branches=limits['branch_cap'],stagnation_seconds=stagnation_s,
             first_layout_slice_seconds=layout_slice_seconds,layout_idle_seconds=layout_idle_seconds,
             layout_resume_burst=layout_resume_burst,layout_retries='until_global_budget',deferred_layout_capacity=16),
-            exit_prune_is_heuristic=True),
+            exit_prune_is_heuristic=True,
+            recovery_bandit=dict(enabled=bandit is not None,
+                **{name:bandit.metrics[name] if bandit is not None else 0 for name in
+                   ('decisions','reordered','feedback_updates','censored','ranking_seconds','advanced')},
+                extra_path_queries=0)),
         pool=dict(workers=pool_workers,armed=pool is not None,batches=pool_batches,wait_seconds=pool_wait,fallbacks=0),
         timing_contract=dict(main_wait='pool.wait_seconds; main thread blocked only',
             synchronous_planning='cache.path_microseconds; includes statistics.collision_microseconds',

@@ -11,6 +11,7 @@ from .ground_actions import declared_warm_sites
 
 CANDIDATE_CONTRACT = 'static-optional-candidates/8'
 SEARCH_CONTRACT = 'static-construction-search/13'
+CHECKPOINT_VERSION = 5
 KINDS = ('recover', 'fold', 'unfold', 'serve', 'transfer', 'aside', 'depart', 'wait')
 PHASES = ('event', 'construct_recover', 'construct_claim', 'construct_yield', 'construct_depart')
 CANDIDATE_FEATURES = (*KINDS, 'source_x', 'source_y', 'target_x', 'target_y',
@@ -19,16 +20,17 @@ CANDIDATE_FEATURES = (*KINDS, 'source_x', 'source_y', 'target_x', 'target_y',
     'nearest_distance', 'owner_candidates', 'duration_estimate', 'duration_verified',
     'requires_folded', 'requires_unfolded', 'resources_needed',
     'claim_followup_serve', 'owner_pending', 'ready_target',
-    'launch_rank', 'source_nlevel_known', 'source_nlevel', 'target_nlevel_known',
+    'launch_required', 'launch_rank', 'source_nlevel_known', 'source_nlevel', 'target_nlevel_known',
     'target_nlevel', 'target_level_inversions', 'warmup_target', 'warmup_to_runway_distance_estimate',
     'target_level_capacity_deviation', 'final_placement_progress', 'final_unfold_ready',
     'source_heading_sin', 'source_heading_cos', 'target_heading_sin', 'target_heading_cos',
-    'heading_change_sin', 'heading_change_cos')
+    'heading_change_sin', 'heading_change_cos', 'runway_idle', 'runway_departing_occupied',
+    'runway_retained_occupied', 'same_site_departure_eligible')
 GLOBAL_FEATURES = ('recovered', 'served', 'unfolded', 'ready', 'after_t1', 'clock',
     'budget_remaining', 'has_incumbent', 'incumbent_cmax', 'incumbent_wings',
     'incumbent_transfers', 'current_wings', 'current_transfers', 'ground_time',
     'active_jobs', 'fleet_fraction', *(f'phase_{phase}' for phase in PHASES), 'pending_fraction',
-    'ranked_position_fraction', 'level_inversions')
+    'ranked_position_fraction', 'level_inversions', 'retained_warm_stands')
 FEATURE_IDENTITY = hashlib.sha256(json.dumps([CANDIDATE_CONTRACT, SEARCH_CONTRACT,
     CANDIDATE_FEATURES, GLOBAL_FEATURES], separators=(',', ':')).encode()).hexdigest()
 
@@ -104,6 +106,9 @@ def final_action_priority(scene, state, candidate):
 
 def features(scene, state, candidates, incumbent, remaining, budget, entry, *, phase='event', pending=()):
     """Only decision-time information; distances and durations are estimates."""
+    from .batch_audit import _same_pose
+    from .path_network import _same_pose as connector_pose_matches
+
     if phase not in PHASES:
         raise ValueError('Unknown static decision phase: '+str(phase))
     pending = frozenset(pending)
@@ -114,7 +119,12 @@ def features(scene, state, candidates, incumbent, remaining, budget, entry, *, p
     order = {aid:i for i,aid in enumerate(scene.metadata['static_launch_order'])}
     level_scale = max(1, max(levels.values(), default=0))
     ranked = {aid:levels[sid] for aid,sid in state.positions.items() if aid in order and sid in levels}
-    warm_sites = [scene.slot_by_id[sid] for sid in declared_warm_sites(scene) if sid in scene.slot_by_id]
+    warm_ids = declared_warm_sites(scene) & scene.slot_by_id.keys()
+    warm_sites = [scene.slot_by_id[sid] for sid in warm_ids]
+    parked = {aircraft.id: aircraft.slot_id for aircraft in scene.deck_aircraft}
+    parked.update((aid, sid) for aid, sid in state.positions.items() if aid in state.world)
+    retained_warm_stands = len({sid for aid, sid in parked.items() if aid not in order and sid in warm_ids})
+    allow_same_site = scene.metadata.get('static_schedule_v1', {}).get('allow_same_site_departure', False)
     runways = {runway.id:runway for runway in scene.runways}
     def inversions(aid, level):
         return sum((order[aid]-order[other])*(level-other_level)<0
@@ -145,7 +155,22 @@ def features(scene, state, candidates, incumbent, remaining, budget, entry, *, p
         # Geometry is only an estimate; the execution layer certifies tow and forward taxi separately.
         warm_distance = min((math.hypot(s.pose.x-runway.entry_pose.x,s.pose.y-runway.entry_pose.y)
                              for s in warm_sites), default=0.)/width if runway else 0.
+        runway_features = [0.] * 4
+        if c.kind == 'depart' and runway is not None:
+            entry_pose = runway.entry_pose
+            occupants = {aid for aid, sid in parked.items() if sid == runway.id}
+            occupants.update(aid for aid, (p, _) in state.world.items()
+                             if math.hypot(p.x - entry_pose.x, p.y - entry_pose.y) <= 1e-5)
+            departing = occupants.intersection(order)
+            same_site = (allow_same_site and site is not None and site.id in warm_ids
+                         and connector_pose_matches(site.pose, entry_pose)
+                         and any(parked.get(aid) == site.id and aid in state.world
+                                 and _same_pose(state.world[aid][0], entry_pose) for aid in departing))
+            runway_features = [float(not occupants), float(bool(departing)),
+                               float(bool(occupants - departing)), float(same_site)]
         final_priority = final_action_priority(scene,state,c)
+        launch_required = c.aircraft in order
+        launch_rank = order[c.aircraft] / max(1, len(order) - 1) if launch_required else -1.
         rows.append([float(c.kind==k) for k in KINDS]+[
             (pose.x-min(xs))/width,(pose.y-min(ys))/height,
             (target.x-min(xs))/width,(target.y-min(ys))/height,
@@ -164,14 +189,14 @@ def features(scene, state, candidates, incumbent, remaining, budget, entry, *, p
             sum(len(scene.task_rules.required_resource_types.get(j,())) for j in tasks)/30.,
             float(phase=='construct_claim' and c.kind=='transfer'),
             float(c.aircraft in pending),float(c.target in scene.metadata['static_ready_slot_ids']),
-            order.get(c.aircraft,0)/max(1,len(order)-1),float(source_level is not None),
+            float(launch_required),launch_rank,float(source_level is not None),
             (source_level or 0)/level_scale,float(target_level is not None),(target_level or 0)/level_scale,
             inversions(c.aircraft,target_level)/max(1,len(order)-1),
-            float(any(s.id==c.target for s in warm_sites)),warm_distance,
+            float(c.target in warm_ids),warm_distance,
             level_capacity_penalty(scene,c.aircraft,c.target)/level_scale,
             float(final_priority==2),float(final_priority==0),
             math.sin(source_angle),math.cos(source_angle),math.sin(target_angle),math.cos(target_angle),
-            math.sin(heading_change),math.cos(heading_change)])
+            math.sin(heading_change),math.cos(heading_change),*runway_features])
     unfolded=sum(form=='unfolded' for aid,(p,form) in state.world.items() if aid in state.positions)
     def ready_aircraft(aid, form):
         if (aid not in state.served or form != 'unfolded'
@@ -187,9 +212,10 @@ def features(scene, state, candidates, incumbent, remaining, budget, entry, *, p
                 return False
         return not any(wing.aircraft_id == aid and wing.end_min > state.clock + 1e-7
                        for wing in state.wings)
-    ready=sum(ready_aircraft(aid, form) for aid,(p,form) in state.world.items() if aid in state.positions)
+    ready=sum(ready_aircraft(aid, form) for aid,(p,form) in state.world.items()
+              if aid in order and aid in state.positions)
     value=incumbent.history[-1]['metrics'] if incumbent.history else {}
-    glob=[state.recovered/n,len(state.served)/n,unfolded/n,ready/n,float(state.t1 is not None),
+    glob=[state.recovered/n,len(state.served)/n,unfolded/n,ready/max(1,len(order)),float(state.t1 is not None),
         state.clock/600.,max(0.,remaining)/max(1e-6,budget),float(incumbent.report is not None),
         value.get('cmax_min',0.)/600.,value.get('wing_transitions',0)/n,
         value.get('total_transfers',0)/n,len(state.wings)/n,
@@ -197,12 +223,13 @@ def features(scene, state, candidates, incumbent, remaining, budget, entry, *, p
         sum(m.duration_min for m in state.moves.values() if m.kind not in {'landing','launch'})/600.,
         sum(t>state.clock for t in state.busy.values())/n,n/15.,
         *[float(phase==item) for item in PHASES],len(pending)/n,len(ranked)/n,
-        sum(inversions(aid,level) for aid,level in ranked.items())/max(1,len(order)*(len(order)-1))]
+        sum(inversions(aid,level) for aid,level in ranked.items())/max(1,len(order)*(len(order)-1)),
+        retained_warm_stands]
     return rows,glob
 
 
 class RandomOrdering:
-    static_branch_policy_schema_version=4
+    static_branch_policy_schema_version=CHECKPOINT_VERSION
     checkpoint_metadata={'ordering':'random','schema':CANDIDATE_CONTRACT}
 
     def __init__(self, seed):

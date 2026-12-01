@@ -11,7 +11,7 @@ from ..static_contract import CONTRACT, OBJECTIVE
 
 MANIFEST_SCHEMA = 'static-branch-training-manifest/1'
 DATASET_SCHEMA = 'static-branch-dataset/1'
-ALLOWED_SIZES = (2, 4, 8, 10)
+ALLOWED_SIZES = (2, 4, 6, 8, 10)
 DATA_FILES = ('samples.json', 'probes.json', 'certificates.json', 'observations.jsonl')
 
 
@@ -82,7 +82,7 @@ def registered_case(manifest_path, input_path, size):
     digest = sha(input_path)
     matches = [c for c in manifest['cases'] if c['source_sha256'] == digest and c['size'] == size]
     if len(matches) != 1 or matches[0]['split'] != 'train':
-        raise ValueError('Collection accepts one registered training case of size 2/4/8/10 only')
+        raise ValueError('Collection accepts one registered training case of size 2/4/6/8/10 only')
     return matches[0]
 
 
