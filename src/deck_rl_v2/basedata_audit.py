@@ -476,26 +476,34 @@ def audit_recovery_intervals(plan) -> dict[str, Any]:
         return dict(status='PASS', issues=[], recoveries=[],
                     note='Legacy input retains its historical recovery semantics.')
     initial = [aircraft for aircraft in scene.fleet if aircraft.initial_slot]
-    if len(initial) == len(scene.fleet):
-        invalid = [
-            f'{movement.aircraft_id}/{movement.kind}'
-            for movement in plan.movements.values()
-            if movement.kind in {'landing', 'recovery'}
-        ]
-        if invalid:
-            return dict(
-                status='FAIL',
-                issues=[
-                    'Initial-deck execution contains landing or recovery movements: '
-                    + ', '.join(invalid)
-                ],
-                recoveries=[],
-                mode='initial_deck',
-            )
+    inbound = [aircraft for aircraft in scene.fleet if not aircraft.initial_slot]
+    initial_ids = {aircraft.id for aircraft in initial}
+    invalid = [
+        f'{movement.aircraft_id}/{movement.kind}'
+        for movement in plan.movements.values()
+        if movement.aircraft_id in initial_ids
+        and movement.kind in {'landing', 'recovery'}
+    ]
+    if invalid:
+        return dict(
+            status='FAIL',
+            issues=[
+                'Initial-deck aircraft contain landing or recovery movements: '
+                + ', '.join(invalid)
+            ],
+            recoveries=[],
+            mode='mixed_initial_recovery' if inbound else 'initial_deck',
+        )
+    if not inbound:
         return dict(status='PASS', issues=[], recoveries=[], mode='initial_deck',
                     initial_slots={aircraft.id: aircraft.initial_slot for aircraft in initial},
                     note='All active aircraft start on deck, so no recovery interval applies.')
-    if initial:
+    mixed_initial_recovery = bool(
+        (scene.metadata.get('static_schedule_v1') or {}).get(
+            'launch_initial_after_recovery'
+        )
+    )
+    if initial and not mixed_initial_recovery:
         return dict(status='FAIL',
                     issues=['Initial-deck and inbound-recovery aircraft cannot share one batch.'],
                     recoveries=[], mode='mixed')
@@ -503,7 +511,7 @@ def audit_recovery_intervals(plan) -> dict[str, Any]:
     if not math.isfinite(interval) or interval < 0:
         return dict(status='FAIL', issues=['Recovery start interval is invalid.'], recoveries=[])
     issues, recoveries = [], []
-    ordered = sorted(scene.fleet, key=lambda a: (a.recovery_order, a.id))
+    ordered = sorted(inbound, key=lambda a: (a.recovery_order, a.id))
     previous = None
     for aircraft in ordered:
         row = plan.schedule.schedules.get(aircraft.id)
@@ -528,6 +536,8 @@ def audit_recovery_intervals(plan) -> dict[str, Any]:
         recoveries.append(item)
         previous = item
     return dict(status='FAIL' if issues else 'PASS', issues=issues, recoveries=recoveries,
+                mode='mixed_initial_recovery' if initial else 'inbound_recovery',
+                initial_slots={aircraft.id: aircraft.initial_slot for aircraft in initial},
                 minimum_start_interval_min=interval)
 
 

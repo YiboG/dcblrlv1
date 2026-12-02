@@ -166,32 +166,44 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
     if not ordered:
         return {'status':'FAIL','issues':['A complete batch requires at least one aircraft.']}
     initial = [aircraft for aircraft in ordered if aircraft.initial_slot]
-    initial_deck = len(initial) == len(ordered)
-    if initial and not initial_deck:
+    inbound = [aircraft for aircraft in ordered if not aircraft.initial_slot]
+    mixed_initial_recovery = bool(
+        (scene.metadata.get('static_schedule_v1') or {}).get(
+            'launch_initial_after_recovery'
+        )
+    )
+    if initial and inbound and not mixed_initial_recovery:
         issues.append('Initial-deck and inbound-recovery aircraft cannot share one batch')
-    if not initial_deck:
-        if abs(rows[ordered[0].id].recovery_start_min-ordered[0].arrival_time_min)>EPS:
+    if inbound:
+        if abs(rows[inbound[0].id].recovery_start_min-inbound[0].arrival_time_min)>EPS:
             issues.append('First recovery must start at its source arrival time; objective cannot hide a delayed start')
-        for previous,current in zip(ordered,ordered[1:]):
+        for previous,current in zip(inbound,inbound[1:]):
             if rows[current.id].recovery_start_min < rows[previous.id].recovery_start_min + scene.recovery_interval_min-EPS:
                 issues.append(f'{current.id}: arrival order/minimum start interval violated')
-    if initial_deck:
-        origins = {aircraft.arrival_time_min for aircraft in ordered}
+    if initial:
+        origins = {aircraft.arrival_time_min for aircraft in initial}
         if len(origins) != 1:
             issues.append('Initial-deck aircraft must share one scenario origin')
-        gate = min(origins)
-    else:
-        gate = max(row.recovery_end_min for row in rows.values()) + (1. if optional_wings else 0.)
+    gate = (max(rows[aircraft.id].recovery_end_min for aircraft in inbound)
+            + (1. if optional_wings else 0.)
+            if inbound else min(aircraft.arrival_time_min for aircraft in initial))
     declared_gate = plan.batch_context.get('recovery_gate_min')
     if (declared_gate is not None
             and (not isinstance(declared_gate, (int, float))
                  or abs(float(declared_gate) - gate) > EPS)):
         issues.append('Declared recovery gate differs from the independently reconstructed gate')
-    if initial_deck and any(
-        movement.kind in {'landing', 'recovery'}
+    initial_ids = {aircraft.id for aircraft in initial}
+    invalid_initial_recovery = [
+        f'{movement.aircraft_id}/{movement.kind}'
         for movement in plan.movements.values()
-    ):
-        issues.append('Initial-deck execution must not contain landing or recovery movements')
+        if movement.aircraft_id in initial_ids
+        and movement.kind in {'landing', 'recovery'}
+    ]
+    if invalid_initial_recovery:
+        issues.append(
+            'Initial-deck aircraft must not contain landing or recovery movements: '
+            + ', '.join(invalid_initial_recovery)
+        )
     from .batch_visits import HOP
     for movement in plan.movements.values():
         if movement.kind == HOP and (not uses_support_visits(scene)
@@ -200,7 +212,8 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
     task_end = []
     for aircraft in scene.fleet:
         row = rows[aircraft.id]
-        if initial_deck and (
+        is_initial = aircraft.initial_slot is not None
+        if is_initial and (
             row.slot_id != aircraft.initial_slot
             or abs(row.recovery_start_min - aircraft.arrival_time_min) > EPS
             or abs(row.recovery_end_min - aircraft.arrival_time_min) > EPS
@@ -208,7 +221,7 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
             issues.append(
                 f'{aircraft.id}: initial-deck schedule must begin at its declared slot and origin'
             )
-        if ((not initial_deck and row.recovery_start_min < aircraft.arrival_time_min-EPS)
+        if ((not is_initial and row.recovery_start_min < aircraft.arrival_time_min-EPS)
                 or row.recovery_end_min < row.recovery_start_min-EPS):
             issues.append(f'{aircraft.id}: recovery precedes source arrival or has a negative duration')
         if row.slot_id not in scene.slot_by_id:
@@ -446,7 +459,8 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
             if aircraft.launch_required:
                 issues.append(f'{aid}: no executable aircraft movement chain')
             continue
-        if initial_deck:
+        is_initial = aircraft.initial_slot is not None
+        if is_initial:
             initial_slot = scene.slot_by_id.get(aircraft.initial_slot)
             if initial_slot is None or not _same_pose(chain[0].poses[0], initial_slot.pose):
                 issues.append(f'{aid}: movement chain does not begin at its initial deck slot')
@@ -455,13 +469,13 @@ def audit_batch_plan(plan, *, _sweep_audit=None):
         for before,after in zip(chain,chain[1:]):
             if after.start_min<before.end_min-EPS or not _same_pose(before.poses[-1],after.poses[0]):
                 issues.append(f'{aid}: aircraft movements overlap or teleport between endpoints')
-        recovery=[] if initial_deck else [m for m in chain if m.start_min<row.recovery_end_min-EPS]
+        recovery=[] if is_initial else [m for m in chain if m.start_min<row.recovery_end_min-EPS]
         slot = scene.slot_by_id.get(row.slot_id)
         if recovery and slot and not recovery_parking_allowed(scene,recovery[-1].poses[-1],free=is_free_recovery_site(slot)):
             issues.append(f'{aid}: actual recovery parking violates the boundary or free-parking threshold')
         if recovery and slot and is_free_recovery_site(slot) and not parking_pose_allowed(scene,recovery[-1].poses[-1],slot.pose):
             issues.append(f'{aid}: recovery endpoint differs from its sampled free pose')
-        if (not initial_deck and (not recovery or abs(recovery[-1].end_min-row.recovery_end_min)>EPS
+        if (not is_initial and (not recovery or abs(recovery[-1].end_min-row.recovery_end_min)>EPS
                 or row.slot_id not in scene.slot_by_id
                 or not parking_pose_allowed(scene,recovery[-1].poses[-1],scene.slot_by_id[row.slot_id].pose))):
             issues.append(f'{aid}: recovery does not end at its assigned original physical slot/time')

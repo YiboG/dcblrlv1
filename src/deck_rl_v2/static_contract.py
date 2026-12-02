@@ -159,7 +159,10 @@ def prepare(scene, *, execution_contract=CONTRACT):
             raise ValueError(f'{jid}: 带前驱的终端翼任务缺少可迁移的翼态使用者')
     instances = meta.get('layout_input', {}).get('task_instances', {})
     for aid, items in instances.items():
-        if any(item.get('jobID') in WINGS and str(item.get('statue', '0')) != '0' for item in items):
+        aircraft = scene.aircraft_by_id.get(aid)
+        if (aircraft is not None and aircraft.initial_slot is None
+                and any(item.get('jobID') in WINGS and str(item.get('statue', '0')) != '0'
+                        for item in items)):
             raise ValueError(f'{aid}: 已完成/跳过翼任务无法确定当前回收翼态')
     ready_ids = raw.get('ready_slot_ids')
     departure_required = any(a.launch_required for a in scene.fleet)
@@ -187,6 +190,11 @@ def prepare(scene, *, execution_contract=CONTRACT):
         if departure_required and not ready_ids:
             raise ValueError('没有声明 nLevel 的可用起飞前阵位')
         meta.update(static_nlevels=levels, static_launch_order=departure_order(scene))
+    ready_assignments = (meta.get('static_schedule_v1') or {}).get(
+        'ready_slot_assignments', {}
+    )
+    if set(ready_assignments.values()) - set(ready_ids):
+        raise ValueError('ready_slot_assignments 必须使用有效起飞前位置')
     meta.update(static_execution_contract=execution_contract, static_wing_capabilities=abilities,
                 static_launch_waves=[list(wave) for wave in waves],
                 static_launch_wave_interval_min=float(wave_interval),
@@ -209,6 +217,9 @@ def prepare(scene, *, execution_contract=CONTRACT):
         meta['static_engineering_assumptions'].append(
             f"放飞按来源 postOrder 每 {raw['launch_wave_size']} 架划分一波；后波不得跨越前波，"
             f"相邻波最小间隔 {float(wave_interval):g} 分钟。")
+    if raw.get('launch_initial_after_recovery'):
+        meta['static_engineering_assumptions'].append(
+            '初始甲板机保持占位，新增入场机全部停妥后才开放保障与原初始机放飞；新增回收机本轮留场。')
     fleet = tuple(replace(a, tasks=tuple(j for j in a.tasks if j not in WINGS)) for a in scene.fleet)
     return replace(scene, metadata=meta, fleet=fleet,
                    task_rules=replace(scene.task_rules, precedence={**precedence, **projected}))
@@ -448,10 +459,43 @@ def audit_optional(plan):
     if (scene.metadata['static_schedule_v1'].get('allow_same_site_departure', False)
             != expected.metadata['static_schedule_v1'].get('allow_same_site_departure', False)):
         issues.append('allow_same_site_departure: 执行契约与来源输入重新编译不一致')
-    recovery_right_of_entry = expected.metadata['static_schedule_v1'].get('recovery_right_of_entry')
-    initial_deck = bool(expected.fleet) and all(
-        aircraft.initial_slot is not None for aircraft in expected.fleet
+    if (scene.metadata['static_schedule_v1'].get('launch_initial_after_recovery', False)
+            != expected.metadata['static_schedule_v1'].get('launch_initial_after_recovery', False)):
+        issues.append('launch_initial_after_recovery: 执行契约与来源输入重新编译不一致')
+    recovery_assignments = expected.metadata['static_schedule_v1'].get(
+        'recovery_slot_assignments', {}
     )
+    if (scene.metadata['static_schedule_v1'].get('recovery_slot_assignments', {})
+            != recovery_assignments):
+        issues.append('recovery_slot_assignments: 执行契约与来源输入重新编译不一致')
+    ready_assignments = expected.metadata['static_schedule_v1'].get(
+        'ready_slot_assignments', {}
+    )
+    if (scene.metadata['static_schedule_v1'].get('ready_slot_assignments', {})
+            != ready_assignments):
+        issues.append('ready_slot_assignments: 执行契约与来源输入重新编译不一致')
+    terminal_assignments = expected.metadata['static_schedule_v1'].get(
+        'terminal_slot_assignments', {}
+    )
+    if (scene.metadata['static_schedule_v1'].get('terminal_slot_assignments', {})
+            != terminal_assignments):
+        issues.append('terminal_slot_assignments: 执行契约与来源输入重新编译不一致')
+    terminal_headings = expected.metadata['static_schedule_v1'].get(
+        'terminal_heading_assignments', {}
+    )
+    if (scene.metadata['static_schedule_v1'].get('terminal_heading_assignments', {})
+            != terminal_headings):
+        issues.append('terminal_heading_assignments: 执行契约与来源输入重新编译不一致')
+    terminal_priority_order = expected.metadata['static_schedule_v1'].get(
+        'terminal_priority_order', []
+    )
+    if (scene.metadata['static_schedule_v1'].get('terminal_priority_order', [])
+            != terminal_priority_order):
+        issues.append('terminal_priority_order: 执行契约与来源输入重新编译不一致')
+    recovery_right_of_entry = expected.metadata['static_schedule_v1'].get('recovery_right_of_entry')
+    inbound_ids = {
+        aircraft.id for aircraft in expected.fleet if aircraft.initial_slot is None
+    }
     if scene.metadata['static_schedule_v1'].get('recovery_right_of_entry') != recovery_right_of_entry:
         issues.append('recovery_right_of_entry: 执行契约与来源输入重新编译不一致')
     if self_taxi and contract != CONTRACT:
@@ -474,7 +518,7 @@ def audit_optional(plan):
             issues.append(f'{aid}: packed_forward 回收未使用前挤位置')
         if row.slot_id in unavailable or row.launch_slot_id in unavailable:
             issues.append(f'{aid}: 停放/起飞使用不可用阵位')
-        if recovery_right_of_entry and not initial_deck:
+        if recovery_right_of_entry and aid in inbound_ids:
             site = expected.slot_by_id.get(row.slot_id)
             if site is None or not right_of_recovery_entry(expected, site.pose):
                 issues.append(f'{aid}: 回收位中心必须在来源回收点右侧')
@@ -482,14 +526,46 @@ def audit_optional(plan):
         endpoints = (move.node_ids[0], move.node_ids[-1]) if move.node_ids else ()
         if any(node.removeprefix('slot:') in unavailable for node in endpoints):
             issues.append(f'{move.aircraft_id}/{move.kind}: 实际移动使用不可用阵位')
+        if move.kind in {'landing', 'recovery'} and move.aircraft_id not in inbound_ids:
+            issues.append(f'{move.aircraft_id}/{move.kind}: 初始甲板机不得生成入场或回收运动')
         if (recovery_right_of_entry and move.kind == 'recovery'
                 and (not move.poses or not right_of_recovery_entry(expected, move.poses[-1]))):
             issues.append(f'{move.aircraft_id}: 实际回收终点必须在来源回收点右侧')
+    recovery_moves = {
+        move.aircraft_id: move
+        for move in plan.movements.values()
+        if move.kind == 'recovery'
+    }
+    for aid, sid in recovery_assignments.items():
+        row = rows.get(aid)
+        if row is None or row.slot_id != sid:
+            issues.append(f'{aid}: 排程回收位与来源指定阵位 {sid} 不一致')
+        move = recovery_moves.get(aid)
+        target = expected.slot_by_id[sid].pose
+        if (move is None or not move.node_ids or move.node_ids[-1] != f'slot:{sid}'
+                or not move.poses or not pose_allowed(expected, move.poses[-1], target)):
+            issues.append(f'{aid}: 实际回收终点与来源指定阵位 {sid} 不一致')
     for wing in plan.wing_tasks:
         if any(s in expected.slot_by_id and math.hypot(expected.slot_by_id[s].pose.x-wing.pose.x,
                    expected.slot_by_id[s].pose.y-wing.pose.y)<1e-5 for s in unavailable):
             issues.append(f'{wing.aircraft_id}: 翼态转换使用不可用阵位')
     stands = launch_stands(plan, departure_kind='launch' if self_taxi else 'launch_tow')
+    for aid, sid in ready_assignments.items():
+        if stands.get(aid) != sid:
+            issues.append(f'{aid}: 实际起飞前阵位与来源指定阵位 {sid} 不一致')
+    terminal_claim = (plan.batch_context.get('static_schedule_v1') or {}).get(
+        'terminal_slots', {}
+    )
+    if terminal_claim != terminal_assignments:
+        issues.append('terminal_slots: 计划声明与来源指定终态阵位不一致')
+    heading_claim = (plan.batch_context.get('static_schedule_v1') or {}).get(
+        'terminal_headings', {}
+    )
+    if (set(heading_claim) != set(terminal_headings)
+            or any(abs(
+                (heading_claim[aid] - heading + 180.0) % 360.0 - 180.0
+            ) > 1e-5 for aid, heading in terminal_headings.items())):
+        issues.append('terminal_headings: 计划声明与来源指定终态朝向不一致')
     final_claim = (plan.batch_context.get('static_schedule_v1') or {}).get('final_slots', {})
     if set(stands) != departing or stands != final_claim:
         issues.append('final_slots: 声明起飞前站位与实际离场起点不一致')
@@ -505,12 +581,37 @@ def audit_optional(plan):
         if actual_order != expected_order:
             issues.append('实际放飞顺序与真实起飞前站位的出发等级/弓侧优先不一致')
     simulator = DeckSimulatorV2(plan)
-    if initial_deck:
+    if terminal_assignments:
+        first_departure = min(
+            (move.start_min for move in plan.movements.values()
+             if move.kind in {'launch_tow', 'launch'}),
+            default=None,
+        )
+        if first_departure is None:
+            issues.append('terminal_slot_assignments: 缺少可复核的离场运动')
+        else:
+            frame = simulator.frame_at(first_departure, include_min_separation=False)
+            for aid, sid in terminal_assignments.items():
+                aircraft = frame.aircraft.get(aid)
+                site = expected.slot_by_id[sid]
+                actual = (None if aircraft is None or aircraft.x is None or aircraft.y is None
+                          else Pose(aircraft.x, aircraft.y, aircraft.heading_deg))
+                heading = terminal_headings.get(aid)
+                if (aircraft is None or aircraft.x is None or aircraft.y is None
+                        or not pose_allowed(expected, actual, site.pose)
+                        or (heading is not None and abs(
+                            (actual.heading_deg - heading + 180.0) % 360.0 - 180.0
+                        ) > 1e-5)):
+                    issues.append(f'{aid}: 首次离场开始时未位于来源指定终态阵位 {sid}')
+    if not inbound_ids:
         t1 = min(aircraft.arrival_time_min for aircraft in expected.fleet)
         release = t1
     else:
-        t1 = max(r.recovery_end_min + 1. for r in rows.values())
-        landings = [m.start_min for m in plan.movements.values() if m.kind == 'landing']
+        t1 = max(rows[aid].recovery_end_min + 1. for aid in inbound_ids)
+        landings = [
+            m.start_min for m in plan.movements.values()
+            if m.kind == 'landing' and m.aircraft_id in inbound_ids
+        ]
         release = max(landings, default=math.inf)
     knots = {t1}
     for m in plan.movements.values():

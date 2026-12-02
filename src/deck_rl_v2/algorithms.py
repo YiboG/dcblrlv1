@@ -79,7 +79,10 @@ def business_flow(scene):
     geometry=scene.metadata.get('layout_input',{}).get('source_payload',{}).get('baseData',{}).get('geometry',{})
     mode=geometry.get('simulation',{}).get('scheduling_mode','two_phase')
     if scene.metadata.get('static_schedule_v1') is not None:
-        return {'id':'static_deck','label':FLOW_LABELS['static_deck'],'source_scheduling_mode':mode}
+        label = ('静态轮转：初始甲板机等待→新增飞机回收→原初始机放飞'
+                 if scene.metadata['static_schedule_v1'].get('launch_initial_after_recovery')
+                 else FLOW_LABELS['static_deck'])
+        return {'id':'static_deck','label':label,'source_scheduling_mode':mode}
     mapping={'two_phase':'two_site_support','batch':'batch_one_stop','staged_batch':'four_stage','rolling_serial':'serial_one_stop'}
     if mode=='batch' and (has_free_recovery_sites(scene) or continuous_free_recovery(scene)):
         policy='multi_site' if geometry.get('batch', {}).get('multi_site_support') else 'one_fixed_support_stop'
@@ -137,7 +140,8 @@ def _validate_business_selection(scene, selected):
     if flow == 'static_deck':
         static = scene.metadata['static_schedule_v1']
         if static.get('ground_movement_policy') != 'self_taxi_outside_support':
-            if any(not aircraft.launch_required for aircraft in scene.fleet):
+            if (any(not aircraft.launch_required for aircraft in scene.fleet)
+                    and not static.get('launch_initial_after_recovery')):
                 raise UnsupportedAlgorithmError(scene, selected, '逐机选择放飞要求静态自行滑行流程')
             if static.get('allow_same_site_departure'):
                 raise UnsupportedAlgorithmError(scene, selected, '在起飞位原地暖车放飞要求静态自行滑行流程')

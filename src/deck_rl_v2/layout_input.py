@@ -624,6 +624,76 @@ def layout_to_scenario_dict(
             if same_site and static_profile.get('ground_movement_policy') != 'self_taxi_outside_support':
                 _unsupported(key, 'same-site departure requires static self-taxi scheduling')
             static_profile['allow_same_site_departure'] = same_site
+        if 'launch_initial_after_recovery' in raw_static:
+            static_profile['launch_initial_after_recovery'] = _flag(
+                raw_static['launch_initial_after_recovery'],
+                f'{field}.launch_initial_after_recovery',
+            )
+        if 'recovery_slot_assignments' in raw_static:
+            key = f'{field}.recovery_slot_assignments'
+            raw_assignments = _object(raw_static['recovery_slot_assignments'], key)
+            assignments = {}
+            for aid, value in raw_assignments.items():
+                aid = _identity(aid, f'{key}.aircraft_id')
+                sid = cat.site(value, f'{key}.{aid}')
+                if sid in cat.unavailable_sites:
+                    _error(f'{key}.{aid}', f'site {sid} is unavailable')
+                if cat.sites[sid].get('bIsToSite'):
+                    _error(f'{key}.{aid}', f'site {sid} is a launch site')
+                if sid in assignments.values():
+                    _error(key, f'duplicate assigned site {sid}')
+                assignments[aid] = sid
+            static_profile['recovery_slot_assignments'] = assignments
+        if 'ready_slot_assignments' in raw_static:
+            key = f'{field}.ready_slot_assignments'
+            raw_assignments = _object(raw_static['ready_slot_assignments'], key)
+            assignments = {}
+            for aid, value in raw_assignments.items():
+                aid = _identity(aid, f'{key}.aircraft_id')
+                sid = cat.site(value, f'{key}.{aid}')
+                if sid in cat.unavailable_sites:
+                    _error(f'{key}.{aid}', f'site {sid} is unavailable')
+                if sid in assignments.values():
+                    _error(key, f'duplicate assigned site {sid}')
+                assignments[aid] = sid
+            static_profile['ready_slot_assignments'] = assignments
+        if 'terminal_slot_assignments' in raw_static:
+            key = f'{field}.terminal_slot_assignments'
+            raw_assignments = _object(raw_static['terminal_slot_assignments'], key)
+            assignments = {}
+            for aid, value in raw_assignments.items():
+                aid = _identity(aid, f'{key}.aircraft_id')
+                sid = cat.site(value, f'{key}.{aid}')
+                if sid in cat.unavailable_sites:
+                    _error(f'{key}.{aid}', f'site {sid} is unavailable')
+                if sid in assignments.values():
+                    _error(key, f'duplicate assigned site {sid}')
+                assignments[aid] = sid
+            static_profile['terminal_slot_assignments'] = assignments
+        if 'terminal_heading_assignments' in raw_static:
+            key = f'{field}.terminal_heading_assignments'
+            raw_assignments = _object(raw_static['terminal_heading_assignments'], key)
+            terminal_slots = static_profile.get('terminal_slot_assignments', {})
+            assignments = {}
+            for aid, value in raw_assignments.items():
+                aid = _identity(aid, f'{key}.aircraft_id')
+                if aid not in terminal_slots:
+                    _error(f'{key}.{aid}', 'requires terminal_slot_assignments for the aircraft')
+                heading = _number(value, f'{key}.{aid}', minimum=0.0)
+                if heading >= 360.0:
+                    _error(f'{key}.{aid}', 'expected an angle in [0, 360)')
+                assignments[aid] = heading
+            static_profile['terminal_heading_assignments'] = assignments
+        if 'terminal_priority_order' in raw_static:
+            key = f'{field}.terminal_priority_order'
+            order = _strings(raw_static['terminal_priority_order'], key, allow_empty=False)
+            if not order:
+                _error(key, 'expected a nonempty aircraft ID array')
+            terminal_slots = static_profile.get('terminal_slot_assignments', {})
+            unknown = set(order) - set(terminal_slots)
+            if unknown:
+                _error(key, f'aircraft IDs require terminal_slot_assignments: {sorted(unknown)}')
+            static_profile['terminal_priority_order'] = order
         if 'launch_wave_size' in raw_static:
             static_profile['launch_wave_size'] = _integer(
                 raw_static['launch_wave_size'], f'{field}.launch_wave_size', minimum=1)
@@ -635,7 +705,8 @@ def layout_to_scenario_dict(
                 f'{field}.launch_wave_interval_min', minimum=0)
     static_schedule = mode == 'batch' and static_profile is not None
     optional_departures = (static_schedule
-                           and static_profile.get('ground_movement_policy') == 'self_taxi_outside_support')
+                           and (static_profile.get('ground_movement_policy') == 'self_taxi_outside_support'
+                                or static_profile.get('launch_initial_after_recovery') is True))
     if layout_type == 1 and not static_schedule:
         _unsupported(f"{lp}.type", "pre-launch layouts require static scheduling")
     for field in ("keypoints", "rows"):
@@ -945,6 +1016,17 @@ def layout_to_scenario_dict(
             # The template calls this the original planned time, whereas V2's
             # field is a release time.  Those are not equivalent semantics.
             _unsupported(f"{ap}.takeoffTime", "an exact/planned takeoff timestamp is not a V2 release time; use explicit takeoffTimeMin release semantics")
+        if static_profile and static_profile.get('launch_initial_after_recovery'):
+            if initial_slot is not None and not launch_required:
+                _unsupported(
+                    f"{ap}.launchRequired",
+                    "launch_initial_after_recovery requires every initial-deck aircraft to depart",
+                )
+            if initial_slot is None and launch_required:
+                _unsupported(
+                    f"{ap}.launchRequired",
+                    "launch_initial_after_recovery keeps every newly recovered aircraft on deck",
+                )
         if not launch_required and (takeoff is not None or aircraft.get("flightSite") or aircraft.get("eligibleFlightSites")):
             _error(ap, "takeoff configuration requires a selected takeoff task")
         if aircraft.get("flightSite"):
@@ -981,8 +1063,107 @@ def layout_to_scenario_dict(
                       "launch_order": _integer(aircraft.get('postOrder'),f'{ap}.postOrder',minimum=1) if batch_mode and launch_required else None})
     if not fleet:
         _unsupported(f"{lp}.aircrafts", "the selected layout contains no active aircraft")
-    if any(aircraft['initial_slot'] for aircraft in fleet) and any(not aircraft['initial_slot'] for aircraft in fleet):
-        _unsupported(f"{lp}.aircrafts", "active initial-deck aircraft cannot be mixed with inbound recovery aircraft")
+    initial_aircraft = [aircraft for aircraft in fleet if aircraft['initial_slot']]
+    inbound_aircraft = [aircraft for aircraft in fleet if not aircraft['initial_slot']]
+    launch_initial_after_recovery = bool(
+        static_profile and static_profile.get('launch_initial_after_recovery')
+    )
+    if initial_aircraft and inbound_aircraft:
+        if not launch_initial_after_recovery:
+            _unsupported(
+                f"{lp}.aircrafts",
+                "active initial-deck aircraft cannot be mixed with inbound recovery aircraft",
+            )
+        if any(not aircraft['launch_required'] for aircraft in initial_aircraft):
+            _unsupported(
+                f"{lp}.aircrafts.launchRequired",
+                "launch_initial_after_recovery requires every initial-deck aircraft to depart",
+            )
+        if any(aircraft['launch_required'] for aircraft in inbound_aircraft):
+            _unsupported(
+                f"{lp}.aircrafts.launchRequired",
+                "launch_initial_after_recovery keeps every newly recovered aircraft on deck",
+            )
+        for index, aircraft in enumerate(initial_aircraft):
+            aircraft['recovery_order'] = index - len(initial_aircraft)
+    elif launch_initial_after_recovery:
+        _error(
+            'baseData.geometry.static_schedule_v1.launch_initial_after_recovery',
+            "requires both initial-deck and inbound-recovery aircraft",
+        )
+    recovery_assignments = (
+        static_profile.get('recovery_slot_assignments', {})
+        if static_profile is not None else {}
+    )
+    if recovery_assignments:
+        field = 'baseData.geometry.static_schedule_v1.recovery_slot_assignments'
+        aircraft_by_id = {aircraft['id']: aircraft for aircraft in fleet}
+        unknown = set(recovery_assignments) - set(aircraft_by_id)
+        if unknown:
+            _error(field, f'unknown aircraft IDs {sorted(unknown)}')
+        initial_ids = {aircraft['id'] for aircraft in initial_aircraft}
+        assigned_initial = set(recovery_assignments) & initial_ids
+        if assigned_initial:
+            _error(field, f'only inbound aircraft may be assigned; got {sorted(assigned_initial)}')
+        for aid, sid in recovery_assignments.items():
+            supported = _strings(
+                _object(
+                    cat.sites[sid].get('geometry'),
+                    f'baseData.cursite[{sid}].geometry',
+                ).get('supported_types', cat.sites[sid].get('vsuppJZJTypes', [])),
+                f'baseData.cursite[{sid}].geometry.supported_types',
+            )
+            kind = aircraft_by_id[aid]['type']
+            if kind not in supported:
+                _error(f'{field}.{aid}', f'site {sid} does not support aircraft type {kind}')
+    ready_assignments = (
+        static_profile.get('ready_slot_assignments', {})
+        if static_profile is not None else {}
+    )
+    if ready_assignments:
+        field = 'baseData.geometry.static_schedule_v1.ready_slot_assignments'
+        aircraft_by_id = {aircraft['id']: aircraft for aircraft in fleet}
+        unknown = set(ready_assignments) - set(aircraft_by_id)
+        if unknown:
+            _error(field, f'unknown aircraft IDs {sorted(unknown)}')
+        non_departing = {
+            aid for aid in ready_assignments
+            if not aircraft_by_id[aid]['launch_required']
+        }
+        if non_departing:
+            _error(field, f'only launch-required aircraft may be assigned; got {sorted(non_departing)}')
+        for aid, sid in ready_assignments.items():
+            supported = _strings(
+                _object(
+                    cat.sites[sid].get('geometry'),
+                    f'baseData.cursite[{sid}].geometry',
+                ).get('supported_types', cat.sites[sid].get('vsuppJZJTypes', [])),
+                f'baseData.cursite[{sid}].geometry.supported_types',
+            )
+            kind = aircraft_by_id[aid]['type']
+            if kind not in supported:
+                _error(f'{field}.{aid}', f'site {sid} does not support aircraft type {kind}')
+    terminal_assignments = (
+        static_profile.get('terminal_slot_assignments', {})
+        if static_profile is not None else {}
+    )
+    if terminal_assignments:
+        field = 'baseData.geometry.static_schedule_v1.terminal_slot_assignments'
+        aircraft_by_id = {aircraft['id']: aircraft for aircraft in fleet}
+        unknown = set(terminal_assignments) - set(aircraft_by_id)
+        if unknown:
+            _error(field, f'unknown aircraft IDs {sorted(unknown)}')
+        for aid, sid in terminal_assignments.items():
+            supported = _strings(
+                _object(
+                    cat.sites[sid].get('geometry'),
+                    f'baseData.cursite[{sid}].geometry',
+                ).get('supported_types', cat.sites[sid].get('vsuppJZJTypes', [])),
+                f'baseData.cursite[{sid}].geometry.supported_types',
+            )
+            kind = aircraft_by_id[aid]['type']
+            if kind not in supported:
+                _error(f'{field}.{aid}', f'site {sid} does not support aircraft type {kind}')
     if batch_mode:
         departing = [aircraft for aircraft in fleet if aircraft['launch_required']]
         launch_order = [aircraft['launch_order'] for aircraft in departing]
@@ -1095,9 +1276,10 @@ def layout_to_scenario_dict(
                 "effective_basedata_note": "metadata.basedata removes unavailable instances and site coverage; source_payload.baseData retains the complete input.",
                 "capabilities": {
                     "declared_site_interference": False,
-                    "inbound_recovery": not any(a["initial_slot"] for a in fleet),
+                    "inbound_recovery": any(not a["initial_slot"] for a in fleet),
                     "static_site_occupants": True, "static_free_points": True,
                     "active_on_deck_tasks": any(a["initial_slot"] for a in fleet),
+                    "mixed_initial_recovery": bool(initial_aircraft and inbound_aircraft),
                     "in_progress_tasks": False,
                     "cross_aircraft_dependencies": False,
                     "time_windows": "aircraft and support-site windows",
