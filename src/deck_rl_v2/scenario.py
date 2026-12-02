@@ -254,6 +254,7 @@ class AircraftSpecV2:
     #: A deadline in a higher class is never traded for a lower one.
     priority: int = 0
     launch_order: int | None = None
+    initial_wings: str = "unfolded"
 
     @property
     def has_support(self) -> bool:
@@ -844,6 +845,7 @@ def _parse_fleet(raw: list[Any], types: dict[str, AircraftTypeV2], start: float,
                 ),
                 priority=int(item.get("priority", 0)),
                 launch_order=int(item['launch_order']) if item.get('launch_order') is not None else None,
+                initial_wings=str(item.get("initial_wings", "unfolded")),
             )
         )
     if not result:
@@ -990,6 +992,8 @@ def _validate_scenario(scenario: ScenarioV2) -> None:
                 raise ValueError(f"{aircraft.id}: unknown initial slot {aircraft.initial_slot}")
             if aircraft.type_name not in scenario.slot_by_id[aircraft.initial_slot].supported_types:
                 raise ValueError(f"{aircraft.id}: type does not fit initial slot")
+        if aircraft.initial_wings not in {"folded", "unfolded"}:
+            raise ValueError(f"{aircraft.id}: initial_wings must be folded or unfolded")
         for task in aircraft.tasks:
             scenario.task_rules.duration(task, aircraft)
     for slot in scenario.slots:

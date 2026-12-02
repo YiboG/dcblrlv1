@@ -225,9 +225,18 @@ class DeckSimulatorV2:
                 wing_progress = _fraction(time_min, task.start_min, task.end_min)
                 active_wing = task
                 break
+        moves = sorted((m for m in self.plan.movements.values() if m.aircraft_id == aid),key=lambda m:m.start_min)
+        initial_slots = context.get('initial_slots', {})
+        initial_slot_id = (initial_slots.get(aid)
+                           if isinstance(initial_slots, dict) else None)
         pose, state, slot_id, job = None, STATE_OFF_DECK, None, None
         parked_slot = None
-        moves = sorted((m for m in self.plan.movements.values() if m.aircraft_id == aid),key=lambda m:m.start_min)
+        if initial_slot_id and not any(move.kind == 'recovery' for move in moves):
+            initial_slot = self.scenario.slot_by_id.get(initial_slot_id)
+            if initial_slot is not None:
+                pose = initial_slot.pose
+                state = STATE_PARKED
+                slot_id = parked_slot = initial_slot_id
         for move in moves:
             events.extend(((move.start_min,move.kind+'_start'),(move.end_min,move.kind+'_end')))
             if time_min < move.start_min:
@@ -292,9 +301,12 @@ class DeckSimulatorV2:
                     slot_id = staged['prelaunch_slot_id']
                 if row.launch_move_end_min is not None and time_min >= row.launch_move_end_min:
                     slot_id = row.runway_id
+        recovery_slot_id = (initial_slot_id or row.slot_id) if row else initial_slot_id
+        staged_recovery = context.get('staged_flow', {}).get('aircraft', {}).get(
+            aid, {}).get('recovery_slot_id')
         return AircraftFrame(aid,state,None if pose is None else pose.x,None if pose is None else pose.y,
             None if pose is None else pose.heading_deg,slot_id,None if row is None else row.runway_id,
-            task=job,recovery_slot_id=(context.get('staged_flow', {}).get('aircraft', {}).get(aid, {}).get('recovery_slot_id',row.slot_id) if row else None),
+            task=job,recovery_slot_id=staged_recovery or recovery_slot_id,
             launch_slot_id=None if row is None else row.launch_slot_id,wings=wings,wing_progress=wing_progress),events
 
     def _diagnostic_frame(self, aid, time_min):

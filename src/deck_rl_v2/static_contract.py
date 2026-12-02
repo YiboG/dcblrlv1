@@ -47,6 +47,17 @@ def departure_order(scene):
     return [a.id for a in sorted(aircraft, key=lambda a: a.launch_order)]
 
 
+def launch_waves(scene):
+    """Partition the source departure order into configured consecutive waves."""
+    order = departure_order(scene)
+    if not order:
+        return ()
+    size = (scene.metadata.get('static_schedule_v1') or {}).get('launch_wave_size', len(order))
+    if type(size) is not int or size < 1:
+        raise ValueError('launch_wave_size 必须是正整数')
+    return tuple(tuple(order[index:index + size]) for index in range(0, len(order), size))
+
+
 def ordered_stands(scene, positions):
     order = departure_order(scene)
     levels = stand_levels(scene)
@@ -56,17 +67,22 @@ def ordered_stands(scene, positions):
 
 
 def expected_departure_order(plan, scene, stands):
-    """Move the occupant of the common runway to the head of the source order."""
+    """Move a first-wave runway occupant to the head without crossing waves."""
     order = departure_order(scene)
     if not scene.metadata['static_schedule_v1'].get('allow_same_site_departure'):
         return order
+    waves = launch_waves(scene)
+    if not waves:
+        return order
+    first_wave = list(waves[0])
     rows = plan.schedule.schedules
     runway_ids = {rows[aid].runway_id for aid in order if aid in rows}
     if len(runway_ids) == 1:
         runway_id, = runway_ids
-        for aid in order:
+        for aid in first_wave:
             if stands.get(aid) == runway_id:
-                return [aid, *(other for other in order if other != aid)]
+                return [aid, *(other for other in first_wave if other != aid),
+                        *(other for wave in waves[1:] for other in wave)]
     return order
 
 
@@ -158,6 +174,11 @@ def prepare(scene, *, execution_contract=CONTRACT):
         ready_ids = [s.id for s in scene.slots if set(s.roles) & {'recovery_slot', 'support_slot', FREE_RECOVERY_ROLE}]
     if (departure_required and not ready_ids) or set(ready_ids) - set(scene.slot_by_id):
         raise ValueError('ready_slot_ids 必须是非空有效起飞前位置集合')
+    waves = launch_waves(scene)
+    wave_interval = (meta.get('static_schedule_v1') or {}).get('launch_wave_interval_min', 0)
+    if (not isinstance(wave_interval, (int, float)) or isinstance(wave_interval, bool)
+            or not math.isfinite(wave_interval) or wave_interval < 0):
+        raise ValueError('launch_wave_interval_min 必须是非负有限数')
     if execution_contract in {RANKED_CONTRACT, CONTRACT}:
         levels = stand_levels(scene)
         if raw.get('ready_slot_ids') is not None and any(sid not in levels for sid in ready_ids):
@@ -167,6 +188,8 @@ def prepare(scene, *, execution_contract=CONTRACT):
             raise ValueError('没有声明 nLevel 的可用起飞前阵位')
         meta.update(static_nlevels=levels, static_launch_order=departure_order(scene))
     meta.update(static_execution_contract=execution_contract, static_wing_capabilities=abilities,
+                static_launch_waves=[list(wave) for wave in waves],
+                static_launch_wave_interval_min=float(wave_interval),
                 static_task_wing_requirements=requirements, static_ready_slot_ids=list(ready_ids),
                 static_wing_migration=dict(version=2, projected_precedence={j:list(p) for j,p in projected.items()},
                     source_instances=copy.deepcopy(instances)),
@@ -182,6 +205,10 @@ def prepare(scene, *, execution_contract=CONTRACT):
         if raw.get('allow_same_site_departure'):
             departure_assumption += '占用所选起飞位的飞机可原地暖车后首飞。'
         meta['static_engineering_assumptions'].append(departure_assumption)
+    if raw.get('launch_wave_size') is not None:
+        meta['static_engineering_assumptions'].append(
+            f"放飞按来源 postOrder 每 {raw['launch_wave_size']} 架划分一波；后波不得跨越前波，"
+            f"相邻波最小间隔 {float(wave_interval):g} 分钟。")
     fleet = tuple(replace(a, tasks=tuple(j for j in a.tasks if j not in WINGS)) for a in scene.fleet)
     return replace(scene, metadata=meta, fleet=fleet,
                    task_rules=replace(scene.task_rules, precedence={**precedence, **projected}))
@@ -240,6 +267,49 @@ def departure_issues(plan, expected):
                     key=lambda aid: (rows[aid].launch_start_min, aid))
     if actual != order:
         issues.append('实际放飞顺序与来源 postOrder 或起飞位占用优先规则不一致')
+    configured_waves = launch_waves(expected)
+    wave_members = []
+    offset = 0
+    for configured_wave in configured_waves:
+        size = len(configured_wave)
+        wave_members.append(order[offset:offset + size])
+        offset += size
+    wave_interval = float(expected.metadata.get('static_launch_wave_interval_min', 0.))
+    for previous, following in zip(wave_members, wave_members[1:]):
+        if any(rows.get(aid) is None or rows[aid].launch_end_min is None for aid in previous):
+            issues.append('前一放飞波次缺少完成时刻')
+            continue
+        if any(rows.get(aid) is None or rows[aid].launch_start_min is None for aid in following):
+            issues.append('后一放飞波次缺少开始时刻')
+            continue
+        previous_end = max(rows[aid].launch_end_min for aid in previous)
+        following_start = min(rows[aid].launch_start_min for aid in following)
+        if following_start < previous_end + wave_interval - 1e-7:
+            issues.append('后一放飞波次早于前一波全部完成及配置间隔')
+    if expected.metadata['static_schedule_v1'].get('launch_wave_size') is not None:
+        declared_waves = plan.batch_context.get('launch_waves')
+        if not isinstance(declared_waves, list) or len(declared_waves) != len(wave_members):
+            issues.append('launch_waves: 缺少实际波次记录或波次数量不一致')
+        else:
+            for index, (declared, members) in enumerate(zip(declared_waves, wave_members), start=1):
+                if any(rows.get(aid) is None for aid in members):
+                    issues.append(f'launch_waves: 第 {index} 波缺少排程记录')
+                    continue
+                starts = [rows[aid].launch_start_min for aid in members]
+                ends = [rows[aid].launch_end_min for aid in members]
+                if not isinstance(declared, dict):
+                    issues.append(f'launch_waves: 第 {index} 波声明与实际排程不一致')
+                    continue
+                declared_start = declared.get('launch_start_min')
+                declared_end = declared.get('launch_end_min')
+                if (any(value is None for value in starts + ends)
+                        or not isinstance(declared_start, (int, float))
+                        or not isinstance(declared_end, (int, float))
+                        or declared.get('index') != index
+                        or declared.get('aircraft_ids') != members
+                        or abs(declared_start - min(starts)) > 1e-7
+                        or abs(declared_end - max(ends)) > 1e-7):
+                    issues.append(f'launch_waves: 第 {index} 波声明与实际排程不一致')
     if same_site_enabled and len({rows[aid].runway_id for aid in order if aid in rows}) > 1:
         issues.append('起飞位原地放飞规则要求使用同一选定起飞位')
     warm_sites = declared_warm_sites(expected)
@@ -302,7 +372,10 @@ def _self_taxi_movement_issues(plan, t1, t2):
     from .batch_audit import stationary_pose_matches
 
     issues = []
+    initial_slots = plan.batch_context.get('initial_slots', {})
     for aid, row in plan.schedule.schedules.items():
+        if aid in initial_slots:
+            continue
         recovery = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == 'recovery']
         if (len(recovery) != 1 or len(recovery[0].poses) < 2 or recovery[0].length_m <= 1e-7
                 or recovery[0].duration_min <= 1e-7 or recovery[0].motion_model != 'taxi_forward'
@@ -361,10 +434,13 @@ def audit_optional(plan):
         issues.append('执行场景的放飞选择与来源重新编译不一致')
     if scene.task_rules != expected.task_rules or scene.metadata.get('basedata') != expected.metadata.get('basedata'):
         issues.append('普通工序/资源契约与来源重新编译不一致')
-    for name in ('static_wing_capabilities','static_task_wing_requirements','static_wing_migration'):
+    raw = selected['source_payload']['baseData']['geometry'].get('static_schedule_v1', {})
+    metadata_fields = ['static_wing_capabilities','static_task_wing_requirements','static_wing_migration']
+    if 'launch_wave_size' in raw:
+        metadata_fields.extend(('static_launch_waves','static_launch_wave_interval_min'))
+    for name in metadata_fields:
         if scene.metadata.get(name) != expected.metadata.get(name):
             issues.append(f'{name}: 执行契约与来源输入重新编译不一致')
-    raw = selected['source_payload']['baseData']['geometry'].get('static_schedule_v1', {})
     ground_movement_policy = expected.metadata['static_schedule_v1'].get('ground_movement_policy')
     self_taxi = ground_movement_policy == 'self_taxi_outside_support'
     if scene.metadata['static_schedule_v1'].get('ground_movement_policy') != ground_movement_policy:
@@ -373,6 +449,9 @@ def audit_optional(plan):
             != expected.metadata['static_schedule_v1'].get('allow_same_site_departure', False)):
         issues.append('allow_same_site_departure: 执行契约与来源输入重新编译不一致')
     recovery_right_of_entry = expected.metadata['static_schedule_v1'].get('recovery_right_of_entry')
+    initial_deck = bool(expected.fleet) and all(
+        aircraft.initial_slot is not None for aircraft in expected.fleet
+    )
     if scene.metadata['static_schedule_v1'].get('recovery_right_of_entry') != recovery_right_of_entry:
         issues.append('recovery_right_of_entry: 执行契约与来源输入重新编译不一致')
     if self_taxi and contract != CONTRACT:
@@ -395,7 +474,7 @@ def audit_optional(plan):
             issues.append(f'{aid}: packed_forward 回收未使用前挤位置')
         if row.slot_id in unavailable or row.launch_slot_id in unavailable:
             issues.append(f'{aid}: 停放/起飞使用不可用阵位')
-        if recovery_right_of_entry:
+        if recovery_right_of_entry and not initial_deck:
             site = expected.slot_by_id.get(row.slot_id)
             if site is None or not right_of_recovery_entry(expected, site.pose):
                 issues.append(f'{aid}: 回收位中心必须在来源回收点右侧')
@@ -426,9 +505,13 @@ def audit_optional(plan):
         if actual_order != expected_order:
             issues.append('实际放飞顺序与真实起飞前站位的出发等级/弓侧优先不一致')
     simulator = DeckSimulatorV2(plan)
-    t1 = max(r.recovery_end_min + 1. for r in rows.values())
-    landings = [m.start_min for m in plan.movements.values() if m.kind == 'landing']
-    release = max(landings, default=math.inf)
+    if initial_deck:
+        t1 = min(aircraft.arrival_time_min for aircraft in expected.fleet)
+        release = t1
+    else:
+        t1 = max(r.recovery_end_min + 1. for r in rows.values())
+        landings = [m.start_min for m in plan.movements.values() if m.kind == 'landing']
+        release = max(landings, default=math.inf)
     knots = {t1}
     for m in plan.movements.values():
         if m.kind != 'launch':
@@ -553,7 +636,8 @@ def audit_optional(plan):
             issues.append(f'{aid}: 翼态转换未保持真实停放位姿')
         shutdown = [e['end_min'] for e in plan.batch_context.get('ground_engine_events',{}).get(aid,())
                     if e['kind']=='shutdown']
-        if not shutdown or w.start_min<min(shutdown)-1e-7:
+        initially_on = plan.batch_context.get('initial_engine_on', {}).get(aid, True)
+        if initially_on and (not shutdown or w.start_min<min(shutdown)-1e-7):
             issues.append(f'{aid}: 关机完成前执行转换')
         site = next((s for s in expected.compatible_slots(aid) if pose_allowed(expected,w.pose,s.pose)), None)
         if site is None or (cap['allowed_slot_ids'] is not None and site.id not in cap['allowed_slot_ids']):

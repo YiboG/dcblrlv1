@@ -507,8 +507,9 @@ def layout_to_scenario_dict(
     payload, source_path, source_sha256 = _load(source)
     cat = _Catalogue(payload)
     batch, layout, lp = _select(cat, batch_id, layout_id)
-    if int(layout.get("type", 2)) != 2:
-        _unsupported(f"{lp}.type", "V2 currently executes inbound recovery layouts (type=2); support-only and pre-launch workflows need separate runtime state")
+    layout_type = int(layout.get("type", 2))
+    if layout_type not in (1, 2):
+        _unsupported(f"{lp}.type", "V2 currently executes pre-launch (type=1) or inbound recovery (type=2) layouts")
     base = cat.base
     geom = _object(base.get("geometry"), "baseData.geometry")
     for field in ("kinematics", "tow", "simulation"):
@@ -623,8 +624,20 @@ def layout_to_scenario_dict(
             if same_site and static_profile.get('ground_movement_policy') != 'self_taxi_outside_support':
                 _unsupported(key, 'same-site departure requires static self-taxi scheduling')
             static_profile['allow_same_site_departure'] = same_site
-    optional_departures = (mode == 'batch' and static_profile is not None
+        if 'launch_wave_size' in raw_static:
+            static_profile['launch_wave_size'] = _integer(
+                raw_static['launch_wave_size'], f'{field}.launch_wave_size', minimum=1)
+        if 'launch_wave_interval_min' in raw_static:
+            if 'launch_wave_size' not in raw_static:
+                _error(f'{field}.launch_wave_interval_min', 'requires launch_wave_size')
+            static_profile['launch_wave_interval_min'] = _number(
+                raw_static['launch_wave_interval_min'],
+                f'{field}.launch_wave_interval_min', minimum=0)
+    static_schedule = mode == 'batch' and static_profile is not None
+    optional_departures = (static_schedule
                            and static_profile.get('ground_movement_policy') == 'self_taxi_outside_support')
+    if layout_type == 1 and not static_schedule:
+        _unsupported(f"{lp}.type", "pre-launch layouts require static scheduling")
     for field in ("keypoints", "rows"):
         _array(geom.get(field), f"baseData.geometry.{field}")
     stage_intervals = {
@@ -871,11 +884,9 @@ def layout_to_scenario_dict(
             complete.update(ready)
             remaining.difference_update(ready)
         point_type = int(aircraft.get("pointType", 0))
+        initial_slot = None
+        initial_wings = None
         if point_type in (1, 2):
-            if selected or launch_required:
-                _unsupported(f"{ap}.pointType", "active already-on-deck/free-position aircraft cannot be converted to an inbound recovery mission")
-            _require_zero(aircraft, ("flightSite", "eligibleFlightSites", "takeoffTime", "landingTime", "movable",
-                                   "takeoffTimeMin", "launchDeadlineMin", "arrivalTimeMin", "preOrder", "recoveryOrder"), ap)
             if not aircraft.get("ewingStatus"):
                 _error(f"{ap}.ewingStatus", "a static occupant requires an explicit wing state for its physical footprint")
             wings = {"展开": "unfolded", "折叠": "folded", "unfolded": "unfolded", "folded": "folded", "": "folded"}[aircraft.get("ewingStatus", "")]
@@ -897,21 +908,35 @@ def layout_to_scenario_dict(
                               "envelope_length_m": types[kind]["length_m"],
                               "envelope_width_m": types[kind].get("unfolded_span_m", types[kind]["width_m"])})
                 rows.append({"id": row_id, "zone": "@free-points", "slot_ids": [sid], "entrance_pose": pose})
-            static.append({"id": aid, "type": kind, "slot": sid, "wings": wings, "movable": False})
-            continue
-        if aircraft.get("scurSite") not in (None, "") or aircraft.get("location") is not None:
+            active_on_deck = point_type == 1 and static_schedule and bool(selected or launch_required)
+            if not active_on_deck:
+                if selected or launch_required:
+                    _unsupported(
+                        f"{ap}.pointType",
+                        "active already-on-deck/free-position aircraft require pointType=1 with static scheduling",
+                    )
+                _require_zero(aircraft, ("flightSite", "eligibleFlightSites", "takeoffTime", "landingTime", "movable",
+                                       "takeoffTimeMin", "launchDeadlineMin", "arrivalTimeMin", "preOrder", "recoveryOrder"), ap)
+                static.append({"id": aid, "type": kind, "slot": sid, "wings": wings, "movable": False})
+                continue
+            _require_zero(aircraft, ("landingTime", "movable", "arrivalTimeMin", "preOrder", "recoveryOrder"), ap)
+            initial_slot, initial_wings = sid, wings
+        if point_type == 0 and (aircraft.get("scurSite") not in (None, "") or aircraft.get("location") is not None):
             _error(f"{ap}.pointType", "pointType=0 is unplaced; a supplied current site/location would otherwise be lost")
-        inbound_form = {"展开": "unfolded", "折叠": "folded", "unfolded": "unfolded", "folded": "folded", "": None}[aircraft.get("ewingStatus", "")]
-        if not batch_mode and inbound_form is not None and inbound_form != simulation.get("collision_wings"):
-            _unsupported(f"{ap}.ewingStatus", f"the inbound wing form {inbound_form!r} differs from baseData.geometry.simulation.collision_wings={simulation.get('collision_wings')!r}; V2 uses a single movement collision form")
-        order = int(aircraft.get("preOrder") or aircraft.get("recoveryOrder") or ai + 1)
-        if aircraft.get("preOrder") and aircraft.get("recoveryOrder") and aircraft["preOrder"] != aircraft["recoveryOrder"]:
-            _error(f"{ap}.preOrder", "conflicts with recoveryOrder")
-        arrival = aircraft.get("arrivalTimeMin")
-        landing = _absolute_minutes(aircraft.get("landingTime"), payload, f"{ap}.landingTime")
-        if arrival is not None and landing is not None and abs(float(arrival) - landing) > 1e-9:
-            _error(f"{ap}.landingTime", "conflicts with arrivalTimeMin")
-        arrival = float(arrival) if arrival is not None else (landing if landing is not None else start + interval * (order - 1))
+        if initial_slot is None:
+            inbound_form = {"展开": "unfolded", "折叠": "folded", "unfolded": "unfolded", "folded": "folded", "": None}[aircraft.get("ewingStatus", "")]
+            if not batch_mode and inbound_form is not None and inbound_form != simulation.get("collision_wings"):
+                _unsupported(f"{ap}.ewingStatus", f"the inbound wing form {inbound_form!r} differs from baseData.geometry.simulation.collision_wings={simulation.get('collision_wings')!r}; V2 uses a single movement collision form")
+            order = int(aircraft.get("preOrder") or aircraft.get("recoveryOrder") or ai + 1)
+            if aircraft.get("preOrder") and aircraft.get("recoveryOrder") and aircraft["preOrder"] != aircraft["recoveryOrder"]:
+                _error(f"{ap}.preOrder", "conflicts with recoveryOrder")
+            arrival = aircraft.get("arrivalTimeMin")
+            landing = _absolute_minutes(aircraft.get("landingTime"), payload, f"{ap}.landingTime")
+            if arrival is not None and landing is not None and abs(float(arrival) - landing) > 1e-9:
+                _error(f"{ap}.landingTime", "conflicts with arrivalTimeMin")
+            arrival = float(arrival) if arrival is not None else (landing if landing is not None else start + interval * (order - 1))
+        else:
+            order, arrival = ai + 1, start
         takeoff = aircraft.get("takeoffTimeMin")
         absolute_takeoff = _absolute_minutes(aircraft.get("takeoffTime"), payload, f"{ap}.takeoffTime")
         if takeoff is not None and absolute_takeoff is not None and abs(float(takeoff) - absolute_takeoff) > 1e-9:
@@ -950,11 +975,14 @@ def layout_to_scenario_dict(
             launch_durations.add(float(cat.jobs[jid]["mtime"]))
         fleet.append({"id": aid, "type": kind, "tasks": support, "recovery_order": order,
                       "arrival_time_min": arrival, "launch_required": launch_required,
+                      "initial_slot": initial_slot, "initial_wings": initial_wings or "unfolded",
                       "takeoff_time_min": takeoff, "launch_deadline_min": aircraft.get("launchDeadlineMin"),
                       "priority": aircraft.get("priority", 0),
                       "launch_order": _integer(aircraft.get('postOrder'),f'{ap}.postOrder',minimum=1) if batch_mode and launch_required else None})
     if not fleet:
-        _unsupported(f"{lp}.aircrafts", "a static-only layout is preserved by the reader but V2 requires at least one active inbound aircraft")
+        _unsupported(f"{lp}.aircrafts", "the selected layout contains no active aircraft")
+    if any(aircraft['initial_slot'] for aircraft in fleet) and any(not aircraft['initial_slot'] for aircraft in fleet):
+        _unsupported(f"{lp}.aircrafts", "active initial-deck aircraft cannot be mixed with inbound recovery aircraft")
     if batch_mode:
         departing = [aircraft for aircraft in fleet if aircraft['launch_required']]
         launch_order = [aircraft['launch_order'] for aircraft in departing]
@@ -1067,8 +1095,10 @@ def layout_to_scenario_dict(
                 "effective_basedata_note": "metadata.basedata removes unavailable instances and site coverage; source_payload.baseData retains the complete input.",
                 "capabilities": {
                     "declared_site_interference": False,
-                    "inbound_recovery": True, "static_site_occupants": True, "static_free_points": True,
-                    "active_on_deck_tasks": False, "in_progress_tasks": False,
+                    "inbound_recovery": not any(a["initial_slot"] for a in fleet),
+                    "static_site_occupants": True, "static_free_points": True,
+                    "active_on_deck_tasks": any(a["initial_slot"] for a in fleet),
+                    "in_progress_tasks": False,
                     "cross_aircraft_dependencies": False,
                     "time_windows": "aircraft and support-site windows",
                     "stage_intervals": "transport and departure",

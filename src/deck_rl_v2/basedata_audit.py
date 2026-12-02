@@ -41,10 +41,16 @@ def _static_visits(plan, row):
     from .parking_heading import allowed
     scene = plan.scenario
     recovery = plan.movement(row.aircraft_id, 'recovery')
-    if recovery is None or not recovery.poses:
-        raise ValueError('missing recovery endpoint for static visits')
-    pose, node = recovery.poses[-1], 'slot:' + row.slot_id
-    first = row.recovery_end_min
+    if recovery is not None and recovery.poses:
+        pose, node = recovery.poses[-1], 'slot:' + row.slot_id
+        first = row.recovery_end_min
+    else:
+        aircraft = scene.aircraft_by_id[row.aircraft_id]
+        if not aircraft.initial_slot or aircraft.initial_slot not in scene.slot_by_id:
+            raise ValueError('missing recovery endpoint for static visits')
+        pose = scene.slot_by_id[aircraft.initial_slot].pose
+        node = 'slot:' + aircraft.initial_slot
+        first = row.recovery_end_min
     visits = []
     moves = sorted((m for m in plan.movements.values() if m.aircraft_id == row.aircraft_id
                     and m.kind not in {'landing', 'recovery', 'launch'}), key=lambda m:m.start_min)
@@ -469,6 +475,30 @@ def audit_recovery_intervals(plan) -> dict[str, Any]:
     if not scene.metadata.get('layout_input'):
         return dict(status='PASS', issues=[], recoveries=[],
                     note='Legacy input retains its historical recovery semantics.')
+    initial = [aircraft for aircraft in scene.fleet if aircraft.initial_slot]
+    if len(initial) == len(scene.fleet):
+        invalid = [
+            f'{movement.aircraft_id}/{movement.kind}'
+            for movement in plan.movements.values()
+            if movement.kind in {'landing', 'recovery'}
+        ]
+        if invalid:
+            return dict(
+                status='FAIL',
+                issues=[
+                    'Initial-deck execution contains landing or recovery movements: '
+                    + ', '.join(invalid)
+                ],
+                recoveries=[],
+                mode='initial_deck',
+            )
+        return dict(status='PASS', issues=[], recoveries=[], mode='initial_deck',
+                    initial_slots={aircraft.id: aircraft.initial_slot for aircraft in initial},
+                    note='All active aircraft start on deck, so no recovery interval applies.')
+    if initial:
+        return dict(status='FAIL',
+                    issues=['Initial-deck and inbound-recovery aircraft cannot share one batch.'],
+                    recoveries=[], mode='mixed')
     interval = float(scene.recovery_interval_min)
     if not math.isfinite(interval) or interval < 0:
         return dict(status='FAIL', issues=['Recovery start interval is invalid.'], recoveries=[])

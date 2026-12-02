@@ -32,7 +32,8 @@ from .path_network import PathResult, build_takeoff_track, slot_node
 from .parking_heading import candidates as parking_poses, policy as parking_policy
 from .pipeline import ScenarioReport, audit_plan
 from .static_contract import (CONTRACT, OBJECTIVE, WINGS, prepare, transition_clear, metrics,
-                              objective_key, departure_order, stand_levels, ordered_stands)
+                              objective_key, departure_order, launch_waves as configured_launch_waves,
+                              stand_levels, ordered_stands)
 from .recovery_parking import is_free_recovery_site, right_of_recovery_entry
 from .static_deck import _query_observation_counts
 from .run_timing import phase, timed
@@ -417,6 +418,9 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             raise ValueError('STATIC_CHAIN_BRANCH_CAP 必须是正整数')
     fleet = sorted(scene.fleet, key=lambda a:(a.recovery_order,a.id))
     ids = [a.id for a in fleet]
+    initial_deck = all(a.initial_slot is not None for a in fleet)
+    if not initial_deck and any(a.initial_slot is not None for a in fleet):
+        raise ValueError('静态调度不能混用初始甲板机与入场回收机')
     origin = fleet[0].arrival_time_min
     rules = scene.task_rules
     region = restricted_region(scene)
@@ -448,7 +452,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     execution_identity = (catalog_cache['identity'] if scene is network_scene
                           else _catalog_cache_identity(scene))
     unavailable = _unavailable_site_ids(scene)
-    sequence = departure_order(scene)
+    waves = configured_launch_waves(scene)
+    sequence = [aid for wave in waves for aid in wave]
+    wave_sizes = tuple(len(wave) for wave in waves)
+    wave_interval_min = float(scene.metadata.get('static_launch_wave_interval_min', 0.))
     order_index = {aid: index for index, aid in enumerate(sequence)}
     launch_sites = [s for s in scene.slots if s.id not in unavailable
                     and 'launch_staging' in s.roles
@@ -1129,12 +1136,31 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         runway=next((r for r in scene.runways if launch_site is not None and r.id==launch_site.id),None)
         for aid in sequence:
             tracks[aid],fractions[aid]=build_takeoff_track(runway,step_m=10.)
+        actual_departure_order = sorted(sequence, key=lambda aid:st.rows[aid].launch_start_min)
+        actual_waves = []
+        offset = 0
+        for wave_index, size in enumerate(wave_sizes, start=1):
+            members = actual_departure_order[offset:offset + size]
+            offset += size
+            actual_waves.append(dict(
+                index=wave_index,
+                aircraft_ids=list(members),
+                launch_start_min=min(st.rows[aid].launch_start_min for aid in members),
+                launch_end_min=max(st.rows[aid].launch_end_min for aid in members),
+            ))
         context=dict(execution_contract=CONTRACT,objective_version=OBJECTIVE,
-            initial_wings={aid:'unfolded' for aid in ids},recovery_gate_min=st.t1,service_gate_min=st.t2,
+            initial_slots={aid:scene.aircraft_by_id[aid].initial_slot for aid in ids
+                           if scene.aircraft_by_id[aid].initial_slot is not None},
+            initial_wings={aid:(scene.aircraft_by_id[aid].initial_wings if initial_deck else 'unfolded')
+                           for aid in ids},
+            initial_engine_on={aid:not initial_deck for aid in ids},
+            launch_waves=actual_waves,
+            recovery_gate_min=st.t1,service_gate_min=st.t2,
             objective_start_min=origin,objective_elapsed_min=finish-origin,
-            launch_order=sorted(sequence, key=lambda aid:st.rows[aid].launch_start_min),
+            launch_order=actual_departure_order,
             static_schedule_v1=dict(final_slots=st.finals,release_min=st.release,
                 recovery_gate_min=st.t1,service_gate_min=st.t2,route_catalog_cache=catalog_cache,
+                launch_wave_interval_min=wave_interval_min,
                 branch_ordering='bounded_event_dfs',execution_identity=execution_identity,
                 transition_model='convex-endpoint-projection',engineering_assumptions=scene.metadata['static_engineering_assumptions']),
             support_resource_assignments=st.assignments,support_sites=st.service_sites,
@@ -1234,11 +1260,19 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     child.rows[aid] = replace(child.rows[aid], finish_min=child.busy[aid])
             child.launch_arrangements = {}
             runway = next((r for r in scene.runways if launch_site is not None and r.id==launch_site.id),None)
-            departure_sequence = sequence
+            departure_sequence = list(sequence)
             if runway is not None and same_site_departure:
-                occupant = next((aid for aid in sequence if _same_pose(child.world[aid][0], runway.entry_pose)), None)
+                first_wave = list(waves[0]) if waves else []
+                occupant = next((aid for aid in first_wave
+                                 if _same_pose(child.world[aid][0], runway.entry_pose)), None)
                 if occupant is not None:
-                    departure_sequence = [occupant] + [aid for aid in sequence if aid != occupant]
+                    departure_sequence = [occupant] + [aid for aid in first_wave if aid != occupant]
+                    departure_sequence.extend(aid for wave in waves[1:] for aid in wave)
+            wave_boundaries = set()
+            offset = 0
+            for size in wave_sizes[:-1]:
+                offset += size
+                wave_boundaries.add(offset)
             frontier = None
             if _frontiers is not None:
                 frontier = dict(runway=runway.id if runway else None, launched=-1, next_aircraft=None,
@@ -1298,7 +1332,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                         _,end = dispatch(candidate,aid,tow_result,end,'launch_tow',
                                          slot_node(candidate.positions[aid]),slot_node(warm_site.id),form)
                     release = scene.aircraft_by_id[aid].takeoff_time_min or 0.
-                    warm_begin = max(end,release-3.-taxi_result.duration_min)
+                    wave_launch_min = -math.inf
+                    if index in wave_boundaries:
+                        previous_wave_end = max(
+                            candidate.rows[previous].launch_end_min
+                            for previous in departure_sequence[:index]
+                        )
+                        wave_launch_min = previous_wave_end + wave_interval_min
+                    warm_begin = max(end,release-3.-taxi_result.duration_min,
+                                     wave_launch_min-3.-taxi_result.duration_min)
                     warm_end = warm_begin+3.
                     candidate.events[aid].append(asdict(EngineAction('warmup',warm_begin,warm_end,warm_site.id)))
                     taxi_end = warm_end+taxi_result.duration_min
@@ -1671,6 +1713,20 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     initial=SearchState(clock=origin)
     for a in scene.deck_aircraft:
         initial.world[a.id]=scene.slot_by_id[a.slot_id].pose,a.wings
+    if initial_deck:
+        initial.recovered = len(fleet)
+        initial.t1 = initial.release = origin
+        for aircraft in fleet:
+            slot_id = aircraft.initial_slot
+            initial.world[aircraft.id] = scene.slot_by_id[slot_id].pose, aircraft.initial_wings
+            initial.positions[aircraft.id] = slot_id
+            initial.parking[aircraft.id] = slot_id
+            initial.rows[aircraft.id] = AircraftSchedule(
+                aircraft.id, slot_id, '', origin, origin, {}, {}, origin,
+                None, None, None, None, origin,
+            )
+            initial.busy[aircraft.id] = origin
+            initial.events[aircraft.id] = []
     for r in scene.metadata.get('basedata',{}).get('moveres',()):
         if r['type']=='R015':
             initial.tugs[str(r['id'])]=scene.slot_by_id[r['cspos']].pose,0.,float(r['speed'])
@@ -2380,7 +2436,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         progress['improved_at'] = time.perf_counter()
         try:
             try:
-                if park(0, initial) and not improving:
+                if park(initial.recovered, initial) and not improving:
                     construction['solved'] = 1
             except _ConstructionExhausted as done:
                 if str(done) != 'constructive_layout_limit':

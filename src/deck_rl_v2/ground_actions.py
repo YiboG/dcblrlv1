@@ -97,14 +97,16 @@ def centered_rear_path_clear(aircraft_type, poses, obstacles):
     return True
 
 
-def engine_intervals(enter_min, leave_min, actions, warm_sites):
+def engine_intervals(enter_min, leave_min, actions, warm_sites, *, initial_on=True):
     """Validate state transitions and return half-open protected intervals.
 
-    Entry is engine-on. Shutdown protects until completion. A warm-up both
-    starts protection and blocks self-powered motion until it finishes.
+    Shutdown protects until completion. A warm-up both starts protection and
+    blocks self-powered motion until it finishes.
     """
     actions = sorted(actions, key=lambda action: action.start_min)
-    active, on_since, available = True, enter_min, enter_min
+    active = bool(initial_on)
+    on_since = enter_min if active else None
+    available = enter_min
     intervals = []
     for action in actions:
         start, end = action.start_min, action.end_min
@@ -114,8 +116,10 @@ def engine_intervals(enter_min, leave_min, actions, warm_sites):
         if action.kind == 'shutdown':
             if not active or abs(end - start - 1.) > 1e-7:
                 raise ValueError('shutdown needs one minute with the engine on')
+            assert on_since is not None
             intervals.append((on_since, end))
             active = False
+            on_since = None
         elif action.kind == 'warmup':
             if active or action.site not in warm_sites or abs(end - start - 3.) > 1e-7:
                 raise ValueError('warm-up needs three minutes at a declared warm-up site with the engine off')
@@ -124,13 +128,15 @@ def engine_intervals(enter_min, leave_min, actions, warm_sites):
             raise ValueError(f'unsupported engine action {action.kind}')
         available = end
     if active:
+        assert on_since is not None
         intervals.append((on_since, leave_min))
     return tuple(intervals)
 
 
-def motion_state_issues(moves, enter_min, leave_min, actions, warm_sites):
+def motion_state_issues(moves, enter_min, leave_min, actions, warm_sites, *, initial_on=True):
     """Require a complete event chain for the engine state declared by each leg."""
-    protected = engine_intervals(enter_min, leave_min, actions, warm_sites)
+    protected = engine_intervals(
+        enter_min, leave_min, actions, warm_sites, initial_on=initial_on)
     issues = []
     for move in moves:
         start, end = move.start_min, move.end_min
@@ -151,9 +157,12 @@ def audit_ground_engine_states(plan, events):
     warm_sites = declared_warm_sites(scene)
     simulator = DeckSimulatorV2(plan)
     issues, windows = [], {}
+    initial_states = plan.batch_context.get('initial_engine_on', {})
     for aid, row in plan.schedule.schedules.items():
         departing = scene.aircraft_by_id[aid].launch_required
         actions = tuple(events.get(aid, ()))
+        initial_on = (initial_states.get(aid, True)
+                      if isinstance(initial_states, dict) else bool(initial_states))
         if departing:
             if row.launch_start_min is None or row.launch_end_min is None:
                 issues.append(f'{aid}: missing departure time for engine-state audit')
@@ -166,13 +175,15 @@ def audit_ground_engine_states(plan, events):
                 issues.append(f'{aid}: aircraft retained on deck has a departure warm-up')
         moves = [move for move in plan.movements.values() if move.aircraft_id == aid]
         try:
-            windows[aid] = engine_intervals(row.recovery_start_min, leave, actions, warm_sites)
+            windows[aid] = engine_intervals(
+                row.recovery_start_min, leave, actions, warm_sites, initial_on=initial_on)
             issues.extend(f'{aid}/{issue}' for issue in motion_state_issues(moves, row.recovery_start_min,
-                                                                             leave, actions, warm_sites))
+                leave, actions, warm_sites, initial_on=initial_on))
         except ValueError as error:
             issues.append(f'{aid}: {error}')
             continue
-        if departing and actions and max(actions, key=lambda action: action.end_min).kind == 'shutdown':
+        if departing and not any(start <= row.launch_start_min + EPS <= end + EPS
+                                 for start, end in windows[aid]):
             issues.append(f'{aid}: engine is off at the start of flight')
         for action in actions:
             if action.kind != 'warmup':
