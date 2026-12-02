@@ -5,7 +5,7 @@
 .gitignore[FC5T]: F:定义本仓库生成物、缓存与本机配置的 Git 忽略规则 | R:- | A:- | S:通用隐藏目录规则已覆盖项目级 Codex 配置，其专用规则也涵盖备份
 AGENTS.md[SC7S]: F:设定项目代理规则入口与 AOCI 认知、维护及交付验证合同 | R:- | A:AGENT.md 规则入口，AOCI 托管区块 | S:源文件证据仍是修改和验证的依据；上下文压缩后必须重新建立当前认知收据
 README.md[SB6T]: F:说明 V2 静态调度、单机路线与桌面演示入口并记录历史算例 | R:code:src/deck_rl_v2/program.py,code:src/deck_rl_v2/algorithms.py,code:docs/route_json_interface.md | A:V2 CLI、桌面演示、用例配置 | S:新调度需要静态契约，学习排序需兼容检查点；历史算例只有可行性证据。
-pyproject.toml[FV6T]: F:定义Python构建、依赖、命令入口、随包资源和测试收集 | R:code:src/deck_rl/cli.py,code:src/deck_rl_worker.py,code:src/deck_rl_v2/ppo_rrt_policy.json | A:deck-rl，assets，pytest | S:独立worker引导模块及冻结PPO权重必须随包，安装后不依赖本机实验目录
+pyproject.toml[FV6T]: F:定义Python构建、命令和随包资源，并从正式测试及指定本地目录收集pytest | R:code:src/deck_rl/cli.py,code:src/deck_rl_worker.py,code:src/deck_rl_v2/ppo_rrt_policy.json | A:deck-rl，assets，pytest.testpaths | S:独立worker引导和冻结权重必须随包；实验树仅显式纳入版本化的四阶段回归目录。
 start_visualization.ps1[OU4T]: F:通过本地回环启动或检查静态推演界面并记录运行日志 | R:code:visualization/index.html,code:tools/startup_common.ps1 | A:-Port，-CheckOnly，-NoBrowser | S:已有监听必须实际返回匹配前端才会复用
 一键启动V2演示.bat[OU3T]: F:在 Windows 上从当前脚本所在目录启动 V2 桌面演示 | R:code:tools/start_desktop.ps1 | A:-Demo v2 | S:传递退出码，失败时保留窗口供查看
 启动V2演示.bat[OU3T]: F:提供另一名称下的 V2 桌面启动入口并转发参数 | R:code:tools/start_desktop.ps1 | A:-Demo v2 | S:失败明确暂停并返回底层退出码
@@ -203,8 +203,8 @@ __main__.py[EB4T]: F:为 python -m deck_rl_v2 提供入口并传播 CLI 退出�
 algorithms.py[AB7M]: F:注册和分派静态调度算法，校验业务能力、生成执行记录并核验历史身份 | R:code:src/deck_rl_v2/paper_ppo_rrt.py,code:src/deck_rl_v2/physical_constraints.py,code:src/deck_rl_v2/saved_report.py,code:src/deck_rl_v2/gui.py | A:ALGORITHMS，DEFAULT_ALGORITHM，algorithm_capability，solve_with_algorithm，restore_execution | S:逐机放飞与原地暖车首飞只允许静态自行滑行流程。直接入口同样验证；历史重载核对实际算法、流程及输入身份。
 allocator.py[KW7L]: F:为有限机位仿真建立 CP-SAT 分配与任务资源模型，返回可行排程候选 | R:code:src/deck_rl_v2/scenario.py,code:src/deck_rl_v2/path_network.py | A:allocate_layout，AllocationResult，schedule_support_tasks | S:统一 JSON 的排标签仅分组；兼容 YAML 才保留旧行栈纪律，实际占用还须独立验证
 basedata_audit.py[TW7L]: F:按来源复核保障工序、资源、实际站位和阶段间隔，汇总批次与静态执行审计 | R:code:src/deck_rl_v2/layout_input.py,code:src/deck_rl_v2/batch_audit.py,code:src/deck_rl_v2/static_deck.py,code:src/deck_rl_v2/run_timing.py | A:audit_support_jobs，audit_site_occupancy，audit_recovery_intervals，audit_stage_intervals，audit_basedata_plan | S:访问窗以真实移动为边界，留场末站持续占用至计划结束；翼态能力不计必做工序。自行滑行用实际暖机起点复核离场间隔。
-basedata_benchmark.py[XB5M]: F:按显式算法执行BaseData基准，保存执行场景、业务审计并联合导出回放与帧数据 | R:code:src/deck_rl_v2/layout_input.py,code:src/deck_rl_v2/algorithms.py,code:src/deck_rl_v2/execution_input.py,code:src/deck_rl_v2/viewer.py | A:run_attempt，execution_projection，main | S:统一静态输入保留候选目录；静态求解成功后以实际场景刷新快照，包含迁移后的普通任务、前驱及执行契约，保留来源身份。
-basedata_input.py[IB5M]: F:核对 BaseData 与几何目录并生成保留业务身份的标准仿真输入 | R:code:src/deck_rl_v2/layout_input.py | A:load_sources，build_task_input，build_v2_scenario | S:演示机体与抽象分类的对应关系是显式假设
+basedata_benchmark.py[XB5M]: F:按显式算法执行BaseData基准，保存场景、业务审计及回放到指定目录 | R:code:src/deck_rl_v2/layout_input.py,code:src/deck_rl_v2/algorithms.py,code:src/deck_rl_v2/viewer.py | A:run_attempt，execution_projection，main | S:统一静态输入保留候选目录；成功后按实际场景刷新快照并保留来源身份。默认输出与BaseData界面读取共享实验目录。
+basedata_input.py[IB5M]: F:核对BaseData及几何来源并生成保留业务身份的输入、场景和运行请求 | R:code:src/deck_rl_v2/layout_input.py,code:src/deck_rl_v2/basedata_benchmark.py | A:load_sources，build_task_input，build_v2_scenario | S:演示机体与抽象分类映射是显式假设；请求输出目录位于BaseData实验下。
 batch_audit.py[TB7L]: F:复核全体回收、保障、翼态、移动和牵引链及连续净空，核对实际离场集合与顺序 | R:code:src/deck_rl_v2/mission.py,code:src/deck_rl_v2/static_contract.py,code:src/deck_rl_v2/basedata_audit.py,code:src/deck_rl_v2/run_timing.py | A:audit_batch_plan，audit_batch_mobile_execution，audit_batch_aircraft_sweeps，stationary_pose_matches，launch_stands，_SweepAuditReuse | S:留场机禁离场轨迹且持续纳入扫掠；静态离场重编来源。扫掠仅限同轮同物理快照及净空复用，独立重载重算。
 batch_solver.py[KW7L]: F:构造批次路线目录、排程和回放执行，允许复用当前曲线采样轮廓构造完整连续扫掠 | R:code:src/deck_rl_v2/batch_visits.py,code:src/deck_rl_v2/recovery_parking.py,code:src/deck_rl_v2/path_network.py,code:src/deck_rl_v2/geometry.py | A:_route_catalog，_construct，solve_batch_scenario，_networks，_tow_networks，_sweep | S:传入形状须逐姿态对应，仍执行凸包、转角偏差与原净空；普通图边及着舰保持固定采样，自适应限RRT副本
 batch_visits.py[KW6S]: F:在批处理模型中绑定多站访问窗口、作业位置选择与牵引用量，并从执行轨迹还原停放 | R:code:src/deck_rl_v2/batch_solver.py,code:src/deck_rl_v2/batch_audit.py | A:SupportVisits，actual_visits | S:作业窗口来自真实移位和最终驶离，不能以任务元数据代替
@@ -226,7 +226,7 @@ execution_input.py[AB6T]: F:按所选算法准备执行场景，对通用流程�
 figure.py[IU5L]: F:绘制 V2 场景、分配、路径、时间线及内嵌机体图像的 SVG | R:code:src/deck_rl_v2/labels.py,code:assets/aircraft/manifest.json | A:write_layout_svg，aircraft_image_box | S:-
 geometry.py[CB7M]: F:构造实际机体和牵引轮廓，复用原轮廓旋转中心并检查甲板、舰岛、净空与站位几何 | R:code:src/deck_rl_v2/scenario.py | A:aircraft_polygon，slot_envelope，collision_form_for_state，_rotated_outline，_outline_center | S:旋转中心缓存每进程限128项，旋转轮廓和原始机体多边形缓存各限2048项、牵引轮廓限512项；margin与transition保持外层处理，状态化检测仍须显式翼态。
 gui.py[EU7L]: F:提供场景、两种静态调度和策略选择，后台求解并展示认证进度，联合导出CSV与HTML并回放保存计划 | R:code:src/deck_rl_v2/algorithms.py,code:src/deck_rl_v2/saved_report.py,code:src/deck_rl_v2/execution_input.py,code:src/deck_rl_v2/viewer.py | A:DEMO_ALGORITHM_IDS，prepare_gui_execution_scenario，DeckDemoGUI，load_gui_scenario，refresh_scenario_choices，_worker | S:旧回放标签只用于展示，停用身份不进入求解选择。静态输入保留全阵位；所选和实际算法须一致，有认证解时预算终止返回最好方案。
-gui_results.py[IU5M]: F:按批次显示当前统一 JSON 与已保存 BaseData 运行证据 | R:code:src/deck_rl_v2/layout_input.py,code:src/deck_rl_v2/saved_report.py | A:BaseDataResultsPanel，saved_attempt，v2_status | S:历史曲线绑定保存时的源几何，不能用来确认编辑后的场景
+gui_results.py[IU5M]: F:按批次显示统一输入和实验归档中已保存的BaseData运行证据 | R:code:src/deck_rl_v2/layout_input.py,code:src/deck_rl_v2/saved_report.py | A:BaseDataResultsPanel，saved_attempt，v2_status | S:V1矩阵和V2稳定运行读不同档案；历史曲线绑定保存时几何，不能确认编辑后的场景。
 insertion.py[KW6L]: F:比较已有计划与插入候选，评估冻结前缀、任务时间和扰动 | R:code:src/deck_rl_v2/mission.py,code:src/deck_rl_v2/deadlines.py | A:plan_insertion，InsertionResult，measure_disruption | S:历史插入路径是受冻结边界约束的重解，回放并非可任意回退
 labels.py[CL5S]: F:统一界面、图、回放和事件表的任务、状态与算法中文名称 | R:code:src/deck_rl_v2/gui.py,code:src/deck_rl_v2/figure.py | A:task_label，state_label，stage_label，status_label，solver_label | S:保留内部标识并原样显示未知键；inspection 仅为加载兼容名，不作为新输出键
 landing_route.py[KB6M]: F:从输入构造必经点着舰轨迹、独立几何校验和临时占用区域 | R:code:src/deck_rl_v2/path_network.py,code:src/deck_rl_v2/geometry.py | A:landing_path，recovery_forward，reservation_payload | S:按输入顺序使用节点；首段进入后的轮廓不能再出界
@@ -290,11 +290,11 @@ four_stage_physics.py[KW8L]: F:生成并复核回收、滑行、两类牵引、�
 four_stage_physics_audit.py[TW8L]: F:从落盘物理模型、轨迹、预约和活动区间独立重建 P2 几何、动力学、时空冲突与保护区审计 | R:code:src/deck_rl_v2/rl/four_stage_contracts.py,code:src/deck_rl_v2/rl/four_stage_physics.py,code:src/deck_rl_v2/rl/four_stage_env.py,code:src/deck_rl_v2/route/motion.py,code:src/deck_rl_v2/route/scene.py | A:PhysicalAuditIssue，audit_four_stage_physics | S:不信任规划 SUCCESS 或活动标签，直接重建时间、动力学、几何、预约、后区、阵位和牵引链；任一 SAMPLED_ONLY 轨迹使 continuous_certified=false，并只在持久化时点核对车辆挂接与运动，不能升级为严格连续铰接认证
 four_stage_observation.py[DA8L]: F:把公开四阶段场景、不可变状态与变长候选目录编码为版本化异构实体图、无损预约区间和动作关联特征 | R:code:src/deck_rl_v2/rl/four_stage_contracts.py,code:src/deck_rl_v2/rl/four_stage_env.py,code:src/deck_rl_v2/rl/four_stage_policy.py,code:src/deck_rl_v2/rl/four_stage_physics.py | A:FourStageNormalizationSpec，FourStageGraphObservation，FourStageActionLinks，build_four_stage_observation | S:构图器不接收环境实例且实体标识不进入数值特征；已提交和候选预约逐区间无损，但未来事件仅保留数量与下一时差，所以 is_markov 固定为 false；动作行身份和指纹必须与当前目录逐项一致
 train_four_stage_bc.py[AA7L]: F:采集双审计专家轨迹，验证隔离数据 manifest，执行 masked 行为克隆、指标评估、检查点输出及完整学习回放 | R:code:src/deck_rl_v2/rl/four_stage_contracts.py,code:src/deck_rl_v2/rl/four_stage_env.py,code:src/deck_rl_v2/rl/four_stage_observation.py,code:src/deck_rl_v2/rl/four_stage_policy.py | A:collect_expert_episode，FourStageExpertDataset，FourStageDatasetManifest，train_behavior_clone，evaluate_behavior_clone，evaluate_learned_rollouts | S:仅完整成功、双审计 PASS 且执行身份逐项一致的回合进入监督样本；候选缺失只记诊断，禁止近似重标；场景身份、指纹和布局族不得跨 split，测试集不参与选型；模块不执行 PPO
-dagger_static.py[AA5S]: F:从成功静态求解trace重放保障链，生成分支与逐步搜索代价监督，并在固定或前挤场景微调静态链策略 | R:code:src/deck_rl_v2/rl/static_env.py,code:src/deck_rl_v2/rl/static_policy.py,code:src/deck_rl_v2/rl/train_static_v2.py,code:src/deck_rl_v2/static_deck.py | A:training_loss，replay_trace，main | S:专家动作可追加到L1代理掩码之外以学习假阴性；代价目标来自成功分支自身及后续子树节点余量且价值回归保持梯度，部署仍须经精确搜索与审计
+dagger_static.py[AA5S]: F:从静态搜索成功轨迹重放保障链，生成分支和搜索代价监督并微调静态链策略 | R:code:src/deck_rl_v2/rl/static_env.py,code:src/deck_rl_v2/rl/static_policy.py,code:src/deck_rl_v2/rl/train_static_v2.py | A:training_loss，replay_trace，main | S:专家动作可超出L1代理掩码；代价来自成功分支及其后续搜索。默认策略路径指向实验归档，实际推理仍需精确复核。
 static_env.py[DA6S]: F:以固定停放为起点模拟静态 a+b 保障链的转场和让位决策，提供有界候选、特征与代理奖励 | R:code:src/deck_rl_v2/static_deck.py,code:src/deck_rl_v2/rl/static_policy.py | A:StaticChainEnv，ChainOutcome，actions，featurize | S:可达性仅为直线或单折线 L1 代理且候选上限为24；模块记录完整候选数和截断，但不能替代精确 RRT、动态执行或独立审计
 static_policy.py[KA6M]: F:用全局上下文对变长静态保障链候选评分并估值，保存和严格加载版本化独立检查点 | R:code:src/deck_rl_v2/rl/static_env.py,code:src/deck_rl_v2/static_deck.py | A:ChainPolicyValue，candidate_features，global_features，save_policy，load_policy | S:策略只重排精确搜索已生成分支；检查点绑定 feature schema、维度、固定归一化、数据与代码身份，缺字段、指纹或非有限参数均拒绝
 train_static.py[AA4S]: F:在静态链代理环境上构造贪心停放并比较规则与随机分支策略的成功率、转场和让位数 | R:code:src/deck_rl_v2/rl/static_env.py,code:src/deck_rl_v2/static_deck.py | A:run_baseline，main | S:结果只属于 L1 代理环境，不代表曲率路径、完整时间线或独立审计可行
-train_static_v2.py[AA6M]: F:在固定或前挤静态链代理环境执行规则专家行为克隆、masked PPO、留出比较及版本化检查点输出 | R:code:src/deck_rl_v2/rl/static_env.py,code:src/deck_rl_v2/rl/static_policy.py,code:src/deck_rl_v2/static_deck.py | A:parking_options_for，prepare_training_scene，build_parking，rollout，bc_train，ppo_train，evaluate，main | S:前挤训练只在求解器同源虚拟位姿停放且东端优先，真实保障位留给服务；代理成功率不替代精确路径、完整回放或独立审计
+train_static_v2.py[AA6M]: F:在固定或前挤静态链代理环境执行行为克隆、PPO和留出比较并导出版本化权重 | R:code:src/deck_rl_v2/rl/static_env.py,code:src/deck_rl_v2/rl/static_policy.py,code:src/deck_rl_v2/static_deck.py | A:parking_options_for，prepare_training_scene，rollout，bc_train，ppo_train，evaluate | S:前挤训练在同源虚拟位姿停放并保留保障位；输出归实验目录，代理成功不能替代精确轨迹复核。
 static_branch_policy.py[KA7T]: F:以共享网络为静态搜索候选评分，保存并严格加载与当前实现绑定的学习检查点 | R:code:src/deck_rl_v2/static_branch.py,code:src/deck_rl_v2/static_contract.py,code:src/deck_rl_v2/static_optional.py | A:BranchScorer，save_policy，load_policy，implementation_identity | S:v5版本由共享特征模块定义；检查点核验候选、特征、搜索、执行、目标、源码和数据身份，旧权重和非有限参数拒绝。
 static_branch_training.py[KA7M]: F:登记静态搜索训练案例并验证决策观测、认证轨迹和等预算探测数据 | R:code:src/deck_rl_v2/static_branch.py,code:src/deck_rl_v2/static_optional.py,code:src/deck_rl_v2/rl/static_branch_policy.py | A:MANIFEST_SCHEMA，Recorder，preference，registered_case，load_training_data，relabel_dataset | S:案例规模为2、4、6、8、10机，按来源布局族隔离；样本绑定观测及哈希。行为克隆来自认证轨迹，两条探测均未知时不产生偏好。
 
@@ -317,7 +317,7 @@ add_docx_footer.py[XV4T]: F:向 DOCX 添加含居中 PAGE 域的页脚并连接�
 audit_candidate.py[EQ3T]: F:保留离线候选审计的历史脚本入口并转交到正式包 | R:code:src/workstation_exchange/audit.py | A:audit_directory，main | S:-
 audit_v2_collisions.py[TB5M]: F:从已保存仿真计划密集复核所有移动的同刻机体间距 | R:code:src/deck_rl_v2/simulator.py,code:src/deck_rl_v2/saved_report.py | A:main | S:移动对移动纳入复核；采样仍有时间粒度
 audit_v2_visuals.py[TU4S]: F:逐帧比对机体贴图、比例、航向及碰撞轮廓的视觉呈现 | R:code:src/deck_rl_v2/figure.py,code:src/deck_rl_v2/simulator.py | A:main | S:贴图用于显示，轮廓独立校验
-build_contingency_demo.py[XB4T]: F:构造特情演示输入并生成桌面可浏览的保存运行产物 | R:code:src/deck_rl_v2/batch_solver.py,code:src/deck_rl_v2/gui.py | A:write_input，solve | S:样例是整批重规划，非冻结前缀增量修复
+build_contingency_demo.py[XB4T]: F:构造特情演示输入，在对应实验目录保存可供桌面浏览的运行产物 | R:code:src/deck_rl_v2/batch_solver.py,code:src/deck_rl_v2/gui.py | A:write_input，solve | S:演示样例执行整批重规划，未实现冻结前缀的增量修复。
 build_route_layout.py[XD4T]: F:从明确 Git 引用导出公共路由布局并生成自足请求 | R:code:configs/route_layouts/deck_layout_jn.json,code:src/deck_rl_v2/route/contracts.py | A:export_layout，build_input | S:记录解析出的提交；导出后可脱离 Git 和 YAML 使用
 build_v2_15ac_walkthrough.py[XB4M]: F:将保存的十五机分配与计划转换为按时序排列的事件 CSV 和 Markdown | R:code:docs/v2_15ac_walkthrough.md,code:tools/build_v2_events.py | A:main | S:-
 build_v2_deck_config.py[XC4M]: F:从来源几何轮廓生成可追溯的 V2 有限阵位配置 | R:code:configs/carrier_deck_v1_geometry.yaml,code:configs/deck_v2_291x70.yaml | A:main | S:阵位单元只是占用包络，保留实际折翼轮廓
@@ -331,9 +331,9 @@ plot_v2_spotting.py[XU4S]: F:绘制历史停车区域、当前阵位与着舰区
 prepare_aircraft_images.py[XU4S]: F:去背、裁剪与标准化机体图，生成折翼变体及尺寸清单 | R:code:assets/aircraft/manifest.json,code:configs/deck_v2_291x70.yaml | A:main | S:输入图片是文档素材；折翼图裁剪以轮廓为依据
 render_v2_artifacts.py[XU4M]: F:从保存的计划和分配恢复报告并重新渲染布局图与播放器 | R:code:src/deck_rl_v2/figure.py,code:src/deck_rl_v2/viewer.py | A:load_report，main | S:只重绘产物，避免重新求解改变数据
 start_desktop.ps1[OU5T]: F:按选择启动 V2 界面、单机路线或布局编辑服务并记录日志 | R:code:tools/startup_common.ps1,code:src/deck_rl_v2/gui.py,code:src/deck_rl_v2/layout_editor.py | A:-Demo，-CheckOnly，-Foreground | S:启动前验证实际导入；仅编辑器接受场景文件参数
-startup_common.ps1[OV5T]: F:为启动器定位兼容 Python、配置导入路径并分配日志文件名 | R:- | A:Get-DeckPython，Set-DeckPythonPath，New-DeckStartupLogs | S:库路径取决于解释器来源；日志名含独立后缀
+startup_common.ps1[OV5T]: F:定位启动器Python、配置导入路径并在启动器实验目录分配日志 | R:- | A:Get-DeckPython，Set-DeckPythonPath，New-DeckStartupLogs | S:库路径取决于解释器来源；每次启动使用独立日志后缀。
 svg_to_png.py[XV3T]: F:用 PyMuPDF 将首个 SVG 页面按指定倍率渲染成 PNG | R:code:pyproject.toml | A:--scale | S:-
-workstation_demo.py[XQ5M]: F:生成双工位巡检仿真修复与阻塞用例，离线审计并比较评分 | R:code:src/workstation_exchange/audit.py | A:generate，run_cases，rank_audited | S:候选生成不读取路线结果；排序只使用经过独立验证的评分
+workstation_demo.py[XQ5M]: F:生成双工位巡检仿真的修复与阻塞用例，在实验目录保存离线审计和评分 | R:code:src/workstation_exchange/audit.py | A:generate，run_cases，rank_audited | S:候选生成不读取路线结果；只有独立验证过的评分参与排序。
 
 ===/<repository>/visualization/===
 app.js[AU6L]: F:实现浏览器端场景及算法切换、评测表、甲板图和时间回放 | R:code:visualization/index.html,code:visualization/data.js | A:DECK_VIS_BENCHMARK，DECK_VIS_CAPACITY_CASE | S:无数据的运行保留为不可用，不将缺失结果合成成功
@@ -350,40 +350,44 @@ README.archive.md[SB4T]: F:保存压缩包静态调度的依赖、快速运行�
 SOURCE.md[SV4T]: F:记录 static-deck-solver 压缩包、13 架输入哈希、语义优先级及原样导入文件范围 | R:code:.bawooha-docs/imports/static-deck-solver-7c4f1e1b/README.archive.md,code:.bawooha-docs/imports/static-deck-solver-7c4f1e1b/ACCEPTANCE.archive.md | A:来源哈希，导入清单 | S:本目录是不可改写的来源证据副本；后续适配只修改源码树和独立验收目录
 run_static.py[XQ5T]: F:按给定机数从 13 架来源物化静态调度输入并调用 static_deck_v1，支持实验 packed_forward 克隆 | R:code:src/deck_rl_v2/layout_input.py,code:src/deck_rl_v2/algorithms.py | A:build，main | S:脚本重排 postOrder 后仍按旧次序过滤 launch_order，会被严格输入校验拒绝；集成运行器显式对齐两者而不放宽校验
 
-===/<repository>/.bawooha-docs/test/four-stage-end-to-end-rl/===
-ACCEPTANCE.md[SQ5M]: F:汇总四阶段 P3 图观测、动作编码、专家过滤、行为克隆、留出回放及 P0-P2 回归验收 | R:code:src/deck_rl_v2/rl/four_stage_observation.py,code:src/deck_rl_v2/rl/train_four_stage_bc.py | A:P3验收，测试矩阵，训练指标 | S:预约子图无损但未来事件仅摘要，整体图不声称完全马尔可夫；分类准确率和可行回放不构成 makespan 优越性
-p2_physics_fixtures.py[TA5S]: F:构造 P2 飞机、车辆、甲板、位置、动力学 profile 与移动请求的确定性物理测试夹具 | R:code:src/deck_rl_v2/rl/four_stage_physics.py | A:physical_spec，move_request，rectangle | S:夹具的几何和动力学仅用于验收边界，不代表制造商标定参数或真实舰面认证
-p3_learning_fixtures.py[TA5S]: F:提供 P3 审计规则专家、水平与垂直物理布局及两候选转向训练场景 | R:code:src/deck_rl_v2/rl/four_stage_observation.py,code:src/deck_rl_v2/rl/train_four_stage_bc.py | A:SemanticRuleExpert，physical_learning_scenario，turning_learning_scenario | S:训练与留出布局族有意分离；规则专家仍只能从环境当前精确候选目录选动作
-run_acceptance.ps1[TQ5T]: F:使用仓库 Python、虚拟环境依赖和 src 路径运行四阶段目录，可选追加环境与训练协议回归 | R:code:.bawooha-docs/test/four-stage-end-to-end-rl/ACCEPTANCE.md | A:-WithRegression | S:直接调用仓库运行时而未注入 venv site-packages 会缺 pytest；本脚本统一设置该执行环境
-run_p3_minimal_training.py[TA5M]: F:复现 P3 双审计专家收集、隔离 manifest、CPU 行为克隆、严格检查点和留出完整回放 | R:code:src/deck_rl_v2/rl/train_four_stage_bc.py,code:src/deck_rl_v2/rl/four_stage_policy.py | A:run，main | S:测试集不参与选型且 PPO、Beam、Best-of-N 更新数固定为零；训练准确率与完整回放分别报告
-scenario_fixtures.py[TW5L]: F:构造四阶段单机、双机、资源并行、状态转换和两类牵引的确定性 P0/P1 场景 | R:code:src/deck_rl_v2/rl/four_stage_contracts.py,code:src/deck_rl_v2/rl/four_stage_env.py | A:single_aircraft_scenario，two_aircraft_scenario，p1_lifecycle_scenario，tow_chain | S:夹具按验收目标最小化，成功只证明相应状态机和资源语义，不代表完整物理场景
-
-===/<repository>/.bawooha-docs/test/four-stage-end-to-end-rl/runs/p3-minimal/===
-heldout_rollout_report.json[PA4S]: F:保存加载 P3 检查点后的留出完整回合、候选目录、动作索引、观测指纹、总用时和双审计结果 | R:code:src/deck_rl_v2/rl/four_stage_policy.py | A:complete_rollout，classification_metrics | S:该回合只有一组小场景，不能外推统计优越性或全局最优
-run_summary.json[PA3T]: F:汇总 P3 最小训练的产物路径、样本数、损失、准确率、覆盖失败、留出用时和审计通过率 | R:code:.bawooha-docs/test/four-stage-end-to-end-rl/runs/p3-minimal/training_report.json | A:- | S:汇总值绑定同目录数据集和检查点身份，不能脱离产物解释
-training_report.json[PA4L]: F:保存 P3 网络与训练配置、逐轮 BC 指标、专家审计、split 合同、检查点摘要和禁用优化器声明 | R:code:src/deck_rl_v2/rl/train_four_stage_bc.py | A:training_result，expert_data，split_contract，checkpoint | S:验证集状态均为单候选，零损失和满准确率只证明目录一致，不是多候选泛化证据
-
-===/<repository>/.bawooha-docs/test/static-deck-solver-align/===
-ACCEPTANCE.md[SQ5M]: F:记录 static-deck-solver 压缩包对齐、静态启发式与学习分支排序接入、回归和精确运行结果 | R:code:.bawooha-docs/test/static-deck-solver-align/run_alignment.py,code:src/deck_rl_v2/static_deck.py,code:src/deck_rl_v2/rl/static_policy.py | A:对齐范围，测试矩阵，完整执行结果，剩余边界 | S:代理环境指标不代替精确路径和独立审计；13架RL预算耗尽不是不可行证明，15架尚未执行
-run_alignment.py[XQ5S]: F:从保留压缩包输入物化指定机数，运行静态启发式或学习分支排序的精确求解并保存摘要 | R:code:.bawooha-docs/imports/static-deck-solver-7c4f1e1b/run_static.py,code:src/deck_rl_v2/algorithms.py,code:src/deck_rl_v2/layout_input.py | A:_archive_build，main | S:重排postOrder后显式同步launch_order而不放宽输入校验；RL模式必须提供策略检查点
-
-===/<repository>/.bawooha-docs/test/static-deck-solver-align/runs/smoke/===
-heuristic-13ac-summary.json[PA4T]: F:保存13架静态启发式精确求解通过的算法身份、用时、执行契约和来源摘要 | R:code:.bawooha-docs/test/static-deck-solver-align/run_alignment.py,code:src/deck_rl_v2/static_deck.py | A:execution，makespan_min，wall_seconds | S:结果绑定记录的输入摘要和当次预算，只证明可行与审计通过，不证明最优
-proxy-metrics.json[PA4T]: F:保存静态链代理环境中规则、随机和学习策略的留出成功率及转场、让位统计 | R:code:src/deck_rl_v2/rl/train_static_v2.py,code:src/deck_rl_v2/rl/static_env.py | A:config，results | S:指标只属于有限候选的L1代理环境，不能替代曲率路径、完整执行或独立审计
-rl-13ac-summary.json[PA4T]: F:保存13架静态链RL精确求解在预算内未完成的算法身份、墙钟、执行阶段和诊断 | R:code:.bawooha-docs/test/static-deck-solver-align/run_alignment.py,code:src/deck_rl_v2/static_deck.py | A:execution，allocation_status，notes | S:search_incomplete和预算耗尽不是物理不可行证明，也不代表同一输入的启发式失败
-rl-1ac-summary.json[PA4T]: F:保存单机静态链RL精确求解通过的稳定算法身份、完成时间、墙钟和执行阶段 | R:code:.bawooha-docs/test/static-deck-solver-align/run_alignment.py,code:src/deck_rl_v2/static_deck.py | A:execution，makespan_min，wall_seconds | S:单机成功只证明检查点接入、精确执行与审计链贯通，不证明学习策略优于启发式
-
 ===/<repository>/.bawooha-docs/imports/static-deck-solver-v2-8d9b9c6e/===
 SOURCE.md[SV4T]: F:记录 static-deck-solver v2 压缩包的来源身份、合入范围与语义合并原则 | R:code:src/deck_rl_v2/static_deck.py,code:src/deck_rl_v2/rl/train_static_v2.py,code:src/deck_rl_v2/rl/dagger_static.py | A:归档 SHA-256，输入指纹，增量能力清单 | S:来源压缩包不是整仓替代物；缓存采用安全原子 JSON 而非 pickle，且不含完成训练的策略文件
 
-===/<repository>/.bawooha-docs/test/static-deck-solver-v2-update/===
-ACCEPTANCE.md[SQ5M]: F:记录 static-deck-solver v2 的缓存、前挤训练与 DAgger 接入验收范围及边界 | R:code:src/deck_rl_v2/static_deck.py,code:src/deck_rl_v2/rl/train_static_v2.py,code:src/deck_rl_v2/rl/dagger_static.py | A:冷/热运行，专项测试，未执行项 | S:缓存命中不替代动态障碍复核；单机冷/热通过不证明 12/13/15 架长时全谱或 RL 优越性
-
-===/<repository>/.bawooha-docs/test/static-deck-solver-v2-update/runs/cold/===
-summary.json[PA4T]: F:保存单机 static_deck_v1 冷缓存运行的可行性、Cmax、墙钟及执行身份摘要 | R:code:.bawooha-docs/test/static-deck-solver-v2-update/ACCEPTANCE.md,code:src/deck_rl_v2/static_deck.py | A:feasible，makespan_min，wall_seconds，execution | S:数值绑定该输入、120 秒预算和种子；可行与审计通过不等于最优性证明
-
-===/<repository>/.bawooha-docs/test/static-deck-solver-v2-update/runs/hot/===
-summary.json[PA4T]: F:保存单机 static_deck_v1 热缓存运行的可行性、Cmax、墙钟及执行身份摘要 | R:code:.bawooha-docs/test/static-deck-solver-v2-update/ACCEPTANCE.md,code:src/deck_rl_v2/static_deck.py | A:feasible，makespan_min，wall_seconds，execution | S:仅与对应冷运行共同说明该目录缓存的本次加速；不外推到不同输入、动态占用或其他规模
-
 ===/<repository>/src/===
 deck_rl_worker.py[RP6T]: F:为spawn进程接收冻结上下文后再加载并初始化静态求解worker | R:code:src/deck_rl_v2/static_deck.py | A:initialize | S:必须保持独立轻模块，顶层不得导入求解包；pickle仅接收可信父进程构造的bytes，绝对期限与场景原样传递
+
+===/<repository>/.bawooha-docs/experiments/four-stage-end-to-end-rl/===
+EXPERIMENT.md[SQ5M]: F:汇总四阶段P3图观测、动作编码、专家过滤、行为克隆与留出回放验收 | R:code:src/deck_rl_v2/rl/four_stage_observation.py,code:src/deck_rl_v2/rl/train_four_stage_bc.py | A:训练与留出证据，专项和阶段回归命令 | S:预约子图无损但未来事件仅摘要；历史小样本准确率和可行回放不能推出完工时间优越性。
+
+===/<repository>/.bawooha-docs/experiments/four-stage-end-to-end-rl/artifacts/===
+p2_physics_fixtures.py[TA5S]: F:构造P2物理规划测试使用的甲板、飞行器、车辆、位置及运动请求 | R:code:src/deck_rl_v2/rl/four_stage_physics.py | A:physical_spec，move_request，rectangle | S:测试动力学和几何参数仅用于夹具，不能作为真实标定证据。
+p3_learning_fixtures.py[TA5S]: F:提供P3规则专家及水平、垂直和转向候选学习夹具 | R:code:src/deck_rl_v2/rl/four_stage_env.py,code:src/deck_rl_v2/rl/train_four_stage_bc.py | A:SemanticRuleExpert，physical_learning_scenario，turning_learning_scenario | S:训练与留出布局族有意分开；专家动作取自当前环境候选目录。
+run_acceptance.ps1[TQ5T]: F:按脚本所在的实验产物目录运行四阶段验收，可追加环境及训练协议回归 | R:code:.bawooha-docs/experiments/four-stage-end-to-end-rl/EXPERIMENT.md | A:-WithRegression | S:从脚本向上四层定位仓库，并为嵌入式Python注入源码和可用虚拟环境依赖。
+run_p3_minimal_training.py[TA5M]: F:复现P3双审计示范采集、分隔数据集、CPU行为克隆和独立留出回放 | R:code:src/deck_rl_v2/rl/train_four_stage_bc.py,code:src/deck_rl_v2/rl/four_stage_policy.py | A:run，main | S:测试集不参与选型；固定不用PPO、Beam和Best-of-N，分类准确率与完整回放分别记录。
+scenario_fixtures.py[TW5L]: F:构造四阶段单机、双机和资源并行的业务状态、事件及牵引测试场景 | R:code:src/deck_rl_v2/rl/four_stage_contracts.py | A:single_aircraft_scenario，two_aircraft_scenario，p1_lifecycle_scenario，tow_chain | S:夹具针对资源和状态机语义，不能充当完整物理场景的见证。
+
+===/<repository>/.bawooha-docs/experiments/four-stage-end-to-end-rl/artifacts/runs/p3-minimal/===
+heldout_rollout_report.json[PA4S]: F:保存重载P3检查点后的留出回合、候选目录、选择与审计 | R:code:src/deck_rl_v2/rl/four_stage_policy.py | A:complete_rollout，classification_metrics | S:仅一组小场景的回放，不能外推总体性能或最优性。
+run_summary.json[PA3T]: F:汇总P3最小训练的样本、损失、准确率、候选覆盖及回放审计指标 | R:code:.bawooha-docs/experiments/four-stage-end-to-end-rl/artifacts/runs/p3-minimal/training_report.json | A:dataset_identity，heldout_success_rate，ppo_updates | S:记录的绝对路径为历史运行位置，材料以同目录归档为准。
+training_report.json[PA4L]: F:保存P3网络配置、训练历史、专家数据身份、划分契约和检查点摘要 | R:code:src/deck_rl_v2/rl/train_four_stage_bc.py | A:training_result，expert_data，split_contract，checkpoint_sha256 | S:验证集状态在该实跑均为单候选，满准确率不足以证明多候选泛化。
+
+===/<repository>/.bawooha-docs/experiments/static-deck-solver-align/===
+EXPERIMENT.md[SQ5T]: F:归档外部静态求解器对齐、规则与学习排序接入、代理指标和精确执行验收 | R:code:.bawooha-docs/experiments/static-deck-solver-align/artifacts/run_alignment.py,code:src/deck_rl_v2/static_deck.py | A:对齐范围，测试矩阵，完整执行结果 | S:代理结果不能替代精确审计；13架学习侧预算耗尽，15架未执行。
+
+===/<repository>/.bawooha-docs/experiments/static-deck-solver-align/artifacts/===
+run_alignment.py[XQ5S]: F:从导入案例物化指定规模，按显式静态算法运行并保存验收摘要 | R:code:.bawooha-docs/imports/static-deck-solver-7c4f1e1b/run_static.py,code:src/deck_rl_v2/algorithms.py | A:_archive_build，main | S:重排postOrder后同步更新launch_order；学习模式要求显式检查点。
+
+===/<repository>/.bawooha-docs/experiments/static-deck-solver-align/artifacts/runs/smoke/===
+heuristic-13ac-summary.json[PA4T]: F:保存13架静态启发式完成精确求解的历史结果、墙钟及执行身份 | R:code:src/deck_rl_v2/static_deck.py | A:execution，makespan_min，wall_seconds | S:可行与审计结果绑定该输入，未证明最优。
+proxy-metrics.json[PA4T]: F:保存静态链代理环境中规则、随机和学习策略的完成率、转场及让位统计 | R:code:src/deck_rl_v2/rl/train_static_v2.py | A:config，results | S:统计来自L1代理环境，不能当作精确路径或完整审计的证据。
+rl-13ac-summary.json[PA4T]: F:保存13架静态学习排序精确搜索未完成的预算诊断和执行身份 | R:code:src/deck_rl_v2/static_deck.py | A:allocation_status，execution，notes | S:预算耗尽仅说明该次未完成，不能推断无可行方案。
+rl-1ac-summary.json[PA4T]: F:保存单机学习排序通过精确执行的历史用时及算法身份 | R:code:src/deck_rl_v2/static_deck.py | A:execution，makespan_min，wall_seconds | S:单机见证只证明接入链路贯通，不能证明优于启发式。
+
+===/<repository>/.bawooha-docs/experiments/static-deck-solver-v2-update/===
+EXPERIMENT.md[SQ5T]: F:归档静态求解器v2缓存、前挤训练和DAgger增量接入的验收 | R:code:src/deck_rl_v2/static_deck.py,code:src/deck_rl_v2/rl/dagger_static.py | A:冷／热运行，专项测试，未执行项 | S:静态缓存不能替代动态复核；单机冷／热对比不证明大规模或学习策略的优越性。
+
+===/<repository>/.bawooha-docs/experiments/static-deck-solver-v2-update/artifacts/runs/cold/===
+summary.json[PA4T]: F:保存静态启发式单机冷缓存成功运行的时长、可行性及执行身份 | R:code:src/deck_rl_v2/static_deck.py | A:feasible，makespan_min，wall_seconds，execution | S:历史计时以保存的输入与预算解释，未证明最优。
+
+===/<repository>/.bawooha-docs/experiments/static-deck-solver-v2-update/artifacts/runs/hot/===
+summary.json[PA4T]: F:保存静态启发式单机热缓存成功运行的时长、可行性及执行身份 | R:code:src/deck_rl_v2/static_deck.py | A:feasible，makespan_min，wall_seconds，execution | S:仅可与对应冷运行比较本次缓存，不能外推到不同场景或规模。

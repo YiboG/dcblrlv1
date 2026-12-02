@@ -3,7 +3,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$repositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\..')).Path
+$repositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\..\..')).Path
 $runtimePython = Join-Path $repositoryRoot '.runtime\python\python.exe'
 $venvSitePackages = Join-Path $repositoryRoot '.venv\Lib\site-packages'
 $sourceRoot = Join-Path $repositoryRoot 'src'
@@ -23,7 +23,7 @@ $env:PYTHONPATH = $pythonPathParts -join ';'
 
 Push-Location $repositoryRoot
 try {
-    $targets = @('.\.bawooha-docs\test\four-stage-end-to-end-rl')
+    $targets = @($PSScriptRoot)
     if ($WithRegression) {
         $targets = @(
             '.\tests\test_environment.py',

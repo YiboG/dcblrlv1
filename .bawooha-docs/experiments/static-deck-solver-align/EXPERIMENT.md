@@ -74,3 +74,8 @@
 - 使用精确启发式 trace 的正式 DAgger 数据集。
 - 多 seed、同预算的启发式／RL 正式统计比较。
 - 大规模 PPO 或全局最优性实验。
+
+
+## 迁移说明
+
+本页整合原报告 `.bawooha-docs/test/static-deck-solver-align/ACCEPTANCE.md`。原始材料见[同级 artifacts](artifacts/)；原报告中的运行状态为历史结果。本次整理未重跑实验。复现前需核对历史脚本中的目录和源码版本。

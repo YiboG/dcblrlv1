@@ -37,7 +37,7 @@ function Set-DeckPythonPath {
 
 function New-DeckStartupLogs {
     param([string]$ProjectRoot, [string]$Name)
-    $directory = Join-Path $ProjectRoot '.bawooha-docs\test\launchers\runs'
+    $directory = Join-Path $ProjectRoot '.bawooha-docs\experiments\launchers\artifacts\runs'
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 8)
     $stem = '{0}-{1}-{2}' -f $Name, (Get-Date -Format 'yyyyMMdd-HHmmss'), $suffix

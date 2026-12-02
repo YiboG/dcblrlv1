@@ -13,7 +13,7 @@ from audit_candidate import audit_directory, load_json
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / ".bawooha-docs/特情处置/调整后JSON样例"
-RUNS = ROOT / ".bawooha-docs/test/双工位端到端/runs"
+RUNS = ROOT / ".bawooha-docs/experiments/双工位端到端/artifacts/runs"
 CASES = ("repairable", "resource_fault", "missing_snapshot")
 OBJECTIVES = (("C", "changedCount"), ("D", "totalDelaySeconds"),
               ("L", "maxNextDelaySeconds"), ("H", "completionSeconds"))

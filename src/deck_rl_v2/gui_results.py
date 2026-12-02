@@ -28,7 +28,7 @@ def layout_sources(root: Path) -> list[Path]:
 def result_paths(root: Path, count: int) -> tuple[Path, Path]:
     matches = [entry["input_path"] for entry in current_batches(root) if entry["count"] == count]
     source = matches[0] if len(matches) == 1 else root / ".bawooha-docs/系统院输入输出/layout_input.json"
-    return source, root / f".bawooha-docs/test/basedata29-routes/runs/stable/v2_{count}ac"
+    return source, root / f".bawooha-docs/experiments/basedata29-routes/artifacts/runs/stable/v2_{count}ac"
 
 
 def has_results(root: Path) -> bool:
@@ -179,7 +179,7 @@ class BaseDataResultsPanel(ttk.Frame):
         if self.batch_entries:
             self.count_var.set(next((item["label"] for item in self.batch_entries if item["batch_id"] == selected), self.batch_entries[0]["label"]))
         self.matrix.delete(*self.matrix.get_children())
-        v1 = read_json(self.project_root / '.bawooha-docs/test/basedata29-v1/runs/route_matrix.json', [])
+        v1 = read_json(self.project_root / '.bawooha-docs/experiments/basedata29-v1/artifacts/runs/route_matrix.json', [])
         for label, methods in (("V1 规则 / 搜索", ("rules", "beam")), ("V1 H-GAT + 搜索", ("hgat", "hgat_beam"))):
             values = []
             for count in (4, 10, 15):

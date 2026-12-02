@@ -225,7 +225,7 @@ def generate_inputs(root: str | Path, output: str | Path) -> list[dict]:
         scene_path.write_text(yaml.safe_dump(scene, allow_unicode=True, sort_keys=False, width=120), encoding="utf-8")
         request = {
             "schema": "deck-v2-program/1", "scenario": str(scene_path),
-            "output_dir": str(root / f".bawooha-docs/test/basedata29-routes/runs/v2_{count}ac"),
+            "output_dir": str(root / f".bawooha-docs/experiments/basedata29-routes/artifacts/runs/v2_{count}ac"),
             "options": {"time_limit_s": 30.0, "seed": 7, "max_repairs": 2, "two_phase": True,
                         "include_images": False, "write_viewer": True, "write_figure": True},
         }

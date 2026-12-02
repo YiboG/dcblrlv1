@@ -70,9 +70,9 @@ def main():
     parser.add_argument('traces', type=Path)
     parser.add_argument('inputs', type=Path, nargs='+')
     parser.add_argument('--policy', type=Path,
-                        default=Path(r'.bawooha-docs/test/static-schedule-ship/runs/chain-policy-v21.pt'))
+                        default=Path(r'.bawooha-docs/experiments/static-schedule-ship/artifacts/runs/chain-policy-v21.pt'))
     parser.add_argument('--out', type=Path,
-                        default=Path(r'.bawooha-docs/test/static-schedule-ship/runs/chain-policy-v22.pt'))
+                        default=Path(r'.bawooha-docs/experiments/static-schedule-ship/artifacts/runs/chain-policy-v22.pt'))
     parser.add_argument('--epochs', type=int, default=8)
     parser.add_argument('--packed', action='store_true',
                         help='前挤模式：向场景注入梳状自由位姿格')

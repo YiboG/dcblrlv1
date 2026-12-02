@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / ".bawooha-docs" / "系统院输入输出" / \
     "layout_input_15ac_scaled80_shuffled-调整回收点-弹射点.json"
-WORK = ROOT / ".bawooha-docs" / "test" / "demo-54-b07-to"
+WORK = ROOT / ".bawooha-docs" / "experiments" / "demo-54-b07-to" / "artifacts"
 INPUT = WORK / "input_sites_unavailable.json"
 DEMO = ROOT / "output" / "gui" / "特情演示-B07-TO-不可用"
 UNAVAILABLE = ["B07", "TO_INTERSECTION"]

@@ -19,7 +19,7 @@ from typing import Any
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-REPOSITORY_ROOT = SCRIPT_DIR.parents[2]
+REPOSITORY_ROOT = SCRIPT_DIR.parents[3]
 SOURCE_ROOT = REPOSITORY_ROOT / "src"
 VENV_SITE_PACKAGES = REPOSITORY_ROOT / ".venv" / "Lib" / "site-packages"
 for entry in (str(VENV_SITE_PACKAGES), str(SOURCE_ROOT), str(SCRIPT_DIR)):

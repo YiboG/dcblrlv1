@@ -10,7 +10,7 @@ import time
 
 
 HERE = Path(__file__).resolve().parent
-REPOSITORY_ROOT = HERE.parents[2]
+REPOSITORY_ROOT = HERE.parents[3]
 SOURCE_ROOT = REPOSITORY_ROOT / "src"
 VENV_PACKAGES = REPOSITORY_ROOT / ".venv" / "Lib" / "site-packages"
 for entry in (VENV_PACKAGES, SOURCE_ROOT):

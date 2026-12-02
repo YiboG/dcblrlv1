@@ -218,9 +218,9 @@ def main():
     parser.add_argument('--packed', action='store_true',
                         help='前挤模式：向场景注入梳状自由位姿格')
     parser.add_argument('--out', type=Path,
-                        default=Path(r'.bawooha-docs/test/static-schedule-ship/runs/chain-policy.pt'))
+                        default=Path(r'.bawooha-docs/experiments/static-schedule-ship/artifacts/runs/chain-policy.pt'))
     parser.add_argument('--metrics', type=Path,
-                        default=Path(r'.bawooha-docs/test/static-schedule-ship/runs/chain-metrics.json'))
+                        default=Path(r'.bawooha-docs/experiments/static-schedule-ship/artifacts/runs/chain-metrics.json'))
     args = parser.parse_args()
     torch.manual_seed(7)
     rng = random.Random(7)

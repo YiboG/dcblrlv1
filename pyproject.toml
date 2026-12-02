@@ -32,5 +32,5 @@ deck_rl_v2 = ["ppo_rrt_policy.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
-testpaths = ["tests", ".bawooha-docs/test"]
+testpaths = ["tests", ".bawooha-docs/test", ".bawooha-docs/experiments/four-stage-end-to-end-rl/artifacts"]
 

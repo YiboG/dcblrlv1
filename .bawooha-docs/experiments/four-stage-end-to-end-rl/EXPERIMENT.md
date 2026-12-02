@@ -103,7 +103,7 @@ manifest 同时按 `scenario_identity`、完整场景 fingerprint 和 `layout_fa
 
 ```powershell
 .\.runtime\python\python.exe `
-  .\.bawooha-docs\test\four-stage-end-to-end-rl\run_p3_minimal_training.py
+  .\.bawooha-docs\experiments\four-stage-end-to-end-rl\artifacts\run_p3_minimal_training.py
 ```
 
 配置：CPU；training seed 5；hidden 16；1 个关系注意力层；2 heads；dropout 0；20 epochs；batch 4；Adam learning rate 0.003；无 PPO 更新。
@@ -145,7 +145,7 @@ checkpoint round-trip 的 logits、value 和 argmax 逐位一致；留出报告�
 ```powershell
 & { $env:PYTHONPATH = ((Resolve-Path '.\.venv\Lib\site-packages').Path + ';' + (Resolve-Path '.\src').Path); `
   & '.\.runtime\python\python.exe' -m pytest `
-    '.\.bawooha-docs\test\four-stage-end-to-end-rl' -k 'p3' -q }
+    '.\.bawooha-docs\experiments\four-stage-end-to-end-rl\artifacts' -k 'p3' -q }
 ```
 
 结果：`34 passed, 90 deselected in 25.36s`；失败 0，跳过 0。
@@ -155,7 +155,7 @@ checkpoint round-trip 的 logits、value 和 argmax 逐位一致；留出报告�
 ```powershell
 & { $env:PYTHONPATH = ((Resolve-Path '.\.venv\Lib\site-packages').Path + ';' + (Resolve-Path '.\src').Path); `
   & '.\.runtime\python\python.exe' -m pytest `
-    '.\.bawooha-docs\test\four-stage-end-to-end-rl' -k 'not p3' -q }
+    '.\.bawooha-docs\experiments\four-stage-end-to-end-rl\artifacts' -k 'not p3' -q }
 ```
 
 结果：`90 passed, 34 deselected in 11.62s`；其中 P0/P1 原 46 项、P2 44 项，失败 0，跳过 0。
@@ -163,7 +163,7 @@ checkpoint round-trip 的 logits、value 和 argmax 逐位一致；留出报告�
 ### 四阶段全目录
 
 ```powershell
-& '.\.bawooha-docs\test\four-stage-end-to-end-rl\run_acceptance.ps1'
+& '.\.bawooha-docs\experiments\four-stage-end-to-end-rl\artifacts\run_acceptance.ps1'
 ```
 
 结果：`124 passed in 29.51s`；失败 0，跳过 0。
@@ -171,7 +171,7 @@ checkpoint round-trip 的 logits、value 和 argmax 逐位一致；留出报告�
 ### 环境／PPO 协议组合
 
 ```powershell
-& '.\.bawooha-docs\test\four-stage-end-to-end-rl\run_acceptance.ps1' -WithRegression
+& '.\.bawooha-docs\experiments\four-stage-end-to-end-rl\artifacts\run_acceptance.ps1' -WithRegression
 ```
 
 结果：`153 passed in 128.33s`；失败 0，跳过 0。
@@ -273,3 +273,8 @@ checkpoint round-trip 的 logits、value 和 argmax 逐位一致；留出报告�
 - Terminal Proof：`aligned=true`、`structure_valid=true`、`check_passed=true`、`guide_complete=true`、`governance_result=aligned`，无 finding、无 recovery、无第三方冲突；工具明确要求不得再次 Maintain。
 - Code Volume 当前 289 个对象，SHA256 `10b12a832c675fa89855db256b0926a830a5f5f276c40dcc3a221d844b6955fe`，composite identity `c1fe0d7f99ccf52116b9eb1204e039187e35b6be03f248ed4e02bfb809f4178e`。
 - 维护完成后没有其他任务再次修改受管理源码，因此没有外部 stale；本报告文件不属于该 Code Volume 的受管理候选。
+
+
+## 迁移说明
+
+本页整合原报告 `.bawooha-docs/test/four-stage-end-to-end-rl/ACCEPTANCE.md`。原始材料见[同级 artifacts](artifacts/)；原报告中的运行状态为历史结果。本次整理未重跑实验。复现前需核对历史脚本中的目录和源码版本。

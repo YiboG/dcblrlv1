@@ -240,7 +240,7 @@ def main() -> int:
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--layout-input', type=Path, help='unified layout_input.json; the default business input')
     inputs.add_argument('--input-dir', type=Path, help='explicit legacy directory containing scenario_Nac.yaml')
-    parser.add_argument('--output-dir', type=Path, default=root / '.bawooha-docs/test/basedata29-routes/runs')
+    parser.add_argument('--output-dir', type=Path, default=root / '.bawooha-docs/experiments/basedata29-routes/artifacts/runs')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--counts', nargs='+', type=int, help='select batch-Nac (default: 4 10 15)')
     selection.add_argument('--batch-id', help='select an explicit batch in the unified JSON')
