@@ -193,6 +193,14 @@ def _audit_exchange(args):
     return {"pass": 0, "fail": 1, "undetermined": 2}[report["status"]]
 
 
+def _evaluate_launch_times(args: argparse.Namespace) -> int:
+    from .launch_evaluation import evaluate_files
+
+    report, exit_code = evaluate_files(args.baseline, args.candidate, args.cut, compare=args.compare)
+    print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
+    return exit_code
+
+
 def _audit_control(args):
     from .replay_control import audit_control
     try:
@@ -214,6 +222,13 @@ def build_parser() -> argparse.ArgumentParser:
     control.add_argument("--source",required=True,type=Path)
     control.add_argument("--at-min",required=True,type=float)
     control.set_defaults(handler=_audit_control)
+
+    evaluation = sub.add_parser("evaluate-launch-times", help="evaluate recorded launch times in frozen JSON files")
+    evaluation.add_argument("baseline", type=Path, help="original plan JSON")
+    evaluation.add_argument("candidate", type=Path, help="recorded candidate JSON")
+    evaluation.add_argument("--cut", required=True, help="absolute calendar timestamp in the input time format")
+    evaluation.add_argument("--compare", type=Path, help="another candidate JSON to evaluate against the same baseline")
+    evaluation.set_defaults(handler=_evaluate_launch_times)
 
     exchange = sub.add_parser("audit-exchange", help="check a local workstation exchange directory")
     exchange.add_argument("directory", type=Path)
