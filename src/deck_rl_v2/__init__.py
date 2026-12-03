@@ -32,3 +32,7 @@ __all__ = [
 from .program import DeckProgram, ProgramOptions, ProgramRequest, ProgramResult
 
 __all__ += ["DeckProgram", "ProgramOptions", "ProgramRequest", "ProgramResult"]
+
+from .dynamic_reschedule import DynamicRescheduleResult, solve_dynamic_reschedule
+
+__all__ += ["DynamicRescheduleResult", "solve_dynamic_reschedule"]

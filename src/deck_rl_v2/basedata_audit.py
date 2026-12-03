@@ -366,15 +366,27 @@ def audit_mobile_resources(plan, mobile_tracks: list[dict] | None = None) -> dic
 
 
 def audit_site_interference(plan) -> dict[str, Any]:
-    """Retain BaseData exclusion declarations as reference data only."""
-    declared = plan.scenario.metadata.get('layout_input', {}).get('site_interference', {})
-    return dict(status='NOT_APPLIED', issues=[], policy='reference_only',
+    """Report whether BaseData exclusion declarations are algorithm binding.
+
+    The declarations stay reference data unless the input opts in through
+    ``static_schedule_v1.site_interference_enforcement``.  Enforcing them
+    retroactively would reject plans that earlier releases certified, so the
+    default preserves the documented "declarations are not applied" policy.
+    """
+    layout = plan.scenario.metadata.get('layout_input', {})
+    declared = layout.get('site_interference', {})
+    if not layout.get('site_interference_enforced'):
+        return dict(status='NOT_APPLIED', issues=[], policy='reference_only',
+                    declarations=copy.deepcopy(declared),
+                    note='BaseData site-interference declarations are retained for display and do not constrain algorithms or execution acceptance. Actual geometry, paths and same-site occupancy are audited separately.')
+    return dict(status='PASS', issues=[], policy='actual_stationary_occupancy',
                 declarations=copy.deepcopy(declared),
-                note='BaseData site-interference declarations are retained for display and do not constrain algorithms or execution acceptance. Actual geometry, paths and same-site occupancy are audited separately.')
+                note=('Folded/unfolded, occupied-site-to-launch-site and landing-runway '
+                      'exclusions are enforced by the site-occupancy audit.'))
 
 
 def audit_site_occupancy(plan) -> dict[str, Any]:
-    """Check actual same-site occupancy, independent of declared exclusions."""
+    """Check actual site occupancy, reuse gaps and declared physical exclusions."""
     from .staged_audit import is_staged
     staged = is_staged(plan)
     scene = plan.scenario
@@ -450,6 +462,16 @@ def audit_site_occupancy(plan) -> dict[str, Any]:
                    getattr(row, 'launch_end_min', None))
     for aircraft in scene.deck_aircraft:
         occupy(aircraft.id, aircraft.slot_id, 'static', 0.0, makespan)
+    reported = set()
+
+    def issue_once(key, message, payload=None):
+        if key in reported:
+            return
+        reported.add(key)
+        issues.append(message)
+        if payload is not None:
+            conflicts.append(payload)
+
     for index, left in enumerate(occupancy):
         for right in occupancy[index + 1:]:
             if left['aircraftID'] == right['aircraftID']:
@@ -459,14 +481,165 @@ def audit_site_occupancy(plan) -> dict[str, Any]:
             if overlap[1] <= overlap[0] + EPS:
                 continue
             if left['siteID'] == right['siteID']:
-                conflicts.append(dict(left=left, right=right,
-                                      overlapStartMin=overlap[0], overlapEndMin=overlap[1]))
-                issues.append(f"{left['aircraftID']}@{left['siteID']} and "
-                              f"{right['aircraftID']}@{right['siteID']}: "
-                              f'actual same-site occupancy overlaps at {overlap[0]:.6f}-{overlap[1]:.6f} min')
+                issue_once(
+                    ("same-site", left['aircraftID'], right['aircraftID'],
+                     left['siteID'], overlap),
+                    f"{left['aircraftID']}@{left['siteID']} and "
+                    f"{right['aircraftID']}@{right['siteID']}: "
+                    f'actual same-site occupancy overlaps at '
+                    f'{overlap[0]:.6f}-{overlap[1]:.6f} min',
+                    dict(kind='same_site', left=left, right=right,
+                         overlapStartMin=overlap[0], overlapEndMin=overlap[1]),
+                )
+
+    layout = scene.metadata.get('layout_input', {})
+    if not layout.get('site_interference_enforced'):
+        return dict(status='FAIL' if issues else 'PASS', issues=issues,
+                    occupancy=occupancy, conflicts=conflicts,
+                    assumptions=['Static aircraft occupy their actual site throughout the plan; BaseData cross-site exclusion declarations are not applied.'])
+    declared = layout.get('site_interference', {})
+    folded = declared.get('folded', {}) if isinstance(declared, dict) else {}
+    unfolded = declared.get('unfolded', {}) if isinstance(declared, dict) else {}
+    launch_blocks = declared.get('launch', {}) if isinstance(declared, dict) else {}
+    landing_blocks = declared.get('landing', {}) if isinstance(declared, dict) else {}
+
+    def forms_during(aid, start, end):
+        from .batch_audit import wing_state_at
+        points = [start + EPS, (start + end) * .5, max(start + EPS, end - EPS)]
+        for task in getattr(plan, 'wing_tasks', ()):
+            if task.aircraft_id == aid and start-EPS <= task.start_min <= end+EPS:
+                points.extend((max(start + EPS, task.start_min-EPS),
+                               min(end-EPS, task.start_min+EPS)))
+            if task.aircraft_id == aid and start-EPS <= task.end_min <= end+EPS:
+                points.extend((max(start + EPS, task.end_min-EPS),
+                               min(end-EPS, task.end_min+EPS)))
+        result = set()
+        for point in points:
+            if point < start-EPS or point > end+EPS:
+                continue
+            try:
+                result.add(wing_state_at(plan, aid, point))
+            except (KeyError, ValueError):
+                occupant = scene.deck_by_id.get(aid)
+                result.add(occupant.wings if occupant is not None else scene.collision_wings)
+        return result or {scene.collision_wings}
+
+    def blocked_targets(site, aid, start, end):
+        targets = set()
+        for form in forms_during(aid, start, end):
+            if form in {'unfolded', 'transition'}:
+                targets.update(unfolded.get(site, ()))
+            if form in {'folded', 'transition'}:
+                targets.update(folded.get(site, ()))
+        return targets
+
+    for index, left in enumerate(occupancy):
+        for right in occupancy[index + 1:]:
+            if left['aircraftID'] == right['aircraftID']:
+                continue
+            overlap = (max(left['startMin'], right['startMin']),
+                       min(left['endMin'], right['endMin']))
+            if overlap[1] <= overlap[0] + EPS:
+                continue
+            for blocker, blocked in ((left, right), (right, left)):
+                if blocked['siteID'] in blocked_targets(
+                    blocker['siteID'], blocker['aircraftID'], *overlap
+                ):
+                    issue_once(
+                        ("wing-site", blocker['aircraftID'], blocked['aircraftID'],
+                         blocker['siteID'], blocked['siteID'], overlap),
+                        f"{blocker['aircraftID']}@{blocker['siteID']} wing state "
+                        f"blocks {blocked['aircraftID']}@{blocked['siteID']} at "
+                        f"{overlap[0]:.6f}-{overlap[1]:.6f} min",
+                        dict(kind='wing_site_interference', blocker=blocker,
+                             blocked=blocked, overlapStartMin=overlap[0],
+                             overlapEndMin=overlap[1]),
+                    )
+                if (blocked['phase'] in {'launch', 'takeoff'}
+                        and blocked['siteID'] in launch_blocks.get(blocker['siteID'], ())):
+                    issue_once(
+                        ("launch-site", blocker['aircraftID'], blocked['aircraftID'],
+                         blocker['siteID'], blocked['siteID'], overlap),
+                        f"{blocker['aircraftID']}@{blocker['siteID']} blocks launch "
+                        f"site {blocked['siteID']} used by {blocked['aircraftID']} at "
+                        f"{overlap[0]:.6f}-{overlap[1]:.6f} min",
+                        dict(kind='occupied_site_blocks_launch', blocker=blocker,
+                             blocked=blocked, overlapStartMin=overlap[0],
+                             overlapEndMin=overlap[1]),
+                    )
+
+    minimums = layout.get('site_min_use_intervals_min', {})
+    for site, minimum in minimums.items():
+        minimum = float(minimum)
+        if minimum <= EPS:
+            continue
+        records = sorted(
+            (dict(item) for item in occupancy if item['siteID'] == site),
+            key=lambda item: (item['startMin'], item['endMin'], item['aircraftID']),
+        )
+        episodes = []
+        for record in records:
+            if (episodes and episodes[-1]['aircraftID'] == record['aircraftID']
+                    and record['startMin'] <= episodes[-1]['endMin'] + EPS):
+                episodes[-1]['endMin'] = max(
+                    episodes[-1]['endMin'], record['endMin']
+                )
+            else:
+                episodes.append(record)
+        for previous, current in zip(episodes, episodes[1:]):
+            if current['startMin'] < previous['endMin'] - EPS:
+                continue
+            gap = current['startMin'] - previous['endMin']
+            if gap < minimum - EPS:
+                issue_once(
+                    ("minimum-reuse", site, previous['aircraftID'],
+                     current['aircraftID'], previous['endMin'], current['startMin']),
+                    f"{site}: reuse gap {gap:.6f} min between "
+                    f"{previous['aircraftID']} and {current['aircraftID']} is below "
+                    f"museTimeInterval={minimum:.6f} min",
+                    dict(kind='minimum_use_interval', previous=previous,
+                         current=current, gapMin=gap, requiredMin=minimum),
+                )
+
+    recovery_windows = []
+    for aircraft in scene.fleet:
+        if aircraft.initial_slot is not None:
+            continue
+        row = plan.schedule.schedules.get(aircraft.id)
+        if row is None:
+            continue
+        start, end = row.recovery_start_min, row.recovery_end_min
+        if (start is not None and end is not None
+                and math.isfinite(float(start)) and math.isfinite(float(end))
+                and end > start + EPS):
+            recovery_windows.append((aircraft.id, float(start), float(end)))
+    for occupied in occupancy:
+        if occupied['siteID'] not in landing_blocks:
+            continue
+        for aircraft_id, start, end in recovery_windows:
+            overlap = (max(occupied['startMin'], start),
+                       min(occupied['endMin'], end))
+            if overlap[1] <= overlap[0] + EPS:
+                continue
+            issue_once(
+                ("landing-runway", occupied['aircraftID'], occupied['siteID'],
+                 aircraft_id, overlap),
+                f"{occupied['aircraftID']}@{occupied['siteID']} interferes with "
+                f"{aircraft_id} landing/recovery runway use at "
+                f"{overlap[0]:.6f}-{overlap[1]:.6f} min",
+                dict(kind='landing_runway_interference', occupied=occupied,
+                     recoveringAircraftID=aircraft_id,
+                     overlapStartMin=overlap[0], overlapEndMin=overlap[1]),
+            )
     return dict(status='FAIL' if issues else 'PASS', issues=issues,
                 occupancy=occupancy, conflicts=conflicts,
-                assumptions=['Static aircraft occupy their actual site throughout the plan; BaseData cross-site exclusion declarations are not applied.'])
+                assumptions=[
+                    'Static aircraft occupy their actual site throughout the plan.',
+                    'museTimeInterval is measured from the previous occupancy end '
+                    'to the next occupancy start in the input time unit.',
+                    'A transition wing state conservatively applies both folded '
+                    'and unfolded interference declarations.',
+                ])
 
 
 def audit_recovery_intervals(plan) -> dict[str, Any]:

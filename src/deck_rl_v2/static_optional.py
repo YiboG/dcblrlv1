@@ -32,7 +32,8 @@ from .path_network import PathResult, build_takeoff_track, slot_node
 from .parking_heading import candidates as parking_poses, policy as parking_policy
 from .pipeline import ScenarioReport, audit_plan
 from .static_contract import (CONTRACT, OBJECTIVE, WINGS, prepare, transition_clear, metrics,
-                              objective_key, departure_order, launch_waves as configured_launch_waves,
+                              candidate_objective_key, dynamic_launch_metrics, departure_order,
+                              launch_waves as configured_launch_waves,
                               stand_levels, ordered_stands)
 from .recovery_parking import is_free_recovery_site, right_of_recovery_entry
 from .static_deck import _query_observation_counts
@@ -388,7 +389,9 @@ class Incumbent:
         if not report.feasible:
             return False
         value = metrics(report.plan)
-        key = objective_key(value)
+        key = candidate_objective_key(report.plan)
+        if key is None:
+            return False
         if self.key is not None and key >= self.key:
             return False
         # The immutable source scene may be shared; every mutable result object
@@ -401,8 +404,13 @@ class Incumbent:
             return False
         self.report = snapshot
         self.key = key
-        self.history.append(dict(certified_seconds=elapsed+snapshot_finished-snapshot_started,
-                                 candidate_seconds=generated, metrics=value))
+        dynamic = dynamic_launch_metrics(report.plan)
+        self.history.append(dict(
+            certified_seconds=elapsed+snapshot_finished-snapshot_started,
+            candidate_seconds=generated,
+            metrics=value,
+            dynamic_launch=dynamic,
+        ))
         return True
 
 
@@ -496,6 +504,19 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     sequence = [aid for wave in waves for aid in wave]
     wave_sizes = tuple(len(wave) for wave in waves)
     wave_interval_min = float(scene.metadata.get('static_launch_wave_interval_min', 0.))
+    dynamic_profile = scene.metadata.get('dynamic_reschedule_v1')
+    dynamic_bounds = {}
+    if dynamic_profile is not None:
+        if not isinstance(dynamic_profile, dict):
+            raise ValueError('dynamic_reschedule_v1 必须是对象')
+        dynamic_bounds = dynamic_profile.get('launch_upper_bounds_min', {})
+        if (not isinstance(dynamic_bounds, dict)
+                or set(dynamic_bounds) != set(sequence)):
+            raise ValueError('动态放飞上界必须逐项覆盖全部待放飞飞机')
+        if any(isinstance(value, bool) or not isinstance(value, (int, float))
+               or not math.isfinite(value) for value in dynamic_bounds.values()):
+            raise ValueError('动态放飞上界必须是有限数')
+        dynamic_bounds = {str(aid): float(value) for aid, value in dynamic_bounds.items()}
     order_index = {aid: index for index, aid in enumerate(sequence)}
     launch_sites = [s for s in scene.slots if s.id not in unavailable
                     and 'launch_staging' in s.roles
@@ -1183,10 +1204,106 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         st.service_sites[aid]=site_id
         return True
 
+    def align_dynamic_departures(st):
+        """Move a complete departure suffix to its latest admissible times.
+
+        Static construction schedules every departure as early as possible.
+        Dynamic rescheduling has the opposite stability objective after the
+        hard upper bounds are applied.  The departure suffix is serial, so a
+        backward latest-start pass can delay warmup and taxi without changing
+        any path, stand, resource or earlier support decision.
+        """
+        if not dynamic_bounds or not sequence:
+            return True
+        actual = sorted(sequence, key=lambda aid: (st.rows[aid].launch_start_min, aid))
+        if set(actual) != set(dynamic_bounds):
+            return False
+        warm_indices = {}
+        for aid in actual:
+            indices = [
+                index for index, event in enumerate(st.events.get(aid, []))
+                if event.get('kind') == 'warmup'
+            ]
+            if len(indices) != 1:
+                return False
+            warm_index = indices[0]
+            warm = st.events[aid][warm_index]
+            duration = warm.get('end_min', 0.) - warm.get('start_min', 0.)
+            if not math.isfinite(duration) or duration < 0:
+                return False
+            warm_indices[aid] = warm_index
+        boundaries = set()
+        offset = 0
+        for size in wave_sizes[:-1]:
+            offset += size
+            boundaries.add(offset)
+        departure_gap = max(
+            GAP,
+            float(scene.metadata['layout_input']['stage_intervals_min'].get('departure', 0.)),
+        )
+        minimum_gaps = []
+        for index, (left, right) in enumerate(zip(actual, actual[1:]), start=1):
+            left_row = st.rows[left]
+            right_row = st.rows[right]
+            left_duration = left_row.launch_end_min - left_row.launch_start_min
+            # Preserve the complete candidate's already-certified separation.
+            # Warmup and taxi can overlap the preceding runway use, so adding
+            # them again here would manufacture extra spacing and extra advance.
+            gap = right_row.launch_start_min - left_row.launch_start_min
+            if index in boundaries:
+                gap = max(gap, left_duration + wave_interval_min)
+            minimum_gaps.append(gap)
+        latest = [0.0] * len(actual)
+        latest[-1] = dynamic_bounds[actual[-1]]
+        for index in range(len(actual) - 2, -1, -1):
+            latest[index] = min(
+                dynamic_bounds[actual[index]],
+                latest[index + 1] - minimum_gaps[index],
+            )
+        earliest = [st.rows[aid].launch_start_min for aid in actual]
+        if any(target < start - 1e-7 for target, start in zip(latest, earliest)):
+            return False
+        for aid, target, start in zip(actual, latest, earliest):
+            delta = max(0.0, target - start)
+            if delta <= 1e-10:
+                continue
+            events = st.events.get(aid, [])
+            movement = st.moves.get(f'launch:{aid}')
+            row = st.rows[aid]
+            if movement is None:
+                return False
+            warm_index = warm_indices[aid]
+            warm = dict(events[warm_index])
+            warm['start_min'] += delta
+            warm['end_min'] += delta
+            events[warm_index] = warm
+            st.moves[f'launch:{aid}'] = replace(
+                movement,
+                start_min=movement.start_min + delta,
+                end_min=movement.end_min + delta,
+            )
+            st.rows[aid] = replace(
+                row,
+                launch_move_start_min=row.launch_move_start_min + delta,
+                launch_move_end_min=row.launch_move_end_min + delta,
+                launch_start_min=row.launch_start_min + delta,
+                launch_end_min=row.launch_end_min + delta,
+                finish_min=row.finish_min + delta,
+            )
+            st.busy[aid] = st.rows[aid].finish_min
+        st.clock = max(
+            [st.clock]
+            + [st.rows[aid].finish_min + departure_gap for aid in actual]
+        )
+        return True
+
     @timed('certification')
     def certify(st, launch_site):
         if time.perf_counter() >= deadline:
             raise BudgetExpired()
+        if not align_dynamic_departures(st):
+            stats['dynamic_launch_bound_rejections'] += 1
+            return False
         generated = time.perf_counter()-search_started
         stats['complete_candidates'] += 1
         if not first_complete_candidate:
@@ -1234,9 +1351,16 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                          takeoff_tracks=tracks,takeoff_roll_fraction=fractions,wing_tasks=tuple(st.wings),
                          mobile_tracks=st.mobile,batch_context=context)
         plan.batch_context['optimization_metrics']=metrics(plan)
+        dynamic_metrics = dynamic_launch_metrics(plan)
+        if dynamic_metrics is not None:
+            plan.batch_context['dynamic_launch_evaluation'] = dynamic_metrics
+        active_key = candidate_objective_key(plan)
+        if active_key is None:
+            stats['dynamic_launch_bound_rejections'] += 1
+            return False
         # A complete unchanged candidate cannot improve if its exact objective
         # is already tied/worse; this skips work without weakening certification.
-        if incumbent.key is not None and objective_key(metrics(plan))>=incumbent.key:
+        if incumbent.key is not None and active_key >= incumbent.key:
             stats['nonimproving_complete_pruned']+=1
             return
         signature=hashlib.sha256(pickle.dumps((st.rows,st.moves,st.wings,st.events,st.assignments))).hexdigest()
@@ -1763,7 +1887,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         stats['max_recovered']=max(stats['max_recovered'],st.recovered)
         if st.recovered==len(fleet) and _dominated(st,state_labels,depth):
             stats['state_dominance_pruned']+=1;return
-        if incumbent.key is not None and round((st.clock-origin)*1e6)>incumbent.key[0]:
+        if (dynamic_profile is None and incumbent.key is not None
+                and round((st.clock-origin)*1e6)>incumbent.key[0]):
             stats['bound_pruned']+=1;return
         before=time.perf_counter();candidates=candidates_for(st)
         stats['candidate_generation_microseconds']+=round((time.perf_counter()-before)*1e6)

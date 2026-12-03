@@ -101,6 +101,38 @@ def _availability_windows(value: Any, path: str) -> tuple[tuple[float, float], .
     return tuple(windows)
 
 
+def _aircraft_site_type(definition: dict) -> str:
+    """Return the C/H launch class while keeping legacy aircraft fixed-wing."""
+
+    geometry = definition.get("geometry")
+    geometry = geometry if isinstance(geometry, dict) else {}
+    explicit = (
+        definition.get("ssitesType")
+        or definition.get("aircraftSiteType")
+        or geometry.get("ssitesType")
+        or geometry.get("aircraft_site_type")
+    )
+    if explicit not in (None, ""):
+        value = str(explicit).upper()
+        if value not in {"C", "H"}:
+            _error(
+                f"baseData.aircraft[{definition.get('stype', '?')}].ssitesType",
+                "expected C (fixed-wing) or H (helicopter)",
+            )
+        return value
+    text = " ".join(
+        str(value)
+        for value in (
+            definition.get("stype"),
+            definition.get("sourceType"),
+            geometry.get("sourceType"),
+            geometry.get("source_type"),
+        )
+        if value not in (None, "")
+    ).lower()
+    return "H" if "helicopter" in text or "直升机" in text else "C"
+
+
 def _strings(value: Any, path: str, *, allow_empty: bool = True) -> list[str]:
     values = _array(value, path)
     result = []
@@ -561,6 +593,7 @@ def layout_to_scenario_dict(
             _error('baseData.geometry.staged_flow.final_support_jobs', 'expected nonempty distinct known job IDs')
         _flag(staged_flow.get('reuse_recovery_for_prelaunch'), 'baseData.geometry.staged_flow.reuse_recovery_for_prelaunch')
     static_profile = None
+    site_interference_enforced = False
     if geom.get('static_schedule_v1') is not None:
         field = 'baseData.geometry.static_schedule_v1'
         raw_static = _object(geom.get('static_schedule_v1'), field)
@@ -568,6 +601,10 @@ def layout_to_scenario_dict(
             _unsupported(field, 'requires the batch workflow')
         if raw_static.get('schema') != 'static_schedule_v1':
             _error(f'{field}.schema', 'expected static_schedule_v1')
+        site_interference_enforced = _flag(
+            raw_static.get('site_interference_enforcement', False),
+            f'{field}.site_interference_enforcement',
+        )
         left_of = raw_static.get('restricted_left_of_x_m')
         areas = raw_static.get('restricted_areas_m')
         site_list = raw_static.get('restricted_slot_ids')
@@ -694,12 +731,35 @@ def layout_to_scenario_dict(
             if unknown:
                 _error(key, f'aircraft IDs require terminal_slot_assignments: {sorted(unknown)}')
             static_profile['terminal_priority_order'] = order
+        if (
+            'launch_wave_size' in raw_static
+            and 'launch_wave_sizes' in raw_static
+        ):
+            _error(
+                field,
+                'launch_wave_size and launch_wave_sizes are mutually exclusive',
+            )
         if 'launch_wave_size' in raw_static:
             static_profile['launch_wave_size'] = _integer(
                 raw_static['launch_wave_size'], f'{field}.launch_wave_size', minimum=1)
+        if 'launch_wave_sizes' in raw_static:
+            key = f'{field}.launch_wave_sizes'
+            sizes = _array(raw_static['launch_wave_sizes'], key)
+            if not sizes:
+                _error(key, 'expected a nonempty positive-integer array')
+            static_profile['launch_wave_sizes'] = [
+                _integer(value, f'{key}[{index}]', minimum=1)
+                for index, value in enumerate(sizes)
+            ]
         if 'launch_wave_interval_min' in raw_static:
-            if 'launch_wave_size' not in raw_static:
-                _error(f'{field}.launch_wave_interval_min', 'requires launch_wave_size')
+            if not any(
+                key in raw_static
+                for key in ('launch_wave_size', 'launch_wave_sizes')
+            ):
+                _error(
+                    f'{field}.launch_wave_interval_min',
+                    'requires launch_wave_size or launch_wave_sizes',
+                )
             static_profile['launch_wave_interval_min'] = _number(
                 raw_static['launch_wave_interval_min'],
                 f'{field}.launch_wave_interval_min', minimum=0)
@@ -721,23 +781,66 @@ def layout_to_scenario_dict(
         "timeSpanHelDeparture", "timeSpanHelArrival", "curTime", "sceEndTime",
     ), "")
     _require_zero(layout, ("time",), lp)
-    site_interference = {"folded": {}, "unfolded": {}, "transfer": {}}
+    site_interference = {
+        "folded": {},
+        "unfolded": {},
+        "transfer": {},
+        "launch": {},
+        "landing": {},
+    }
+    site_min_use_intervals = {}
     site_availability_windows = {}
     for sid, site in cat.sites.items():
         sp = f"baseData.cursite[{sid}]"
-        # The user's execution policy uses actual outlines, occupancy and paths.
-        # Declared interference remains reference data; it is not a scheduling
-        # exclusion.  Site time windows still require extra runtime variables.
-        _require_zero(site, ("museTimeInterval",), sp)
-        for kind, fields in (("unfolded", ("vexpandExpandCftSites",)),
-                             ("folded", ("vfoldFoldCftSites", "foldFoldCftSites")),
-                             ("transfer", ("vtransferChannelInterferenceSites",))):
+        if site_interference_enforced:
+            site_min_use_intervals[sid] = _number(
+                site.get("museTimeInterval", 0),
+                f"{sp}.museTimeInterval",
+            )
+        else:
+            # Default policy keeps the documented behaviour: non-zero minimum
+            # reuse gaps are rejected rather than silently ignored.
+            _require_zero(site, ("museTimeInterval",), sp)
+            site_min_use_intervals[sid] = 0.0
+        folded_targets = {
+            cat.site(value, f"{sp}.{field}")
+            for field in ("vfoldFoldCftSites", "foldFoldCftSites")
+            for value in _strings(site.get(field, []), f"{sp}.{field}")
+        }
+        expanded_targets = {
+            cat.site(value, f"{sp}.vexpandExpandCftSites")
+            for value in _strings(
+                site.get("vexpandExpandCftSites", []),
+                f"{sp}.vexpandExpandCftSites",
+            )
+        }
+        for kind, targets in (
+            ("unfolded", expanded_targets | folded_targets),
+            ("folded", folded_targets),
+        ):
+            if sid in targets:
+                _error(sp, "a site cannot interfere with itself")
+            if targets:
+                site_interference[kind][sid] = sorted(targets)
+        for kind, fields in (("transfer", ("vtransferChannelInterferenceSites",)),):
             targets = {cat.site(value, f"{sp}.{field}") for field in fields
                        for value in _strings(site.get(field, []), f"{sp}.{field}")}
             if sid in targets:
                 _error(sp, "a site cannot interfere with itself")
             if targets:
                 site_interference[kind][sid] = sorted(targets)
+        launch_targets = {
+            cat.site(value, f"{sp}.{field}")
+            for field in ("vcftToSites", "vcftTosite", "vcftToSite")
+            for value in _strings(site.get(field, []), f"{sp}.{field}")
+        }
+        if launch_targets:
+            site_interference["launch"][sid] = sorted(launch_targets)
+        landing = site.get("cftLandSites", "")
+        if landing not in (None, "") and not isinstance(landing, str):
+            _error(f"{sp}.cftLandSites", "expected a pipe-separated string")
+        if isinstance(landing, str) and "Z" in landing.upper():
+            site_interference["landing"][sid] = ["Z"]
         site_availability_windows[sid] = _availability_windows(
             site.get("vloTimeIntervals", []), f"{sp}.vloTimeIntervals")
     for rid, resource in cat.fixed.items():
@@ -761,17 +864,39 @@ def layout_to_scenario_dict(
     _flag(one_stop, 'baseData.geometry.simulation.one_stop_all_sites')
     slots = []
     support_ids, launch_ids = [], []
+    aircraft_site_types = {
+        kind: _aircraft_site_type(definition)
+        for kind, definition in cat.types.items()
+    }
+    launch_supported_types = {}
     for sid, site in cat.sites.items():
         sg = _object(site.get("geometry"), f"baseData.cursite[{sid}].geometry")
         supported = _strings(sg.get("supported_types", site.get("vsuppJZJTypes", [])),
                              f"baseData.cursite[{sid}].geometry.supported_types")
         if not supported or set(supported) - set(cat.types):
             _error(f"baseData.cursite[{sid}].geometry.supported_types", "expected known supported types")
+        site_type = str(site.get("ssitesType", "C") or "C").upper()
+        if site.get("bIsToSite") and site_type not in {"C", "H"}:
+            _error(
+                f"baseData.cursite[{sid}].ssitesType",
+                "a launch site must declare C (fixed-wing) or H (helicopter)",
+            )
+        matching_launch_types = [
+            kind for kind in supported
+            if site_type in {"C", "H"} and aircraft_site_types[kind] == site_type
+        ]
+        launch_supported_types[sid] = matching_launch_types
         actual_support = any(r["type"] != "R_TO" and sid in r["slot_ids"] for r in fixed)
-        actual_launch = bool(site.get("bIsToSite")) and any(r["type"] == "R_TO" and sid in r["slot_ids"] for r in fixed)
+        actual_launch = (
+            bool(site.get("bIsToSite"))
+            and bool(matching_launch_types)
+            and any(r["type"] == "R_TO" and sid in r["slot_ids"] for r in fixed)
+        )
+        can_moor = site.get("bcanMoor", True)
+        _flag(can_moor, f"baseData.cursite[{sid}].bcanMoor")
         roles = ["launch_staging"] if site.get("bIsToSite") else (
-            ["recovery_slot", "support_slot"] if actual_support else ["relocation_target"])
-        if one_stop and actual_support:
+            ["recovery_slot", "support_slot"] if actual_support and can_moor else ["relocation_target"])
+        if one_stop and actual_support and can_moor:
             roles = list(dict.fromkeys(roles + ['recovery_slot', 'support_slot']))
         if staged_flow is not None:
             roles = (["launch_staging"] if actual_launch else [])
@@ -779,13 +904,18 @@ def layout_to_scenario_dict(
                                 ('support_slot_ids', 'support_slot'),
                                 ('prelaunch_slot_ids', 'prelaunch_slot')):
                 if sid in staged_flow[field]:
+                    if not can_moor:
+                        _error(
+                            f"baseData.geometry.staged_flow.{field}",
+                            f"site {sid} has bcanMoor=false",
+                        )
                     roles.append(role)
         if sid in cat.unavailable_sites:
             roles = ["unavailable"]
         else:
             if actual_launch:
                 launch_ids.append(sid)
-            if actual_support and (one_stop or not actual_launch or
+            if actual_support and can_moor and (one_stop or not actual_launch or
                                    (staged_flow is not None and sid in staged_flow['support_slot_ids'])):
                 support_ids.append(sid)
         slots.append({
@@ -1029,22 +1159,40 @@ def layout_to_scenario_dict(
                 )
         if not launch_required and (takeoff is not None or aircraft.get("flightSite") or aircraft.get("eligibleFlightSites")):
             _error(ap, "takeoff configuration requires a selected takeoff task")
+        compatible_launch_sites = [
+            sid for sid in launch_ids
+            if kind in launch_supported_types.get(sid, ())
+        ]
+        if launch_required and not compatible_launch_sites:
+            _error(
+                ap,
+                f"no launch site combines ssitesType={aircraft_site_types[kind]}, "
+                "vsuppJZJTypes and available R_TO coverage",
+            )
         if aircraft.get("flightSite"):
             sid = cat.site(aircraft["flightSite"], f"{ap}.flightSite")
-            if sid not in launch_ids:
-                _error(f"{ap}.flightSite", "is not an available launch site with R_TO")
+            if sid not in compatible_launch_sites:
+                _error(
+                    f"{ap}.flightSite",
+                    "is not compatible by ssitesType/vsuppJZJTypes or lacks available R_TO",
+                )
             flight_sites[aid] = sid
         if aircraft.get("eligibleFlightSites"):
             eligible = [cat.site(v, f"{ap}.eligibleFlightSites") for v in aircraft["eligibleFlightSites"]]
             non_launch = {sid for sid in eligible if not cat.sites[sid].get("bIsToSite")}
             if non_launch:
                 _error(f"{ap}.eligibleFlightSites", f"contains non-launch sites {sorted(non_launch)}")
-            eligible = [sid for sid in eligible if sid in launch_ids]
+            eligible = [sid for sid in eligible if sid in compatible_launch_sites]
             if not eligible:
-                _error(f"{ap}.eligibleFlightSites", "all permitted launch sites are unavailable")
+                _error(
+                    f"{ap}.eligibleFlightSites",
+                    "all permitted launch sites are unavailable or incompatible by ssitesType/vsuppJZJTypes",
+                )
             if aid in flight_sites and flight_sites[aid] not in eligible:
                 _error(f"{ap}.flightSite", "is excluded by eligibleFlightSites")
             eligible_sites[aid] = eligible
+        elif launch_required:
+            eligible_sites[aid] = compatible_launch_sites
         support = [jid for jid in pending if not cat.jobs[jid].get("bifOccupy", False)]
         mobile_kinds = {str(r["type"]) for r in cat.mobile.values()}
         for jid in support:
@@ -1166,6 +1314,18 @@ def layout_to_scenario_dict(
                 _error(f'{field}.{aid}', f'site {sid} does not support aircraft type {kind}')
     if batch_mode:
         departing = [aircraft for aircraft in fleet if aircraft['launch_required']]
+        explicit_wave_sizes = (
+            static_profile.get('launch_wave_sizes')
+            if static_profile is not None else None
+        )
+        if (
+            explicit_wave_sizes is not None
+            and sum(explicit_wave_sizes) != len(departing)
+        ):
+            _error(
+                'baseData.geometry.static_schedule_v1.launch_wave_sizes',
+                'sum must equal the number of launch-required aircraft',
+            )
         launch_order = [aircraft['launch_order'] for aircraft in departing]
         if len(launch_order) != len(set(launch_order)):
             _error(f'{lp}.aircrafts.postOrder','launch orders must be distinct')
@@ -1270,12 +1430,17 @@ def layout_to_scenario_dict(
                 "stage_intervals_min": stage_intervals,
                 "flight_sites": flight_sites, "eligible_flight_sites": eligible_sites,
                 "site_interference": site_interference,
-                "site_interference_policy": "reference only; declared BaseData interference does not constrain execution; actual geometry, occupancy and paths determine feasibility",
+                "site_min_use_intervals_min": site_min_use_intervals,
+                "site_interference_enforced": site_interference_enforced,
+                "site_interference_policy": (
+                    "actual stationary occupancy is audited against folded/unfolded, "
+                    "launch-site and landing-runway exclusions"
+                ),
                 "unavailable_site_ids": sorted(cat.unavailable_sites),
                 "unavailable_resource_ids": sorted(cat.unavailable_resources),
                 "effective_basedata_note": "metadata.basedata removes unavailable instances and site coverage; source_payload.baseData retains the complete input.",
                 "capabilities": {
-                    "declared_site_interference": False,
+                    "declared_site_interference": True,
                     "inbound_recovery": any(not a["initial_slot"] for a in fleet),
                     "static_site_occupants": True, "static_free_points": True,
                     "active_on_deck_tasks": any(a["initial_slot"] for a in fleet),

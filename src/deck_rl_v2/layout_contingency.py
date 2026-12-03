@@ -103,7 +103,7 @@ def _remaining_poses(move, now):
 def _task_status(start, end, now):
     if end <= now:
         return "2"
-    return "1" if start <= now else "0"
+    return "1" if start < now else "0"
 
 
 def _movement_key(move):
@@ -144,7 +144,7 @@ def _active_movements(current, frozen, now):
         start = _number(move.get("startMin"), f"{label}.startMin")
         end = _number(move.get("endMin"), f"{label}.endMin")
         key = _movement_key(move)
-        if not start <= now < end or key in seen:
+        if not start < now < end or key in seen:
             raise LayoutInputError(f"{label}: invalid or duplicate active interval")
         if start < now:
             history = frozen.get(key)
@@ -255,7 +255,7 @@ def build_contingency_input(report, time_min, *, unavailable_resources=(), unava
         source_aircraft[aid].update(current)
         active = []
         for move in plan.movements.values():
-            if move.aircraft_id == aid and move.start_min <= now < move.end_min:
+            if move.aircraft_id == aid and move.start_min < now < move.end_min:
                 active.append({**_movement(move), "remainingPoses": _remaining_poses(move, now)})
         aircraft_states.append({"sid": aid, "stype": original["stype"], "state": f.state,
                                "pointType": current["pointType"], "scurSite": physical_site,

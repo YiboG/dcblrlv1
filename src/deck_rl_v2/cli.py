@@ -201,6 +201,41 @@ def _evaluate_launch_times(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def _reschedule_one(args: argparse.Namespace) -> int:
+    from .dynamic_reschedule import (
+        FEASIBLE_WITNESS,
+        INSUFFICIENT_EVIDENCE,
+        INVALID_INPUT,
+        solve_dynamic_reschedule,
+    )
+
+    result = solve_dynamic_reschedule(
+        args.replay_dir,
+        args.events,
+        time_limit_seconds=args.time_limit,
+        seed=args.seed,
+    )
+    output_dir = Path(args.output_dir)
+    paths = result.write(output_dir)
+    if result.report is not None:
+        execution_paths = export_report(
+            result.report,
+            output_dir / "execution",
+            dt_min=args.dt,
+        )
+        paths.update(
+            {f"execution_{name}": path for name, path in execution_paths.items()}
+        )
+    payload = result.to_dict()
+    payload["artifacts"] = {name: str(path) for name, path in paths.items()}
+    print(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False))
+    if result.status == FEASIBLE_WITNESS:
+        return 0
+    if result.status in {INVALID_INPUT, INSUFFICIENT_EVIDENCE}:
+        return 2
+    return 1
+
+
 def _audit_control(args):
     from .replay_control import audit_control
     try:
@@ -229,6 +264,33 @@ def build_parser() -> argparse.ArgumentParser:
     evaluation.add_argument("--cut", required=True, help="absolute calendar timestamp in the input time format")
     evaluation.add_argument("--compare", type=Path, help="another candidate JSON to evaluate against the same baseline")
     evaluation.set_defaults(handler=_evaluate_launch_times)
+
+    reschedule = sub.add_parser(
+        "reschedule",
+        help="resume a certified static plan after resource, site or aircraft-replacement events",
+    )
+    reschedule.add_argument(
+        "--replay-dir",
+        required=True,
+        type=Path,
+        help="successful saved static execution bundle used as P0",
+    )
+    reschedule.add_argument(
+        "--events",
+        required=True,
+        type=Path,
+        help="JSON object with curTimeMin/curTime and unAaliResID, unAaliSiteID or newJZJJbos",
+    )
+    reschedule.add_argument(
+        "--output-dir",
+        required=True,
+        type=Path,
+        help="directory for residual input, dynamic evidence and execution artifacts",
+    )
+    reschedule.add_argument("--time-limit", type=float, default=60.0)
+    reschedule.add_argument("--seed", type=int, default=7)
+    reschedule.add_argument("--dt", type=float, default=None)
+    reschedule.set_defaults(handler=_reschedule_one)
 
     exchange = sub.add_parser("audit-exchange", help="check a local workstation exchange directory")
     exchange.add_argument("directory", type=Path)

@@ -52,7 +52,20 @@ def launch_waves(scene):
     order = departure_order(scene)
     if not order:
         return ()
-    size = (scene.metadata.get('static_schedule_v1') or {}).get('launch_wave_size', len(order))
+    profile = scene.metadata.get('static_schedule_v1') or {}
+    explicit_sizes = profile.get('launch_wave_sizes')
+    if explicit_sizes is not None:
+        if (not isinstance(explicit_sizes, (list, tuple)) or not explicit_sizes
+                or any(type(size) is not int or size < 1 for size in explicit_sizes)
+                or sum(explicit_sizes) != len(order)):
+            raise ValueError('launch_wave_sizes 必须是正整数数组且总和等于待放飞飞机数')
+        result = []
+        offset = 0
+        for size in explicit_sizes:
+            result.append(tuple(order[offset:offset + size]))
+            offset += size
+        return tuple(result)
+    size = profile.get('launch_wave_size', len(order))
     if type(size) is not int or size < 1:
         raise ValueError('launch_wave_size 必须是正整数')
     return tuple(tuple(order[index:index + size]) for index in range(0, len(order), size))
@@ -213,7 +226,11 @@ def prepare(scene, *, execution_contract=CONTRACT):
         if raw.get('allow_same_site_departure'):
             departure_assumption += '占用所选起飞位的飞机可原地暖车后首飞。'
         meta['static_engineering_assumptions'].append(departure_assumption)
-    if raw.get('launch_wave_size') is not None:
+    if raw.get('launch_wave_sizes') is not None:
+        meta['static_engineering_assumptions'].append(
+            f"放飞按来源 postOrder 依次划分为 {list(raw['launch_wave_sizes'])} 架的波次；后波不得跨越前波，"
+            f"相邻波最小间隔 {float(wave_interval):g} 分钟。")
+    elif raw.get('launch_wave_size') is not None:
         meta['static_engineering_assumptions'].append(
             f"放飞按来源 postOrder 每 {raw['launch_wave_size']} 架划分一波；后波不得跨越前波，"
             f"相邻波最小间隔 {float(wave_interval):g} 分钟。")
@@ -253,6 +270,68 @@ def metrics(plan):
 def objective_key(value):
     return (round(value['cmax_min'] * PRECISION), value['wing_transitions'],
             value['total_transfers'], round(value['ground_movement_min'] * PRECISION))
+
+
+def dynamic_launch_metrics(plan):
+    """Evaluate the optional rescheduling launch-start objective.
+
+    The residual dynamic scenario stores every still-pending original launch
+    upper bound in the residual clock.  A complete candidate is admissible
+    only when every matching launch starts no later than that bound.
+    """
+    profile = plan.scenario.metadata.get('dynamic_reschedule_v1')
+    if not profile:
+        return None
+    bounds = profile.get('launch_upper_bounds_min', {})
+    if not isinstance(bounds, dict):
+        raise ValueError('dynamic_reschedule_v1.launch_upper_bounds_min 必须是对象')
+    rows = plan.schedule.schedules
+    advances = []
+    entries = []
+    issues = []
+    for aircraft_id, raw_bound in sorted(bounds.items()):
+        if (isinstance(raw_bound, bool) or not isinstance(raw_bound, (int, float))
+                or not math.isfinite(raw_bound)):
+            raise ValueError(f'{aircraft_id}: 动态放飞上界必须是有限数')
+        row = rows.get(aircraft_id)
+        start = None if row is None else row.launch_start_min
+        if start is None:
+            issues.append(f'{aircraft_id}: 缺少动态放飞开始时刻')
+            continue
+        advance = float(raw_bound) - float(start)
+        if advance < -1 / PRECISION:
+            issues.append(
+                f'{aircraft_id}: 放飞开始 {start:.6f} 晚于原计划上界 {float(raw_bound):.6f}'
+            )
+            continue
+        advance = max(0.0, advance)
+        advances.append(advance)
+        entries.append(dict(
+            aircraft_id=aircraft_id,
+            baseline_start_min=float(raw_bound),
+            revised_start_min=float(start),
+            advance_min=advance,
+        ))
+    return dict(
+        status='PASS' if not issues else 'FAIL',
+        issues=issues,
+        entries=entries,
+        max_advance_min=max(advances, default=0.0),
+        total_advance_min=sum(advances),
+    )
+
+
+def candidate_objective_key(plan):
+    """Return the active objective key, or ``None`` for a late dynamic plan."""
+    dynamic = dynamic_launch_metrics(plan)
+    if dynamic is None:
+        return objective_key(metrics(plan))
+    if dynamic['status'] != 'PASS':
+        return None
+    return (
+        round(dynamic['max_advance_min'] * PRECISION),
+        round(dynamic['total_advance_min'] * PRECISION),
+    )
 
 
 def departure_issues(plan, expected):
@@ -297,7 +376,8 @@ def departure_issues(plan, expected):
         following_start = min(rows[aid].launch_start_min for aid in following)
         if following_start < previous_end + wave_interval - 1e-7:
             issues.append('后一放飞波次早于前一波全部完成及配置间隔')
-    if expected.metadata['static_schedule_v1'].get('launch_wave_size') is not None:
+    if any(expected.metadata['static_schedule_v1'].get(field) is not None
+           for field in ('launch_wave_size', 'launch_wave_sizes')):
         declared_waves = plan.batch_context.get('launch_waves')
         if not isinstance(declared_waves, list) or len(declared_waves) != len(wave_members):
             issues.append('launch_waves: 缺少实际波次记录或波次数量不一致')
@@ -447,7 +527,7 @@ def audit_optional(plan):
         issues.append('普通工序/资源契约与来源重新编译不一致')
     raw = selected['source_payload']['baseData']['geometry'].get('static_schedule_v1', {})
     metadata_fields = ['static_wing_capabilities','static_task_wing_requirements','static_wing_migration']
-    if 'launch_wave_size' in raw:
+    if 'launch_wave_size' in raw or 'launch_wave_sizes' in raw:
         metadata_fields.extend(('static_launch_waves','static_launch_wave_interval_min'))
     for name in metadata_fields:
         if scene.metadata.get(name) != expected.metadata.get(name):
