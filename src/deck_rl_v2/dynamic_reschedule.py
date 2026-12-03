@@ -671,6 +671,23 @@ def _synthetic_origin_site(
                 ],
             }
         )
+        # A cut-point pose is a legal parking position only when a fixed
+        # resource covers it; otherwise layout compilation reduces it to a bare
+        # relocation target and the self-taxi flow cannot park or serve there.
+        # The covering resource is synthetic metadata, never an input field.
+        fixed = payload["baseData"]["fixres"]
+        cover_id = f"DYN_SUPPORT_{digest}"
+        if not any(str(resource["id"]) == cover_id for resource in fixed):
+            fixed.append(
+                {
+                    "id": cover_id,
+                    "name": f"{site_id}-support",
+                    "type": "DYN_ORIGIN_SUPPORT",
+                    "zwids": [site_id],
+                    "fzresid": "",
+                    "time": "",
+                }
+            )
     aircraft["pointType"] = 1
     aircraft["scurSite"] = site_id
     return site_id
@@ -1221,6 +1238,16 @@ def _prepare_residual_input(
     payload.pop("snapshot", None)
     payload.pop("optimizationObjectives", None)
     payload.pop("newJZJJbos", None)
+    # Aircraft left on a cut-point synthetic origin are the only ones allowed to
+    # take one extra departure-phase tow to another warm-up stand.  The outaged
+    # stand itself remains unavailable and is never used for warm-up.  Retained
+    # (non-departing) aircraft keep the ordinary relocation flow.
+    extra_relocation = {
+        str(aircraft["sid"]): str(aircraft["scurSite"])
+        for aircraft in layout["aircrafts"]
+        if str(aircraft["sid"]) in set(order)
+        and str(aircraft.get("scurSite") or "").startswith("DYN_ORIGIN_")
+    }
     dynamic_bounds = {
         old_to_new.get(aircraft_id, aircraft_id): launch_starts[aircraft_id]
         for wave in waves
@@ -1292,6 +1319,7 @@ def _prepare_residual_input(
         "resumedMovements": copy.deepcopy(resumed_moves),
         "resumedSiteIDs": list(resumed_sites),
         "readyNotBeforeMin": dict(ready_not_before),
+        "extraRelocation": dict(extra_relocation),
     }
     return payload, evidence
 
@@ -1305,6 +1333,7 @@ def _attach_dynamic_metadata(
     warmup_remaining: dict[str, float] | None = None,
     ready_not_before: dict[str, float] | None = None,
     resume_sites: list[str] | None = None,
+    extra_relocation: dict[str, str] | None = None,
 ) :
     metadata = copy.deepcopy(scene.metadata)
     if resume_sites:
@@ -1325,6 +1354,9 @@ def _attach_dynamic_metadata(
         "launch_upper_bounds_min": copy.deepcopy(bounds),
         "warmup_remaining_min": dict(warmup_remaining or {}),
         "ready_not_before_min": dict(ready_not_before or {}),
+        "allow_extra_relocation": bool(extra_relocation),
+        "extra_relocation_aircraft_ids": sorted(extra_relocation or {}),
+        "extra_relocation_origin_sites": dict(extra_relocation or {}),
         "objective": ["min_max_advance", "min_total_advance"],
     }
     return replace(scene, metadata=metadata)
@@ -1669,6 +1701,7 @@ def solve_dynamic_reschedule(
             ),
             evidence.get("readyNotBeforeMin") or {},
             evidence.get("resumedSiteIDs") or [],
+            evidence.get("extraRelocation") or {},
         )
         try:
             solved = solve_with_algorithm(

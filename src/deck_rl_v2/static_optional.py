@@ -539,6 +539,18 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     or not math.isfinite(value)):
                 raise ValueError(f'{aid}: 在途移动的到位时刻必须是有限数')
             ready_not_before_min[str(aid)] = float(value)
+        raw_extra = dynamic_profile.get('extra_relocation_aircraft_ids') or []
+        if (not isinstance(raw_extra, list)
+                or any(not isinstance(value, str) or not value for value in raw_extra)
+                or len(raw_extra) != len(set(raw_extra))
+                or set(raw_extra) - set(sequence)):
+            raise ValueError('动态额外调运飞机必须是待放飞飞机中的唯一 ID')
+        extra_relocation_ids = set(raw_extra)
+    else:
+        extra_relocation_ids = set()
+    allow_extra_relocation = bool(extra_relocation_ids)
+    if allow_extra_relocation and not self_taxi:
+        raise ValueError('额外调运只属于自行滑行流程')
     order_index = {aid: index for index, aid in enumerate(sequence)}
     launch_sites = [s for s in scene.slots if s.id not in unavailable
                     and 'launch_staging' in s.roles
@@ -551,15 +563,21 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     warm_ids = {site.id for site in warm_sites}
     if self_taxi and sequence:
         available_ready = (warm_ids & set(scene.metadata['static_ready_slot_ids'])) - set(scene.deck_slot_ids)
-        if len(available_ready) < len(sequence):
-            raise ValueError(f'离场就绪需要 {len(sequence)} 个独占暖机位，只有 {len(available_ready)} 个可用')
+        required_ready = len(sequence) - len(extra_relocation_ids)
+        if len(available_ready) < required_ready:
+            raise ValueError(f'离场就绪需要 {required_ready} 个独占暖机位，只有 {len(available_ready)} 个可用')
+        for aid in extra_relocation_ids:
+            initial = scene.aircraft_by_id[aid].initial_slot
+            if initial is not None and initial in warm_ids:
+                raise ValueError(f'{aid}: 切点起点已是可用暖机位，不需要额外调运')
     if self_taxi and sequence and not same_site_departure:
         # The first aircraft needs its runway entry free and must taxi there.
         def free_warm_capacity(site):
             runway = next(r for r in scene.runways if r.id == site.id)
             return sum(not _same_pose(scene.slot_by_id[sid].pose, runway.entry_pose) for sid in available_ready)
 
-        launch_sites = [site for site in launch_sites if free_warm_capacity(site) >= len(sequence)]
+        minimum_ready = 1 if allow_extra_relocation else len(sequence)
+        launch_sites = [site for site in launch_sites if free_warm_capacity(site) >= minimum_ready]
         if not launch_sites:
             raise ValueError(f'{len(sequence)} 架飞机同时暖机后需空出起飞位，现有暖机位容量不足')
     levels = stand_levels(scene)
@@ -576,6 +594,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     reserved_recovery_sites = set(recovery_assignments.values())
     ready_ids = set(scene.metadata['static_ready_slot_ids'])
     ready_assignments = dict(spec.get('ready_slot_assignments', {}))
+    if allow_extra_relocation:
+        # A displaced aircraft cannot hold a ready stand while it waits for a
+        # free warm-up stand; its reserved stand must stay usable by the others.
+        for aid in extra_relocation_ids:
+            ready_assignments.pop(aid, None)
     reserved_ready_sites = set(ready_assignments.values())
     terminal_assignments = dict(spec.get('terminal_slot_assignments', {}))
     reserved_terminal_sites = set(terminal_assignments.values())
@@ -594,6 +617,38 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 and all(aid in state.world and abs(
                     (state.world[aid][0].heading_deg-heading+180.) % 360.-180.
                 ) <= 1e-5 for aid, heading in terminal_headings.items()))
+
+    def extra_origin_ok(state, aid):
+        if not (allow_extra_relocation and aid in extra_relocation_ids):
+            return False
+        sid = state.positions.get(aid)
+        site = scene.slot_by_id.get(sid)
+        return (site is not None and sid not in unavailable and 'support_slot' in site.roles
+                and state.world.get(aid) is not None
+                and state.world[aid][1] == 'unfolded')
+
+    def departure_preconditions(state):
+        if any(state.world.get(aid) is None or state.world[aid][1] != 'unfolded'
+               for aid in sequence):
+            return False
+        pinned = [aid for aid in sequence if aid not in extra_relocation_ids]
+        if any(state.positions.get(aid) not in levels for aid in pinned):
+            return False
+        if not all(levels[state.positions[a]] <= levels[state.positions[b]]
+                   for a, b in zip(pinned, pinned[1:])):
+            return False
+        if any(state.positions.get(aid) != sid for aid, sid in ready_assignments.items()):
+            return False
+        if any(not extra_origin_ok(state, aid) for aid in extra_relocation_ids):
+            return False
+        return terminal_layout_matches(state)
+
+    def final_stands_ordered(state):
+        finals = state.finals
+        if any(finals.get(aid) not in levels for aid in sequence):
+            return False
+        return all(levels[finals[a]] <= levels[finals[b]]
+                   for a, b in zip(sequence, sequence[1:]))
     poses_by_site = {s.id: parking_poses(scene, s.pose) for s in scene.slots}
     deck, island = deck_polygon(scene), island_polygon(scene)
     planners = {}
@@ -1452,16 +1507,13 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         return _drain(departure_steps(st, selected))
 
     def departure_steps(st, selected=None, *, _frontiers=None, _source_final=None):
-        if (not ordered_stands(scene, st.positions)
-                or any(st.positions.get(aid) != sid for aid, sid in ready_assignments.items())
-                or not terminal_layout_matches(st)):
+        if not departure_preconditions(st):
             return False
         completed = False
         for launch_site in ([selected] if selected is not None else launch_sites if sequence else [None]):
             child = copy.deepcopy(st)
             child.clock = max([child.clock,child.t1]+list(child.busy.values()))
-            if any(child.positions[aid] not in scene.metadata['static_ready_slot_ids']
-                   or child.world[aid][1]!='unfolded' for aid in sequence):
+            if not departure_preconditions(child):
                 continue
             child.t2 = max([child.t1]+list(child.busy.values())+
                            [w.end_min for w in child.wings]+[m.end_min for m in child.moves.values()])
@@ -1510,15 +1562,34 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                             departure_source=dict(diagnostics.context) if diagnostics else None)
                 if index == len(departure_sequence):
                     # A complete candidate gets the remaining global audit budget.
+                    if not final_stands_ordered(state):
+                        stats['departure_stand_order_rejections'] += 1
+                        return False
                     return certify(state,launch_site)
                 check()
                 aid = departure_sequence[index]
                 p,form = state.world[aid]
                 occupied = {sid for other,sid in state.positions.items()
                             if other!=aid and other in state.world}
-                available = [site for site in warm_sites if site.id not in occupied
-                             and scene.aircraft_type(aid).name in site.supported_types
-                             and (not self_taxi or site.id == state.positions[aid])]
+                at_warm = (self_taxi and state.positions.get(aid) in warm_ids
+                           and _same_pose(p, scene.slot_by_id[state.positions[aid]].pose))
+                extra_tow = False
+                if self_taxi:
+                    if at_warm:
+                        available = [site for site in warm_sites if site.id == state.positions[aid]
+                                     and site.id not in occupied
+                                     and scene.aircraft_type(aid).name in site.supported_types]
+                    elif allow_extra_relocation and aid in extra_relocation_ids:
+                        # The failed stand stays unusable; the aircraft waits at its
+                        # cut-point origin until one warm-up stand is free.
+                        extra_tow = True
+                        available = [site for site in warm_sites if site.id not in occupied
+                                     and scene.aircraft_type(aid).name in site.supported_types]
+                    else:
+                        available = []
+                else:
+                    available = [site for site in warm_sites if site.id not in occupied
+                                 and scene.aircraft_type(aid).name in site.supported_types]
                 available.sort(key=lambda site:(math.hypot(p.x-site.pose.x,p.y-site.pose.y)
                                +math.hypot(site.pose.x-runway.entry_pose.x,site.pose.y-runway.entry_pose.y),site.id))
                 for warm_site in available:
@@ -1533,10 +1604,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                         continue
                     if not engine_path_clear(aid,(warm_site.pose,),state.world):
                         continue
-                    if self_taxi:
-                        if not _same_pose(p, warm_site.pose):
+                    if self_taxi and not at_warm:
+                        tow_result = route(aid,p,warm_site.pose,state.world,form)
+                        if tow_result is None:
                             continue
-                    else:
+                    elif not self_taxi:
                         tow_result = route(aid,p,warm_site.pose,state.world,form)
                         if tow_result is None:
                             continue
@@ -1545,7 +1617,22 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                         continue
                     candidate = copy.deepcopy(state)
                     end = max(candidate.clock,candidate.t2)
-                    if not self_taxi:
+                    extra_record = None
+                    if self_taxi and extra_tow:
+                        begin,end = dispatch(candidate,aid,tow_result,end,'launch_tow',
+                                             slot_node(state.positions[aid]),slot_node(warm_site.id),form)
+                        extra_record = dict(
+                            fromSite=str(state.positions[aid]),
+                            toSite=str(warm_site.id),
+                            startMin=float(begin),
+                            endMin=float(end),
+                            lengthM=float(candidate.moves[f'launch_tow:{aid}'].length_m),
+                            durationMin=float(tow_result.duration_min),
+                        )
+                        candidate.positions[aid] = warm_site.id
+                        candidate.world[aid] = (tow_result.poses[-1], form)
+                        stats['extra_relocation_tows'] += 1
+                    elif not self_taxi:
                         _,end = dispatch(candidate,aid,tow_result,end,'launch_tow',
                                          slot_node(candidate.positions[aid]),slot_node(warm_site.id),form)
                     release = scene.aircraft_by_id[aid].takeoff_time_min or 0.
@@ -1570,8 +1657,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     candidate.rows[aid] = replace(candidate.rows[aid],runway_id=runway.id,launch_slot_id=launch_site.id,
                         launch_move_start_min=warm_end,launch_move_end_min=taxi_end,launch_start_min=taxi_end,
                         launch_end_min=finish,finish_min=finish)
-                    candidate.launch_arrangements[aid] = dict(warmup_site=warm_site.id,runway_id=runway.id,
+                    arrangement = dict(warmup_site=warm_site.id,runway_id=runway.id,
                         launch_taxi_duration_min=taxi_result.duration_min)
+                    if extra_record is not None:
+                        arrangement['extraTow'] = extra_record
+                    candidate.launch_arrangements[aid] = arrangement
+                    candidate.finals[aid] = warm_site.id
                     candidate.clock = max(candidate.clock,finish+max(GAP,float(
                         scene.metadata['layout_input']['stage_intervals_min'].get('departure',0.))))
                     candidate.world.pop(aid)
@@ -1653,10 +1744,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 # Reorientation at the same centre still needs a real tow path.
                 result.extend(placements(st,aid,site,kind,current,p,region if st.release is None else None))
         if (st.t1 is not None and len(st.served)==len(ids)
-                and all(st.world[a][1]=='unfolded' and st.positions[a] in scene.metadata['static_ready_slot_ids']
-                        for a in sequence) and ordered_stands(scene, st.positions)
-                and all(st.positions.get(aid) == sid for aid, sid in ready_assignments.items())
-                and terminal_layout_matches(st)):
+                and all(st.world[a][1]=='unfolded' and (
+                    st.positions[a] in scene.metadata['static_ready_slot_ids']
+                    or extra_origin_ok(st, a)) for a in sequence)
+                and departure_preconditions(st)):
             if sequence:
                 result.extend(Candidate('depart',target=s.id) for s in launch_sites)
             else:

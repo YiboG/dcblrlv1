@@ -404,6 +404,7 @@ def departure_issues(plan, expected):
     if same_site_enabled and len({rows[aid].runway_id for aid in order if aid in rows}) > 1:
         issues.append('起飞位原地放飞规则要求使用同一选定起飞位')
     warm_sites = declared_warm_sites(expected)
+    arrangements = plan.batch_context.get('ground_engine_arrangements') or {}
     for aid in order:
         row = rows.get(aid)
         if row is None or None in (row.launch_start_min, row.launch_move_start_min, row.launch_move_end_min):
@@ -413,8 +414,12 @@ def departure_issues(plan, expected):
         taxis = [m for m in plan.movements.values() if m.aircraft_id == aid and m.kind == 'launch']
         warms = [e for e in plan.batch_context.get('ground_engine_events', {}).get(aid, ())
                  if e.get('kind') == 'warmup']
-        if len(tows) != (0 if self_taxi else 1) or len(taxis) != 1 or len(warms) != 1:
-            required = '一次暖车和一次前进滑行，且无离场牵引' if self_taxi else '一次牵引、一次暖车和一次前进滑行'
+        extra = (arrangements.get(aid) or {}).get('extraTow')
+        if not isinstance(extra, dict):
+            extra = None
+        expected_tows = 1 if (not self_taxi or extra is not None) else 0
+        if len(tows) != expected_tows or len(taxis) != 1 or len(warms) != 1:
+            required = '一次暖车和一次前进滑行（另可一次声明的额外调运）' if self_taxi else '一次牵引、一次暖车和一次前进滑行'
             issues.append(f'{aid}: 离场要求{required}')
             continue
         taxi, warm = taxis[0], warms[0]
@@ -424,6 +429,20 @@ def departure_issues(plan, expected):
             issues.append(f'{aid}: 暖车位置未由来源声明为可暖车位')
             continue
         if self_taxi:
+            if extra is not None:
+                tow = tows[0]
+                from_node = tow.node_ids[0].removeprefix('slot:') if tow.node_ids else ''
+                to_node = tow.node_ids[-1].removeprefix('slot:') if tow.node_ids else ''
+                if (not tow.poses or str(extra.get('fromSite')) != from_node
+                        or str(extra.get('toSite')) != warm_site.id or to_node != warm_site.id
+                        or not _same_pose(tow.poses[-1], warm_site.pose)
+                        or abs(float(extra.get('startMin')) - tow.start_min) > 1e-7
+                        or abs(float(extra.get('endMin')) - tow.end_min) > 1e-7
+                        or abs(float(extra.get('lengthM')) - tow.length_m) > 1e-3
+                        or tow.engine_on is not False or tow.motion_model != 'tow_reversible'):
+                    issues.append(f'{aid}: 额外调运声明与实际牵引运动不一致')
+                if warm['start_min'] < tow.end_min - 1e-7:
+                    issues.append(f'{aid}: 暖车早于额外调运结束')
             if (stands.get(aid) != warm_site.id or not taxi.poses or not _same_pose(taxi.poses[0], warm_site.pose)
                     or not stationary_pose_matches(plan,aid,warm_site.pose,warm['start_min'],warm['end_min'])):
                 issues.append(f'{aid}: 暖车位与实际静止位置或自行滑行起点不一致')
@@ -463,6 +482,19 @@ def _self_taxi_movement_issues(plan, t1, t2):
     from .batch_audit import stationary_pose_matches
 
     issues = []
+    declared_extra = {}
+    for aid, arrangement in (plan.batch_context.get('ground_engine_arrangements') or {}).items():
+        tow = (arrangement or {}).get('extraTow')
+        if isinstance(tow, dict):
+            declared_extra.setdefault(str(aid), []).append(tow)
+
+    def within(aid, start, end):
+        return in_support(start, end) or any(
+            start is not None and end is not None
+            and abs(float(start) - float(tow['startMin'])) <= 1e-7
+            and abs(float(end) - float(tow['endMin'])) <= 1e-7
+            for tow in declared_extra.get(str(aid), ())
+        )
     initial_slots = plan.batch_context.get('initial_slots', {})
     for aid, row in plan.schedule.schedules.items():
         if aid in initial_slots:
@@ -492,14 +524,58 @@ def _self_taxi_movement_issues(plan, t1, t2):
         if move.start_min < t1-1e-7 and move.duration_min > 1e-7 and move.kind not in {'landing','recovery'}:
             issues.append(f'{move.aircraft_id}/{move.kind}: 回收阶段仅允许滑入回收位')
         if ((move.motion_model == 'tow_reversible' or move.tractor_id is not None)
-                and not in_support(move.start_min, move.end_min)):
-            issues.append(f'{move.aircraft_id}/{move.kind}: 调运必须在全批保障阶段')
+                and not within(move.aircraft_id, move.start_min, move.end_min)):
+            issues.append(f'{move.aircraft_id}/{move.kind}: 调运必须在全批保障阶段或声明的额外调运窗口内')
+    # An empty tractor run feeding a declared extra tow is part of that
+    # exception, but only when it physically ends at the tow's first aircraft nose.
+    extra_empty = []
+    attachments = plan.batch_context.get('tow_attachments', ())
+    from deck_rl.domain import Pose as _Pose
+    for aid, tows in declared_extra.items():
+        for tow in tows:
+            for attach in attachments:
+                if str(attach.get('aircraft_id')) != str(aid):
+                    continue
+                try:
+                    attach_start = float(attach.get('start_min', attach.get('startMin')))
+                    tow_start = float(tow['startMin'])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if abs(attach_start - tow_start) > 1e-7:
+                    continue
+                move = next((m for m in plan.movements.values()
+                             if m.aircraft_id == str(aid) and m.kind == 'launch_tow'
+                             and abs(m.start_min - tow_start) <= 1e-7 and m.poses), None)
+                if move is None:
+                    continue
+                first = move.poses[0]
+                theta = math.radians(first.heading_deg)
+                offset = plan.scenario.aircraft_type(move.aircraft_id).outline_length_m * .5
+                nose = _Pose(first.x + offset * math.cos(theta),
+                             first.y + offset * math.sin(theta), first.heading_deg)
+                extra_empty.append((str(attach.get('resource_id', attach.get('resourceID'))),
+                                    tow_start, nose))
     for track in plan.mobile_tracks:
-        if not in_support(track.get('startMin'),track.get('endMin')):
-            issues.append(f"{track.get('resourceID')}: 调运车轨迹必须在全批保障阶段")
+        start, end = track.get('startMin'), track.get('endMin')
+        if in_support(start, end) or within(track.get('aircraftID'), start, end):
+            continue
+        allowed = False
+        if track.get('kind') == 'empty' and isinstance(start, (int, float)) and isinstance(end, (int, float)):
+            poses = track.get('poses') or ()
+            if poses:
+                last = _Pose(*poses[-1])
+                allowed = any(
+                    str(track.get('resourceID')) == rid and end <= tow_start + 1e-7
+                    and abs((last.heading_deg - nose.heading_deg + 180.) % 360. - 180.) <= 1e-5
+                    and math.hypot(last.x - nose.x, last.y - nose.y) <= 1e-5
+                    for rid, tow_start, nose in extra_empty)
+        if not allowed:
+            issues.append(f"{track.get('resourceID')}: 调运车轨迹必须在全批保障阶段或声明的额外调运窗口内")
     for attach in plan.batch_context.get('tow_attachments', ()):
-        if not in_support(attach.get('start_min',attach.get('startMin')),attach.get('end_min',attach.get('endMin'))):
-            issues.append(f"{attach.get('resource_id',attach.get('resourceID'))}: 调运车挂接必须在全批保障阶段")
+        if not within(attach.get('aircraft_id'),
+                      attach.get('start_min',attach.get('startMin')),
+                      attach.get('end_min',attach.get('endMin'))):
+            issues.append(f"{attach.get('resource_id',attach.get('resourceID'))}: 调运车挂接必须在全批保障阶段或声明的额外调运窗口内")
     return issues
 
 
@@ -705,6 +781,13 @@ def audit_optional(plan):
         knots.update(row.task_ends.values())
     ready_ids &= set(scene.slot_by_id)
     requirements = scene.metadata['static_task_wing_requirements']
+    # A displaced aircraft waits on its cut-point origin until a warm-up stand
+    # frees; it is not a T2-blocking occupant of the launch-ready set.
+    declared_extra_departure = {
+        str(aid)
+        for aid, arrangement in (plan.batch_context.get('ground_engine_arrangements') or {}).items()
+        if isinstance(arrangement, dict) and isinstance(arrangement.get('extraTow'), dict)
+    }
 
     def ready(t):
         for aid, row in rows.items():
@@ -725,6 +808,8 @@ def audit_optional(plan):
             if frame.x is None:
                 return False
             if aid not in departing:
+                continue
+            if aid in declared_extra_departure:
                 continue
             pose = Pose(frame.x,frame.y,frame.heading_deg)
             at_ready_stand = (any(_same_pose(pose,expected.slot_by_id[s].pose) for s in ready_ids) if self_taxi

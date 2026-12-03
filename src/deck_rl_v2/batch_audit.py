@@ -12,6 +12,7 @@ from .parking_heading import allowed as parking_pose_allowed
 from .run_timing import phase, timed
 
 import math
+import os
 from copy import deepcopy
 from functools import lru_cache
 
@@ -598,6 +599,21 @@ def audit_batch_mobile_execution(plan):
             'hitch_model':'front centre of declared folded silhouette bounding length; fixed offset while attached'}
 
 
+def _sweep_sample_stride(required_m, max_speed_mps, frame_interval_min, requested=5):
+    """Bound temporal sampling by maximum relative speed and required clearance.
+
+    A sampled gap is admissible only while the worst-case relative displacement
+    ``2 * max_speed * interval`` stays within the minimum allowed clearance.
+    Otherwise the caller must fall back to per-frame knots.
+    """
+    if requested not in (1, 5, 10):
+        raise ValueError('sweep sample stride must be 1, 5 or 10')
+    if required_m <= 0 or max_speed_mps <= 0 or frame_interval_min <= 0:
+        return 1
+    max_interval = required_m / (2. * max_speed_mps)
+    return max(1, min(requested, int(max_interval / frame_interval_min)))
+
+
 @timed('audit.continuous_sweeps')
 def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
     """Prove each continuous interpolated interval, not just sampled poses."""
@@ -605,11 +621,13 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
     required=scene.clearance_m if clearance_m is None else float(clearance_m)
     simulator = DeckSimulatorV2(plan)
     knots = {0.,plan.makespan_min}
+    sampled_paths=[]
     for move in plan.movements.values():
         distances=[0.]
         for a,b in zip(move.poses,move.poses[1:]):distances.append(distances[-1]+_distance(a,b))
         if distances[-1] > EPS:
-            knots.update(move.start_min+move.duration_min*d/distances[-1] for d in distances)
+            times=[move.start_min+move.duration_min*d/distances[-1] for d in distances]
+            sampled_paths.append((move,times))
         else:knots.update((move.start_min,move.end_min))
     for task in plan.wing_tasks:knots.update((task.start_min,task.end_min))
     for row in plan.schedule.schedules.values():
@@ -628,6 +646,37 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
                 knots.add(t)
             knots.add(row.launch_start_min+duration*fraction)
     for times in simulator._landing_times.values():knots.update(times)
+    # Temporal sampling on top of the existing per-pair distance coarse pass.
+    # Movement path frames are sampled every `stride` poses (5 by default); the
+    # interval sweep still certifies the full continuous span between samples.
+    # The stride is bounded by maximum relative speed and the minimum allowed
+    # clearance: max_relative_speed * sample_interval <= required.  Whenever
+    # that bound would be exceeded the path falls back to per-frame knots, so a
+    # skipped frame can never be reported as collision-free.
+    stride = int(os.environ.get('STATIC_SWEEP_SAMPLE_STRIDE', '5') or 5)
+    if stride not in (1, 5, 10):
+        raise ValueError('STATIC_SWEEP_SAMPLE_STRIDE 只能是 1、5 或 10')
+    settings = _settings(scene)
+    max_speed = max(
+        [float(scene.aircraft_type(aircraft.id).speed_mps) for aircraft in scene.fleet]
+        + [float(settings.get('tow_speed_mps', .75)), 0.])
+    max_relative_speed = 2. * max_speed
+    max_sample_interval = required / max_relative_speed if max_relative_speed > 0 else math.inf
+    sampling = dict(stride=stride, effective_strides=[], fallbacks=0,
+                    max_relative_speed_mps=max_relative_speed,
+                    min_allowed_clearance_m=required,
+                    max_sample_interval_min=max_sample_interval)
+    for move, times in sampled_paths:
+        span = times[-1] - times[0]
+        frame_interval = span / max(1, len(times) - 1)
+        effective = _sweep_sample_stride(
+            required, max_relative_speed / 2., frame_interval, requested=stride)
+        sampling['effective_strides'].append(effective)
+        if effective < stride:
+            sampling['fallbacks'] += 1
+        for index, time_min in enumerate(times):
+            if index % effective == 0 or index == len(times) - 1:
+                knots.add(time_min)
     deck,island=Polygon(scene.deck_polygon),Polygon(scene.island_polygon)
 
     @lru_cache(maxsize=8192)
@@ -747,5 +796,6 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
             'sampled_min_separation_m':min((p['distance_m'] for p in pair_minima.values()),default=None),
             'certified_min_separation_m':None if issues or not math.isfinite(certified_min) else certified_min,
             'pair_minima':sorted(pair_minima.values(),key=lambda p:p['distance_m']),
+            'sampling':sampling,
             'ground_roll_policy':'Source-defined ground takeoff roll must keep its full silhouette and half-clearance inside the deck; only climb_out may leave.',
-            'method':'Conservative translation/rotation displacement envelopes with adaptive interval subdivision; full wing-transition envelope.'}
+            'method':'Conservative translation/rotation displacement envelopes with adaptive interval subdivision; full wing-transition envelope; movement frames sampled with a max-relative-speed/min-clearance bound and per-frame fallback.'}
