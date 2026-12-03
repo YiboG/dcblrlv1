@@ -859,6 +859,35 @@ def _clone_residual_jobs(
     return clones_by_original
 
 
+def _resumed_movements(report, cutoff: float) -> dict[str, dict[str, Any]]:
+    """Describe movements that are still running at the cut point.
+
+    The residual model has no notion of a partially executed movement.  An
+    aircraft caught in transit is therefore re-materialised at the destination
+    of that movement and gated by its arrival time: the distance already
+    travelled is not charged again, and the remaining duration is preserved as
+    a ready-not-before bound instead of being silently dropped.
+    """
+    resumed: dict[str, dict[str, Any]] = {}
+    for move in (getattr(report.plan, "movements", None) or {}).values():
+        if not (move.start_min < cutoff < move.end_min):
+            continue
+        destination = None
+        for node in reversed(tuple(getattr(move, "node_ids", ()) or ())):
+            if str(node).startswith("slot:"):
+                destination = str(node).removeprefix("slot:")
+                break
+        if destination is None or not destination:
+            continue
+        resumed[str(move.aircraft_id)] = {
+            "kind": str(move.kind),
+            "destinationSiteID": destination,
+            "arrivalMin": float(move.end_min),
+            "remainingMin": float(move.end_min) - cutoff,
+        }
+    return resumed
+
+
 def _prepare_residual_input(
     report,
     event: dict[str, Any],
@@ -891,8 +920,18 @@ def _prepare_residual_input(
     _rewrite_static_aircraft_keys(payload, old_to_new)
     source_jobs = _source_jobs(payload)
     removed = []
+    resumed_moves = _resumed_movements(report, cutoff)
+    ready_not_before: dict[str, float] = {}
     for aircraft in list(layout["aircrafts"]):
         aircraft_id = str(aircraft["sid"])
+        original_id = next(
+            (
+                old_id
+                for old_id, new_id in old_to_new.items()
+                if new_id == aircraft_id
+            ),
+            aircraft_id,
+        )
         state = next(
             (
                 item
@@ -925,10 +964,18 @@ def _prepare_residual_input(
         aircraft.pop("takeoffTimeMin", None)
         aircraft["landingTime"] = ""
         aircraft.pop("landingTimeMin", None)
-        current_site_id = str(aircraft.get("scurSite") or "")
         current_sites = {
             str(site["ssitesID"]): site for site in payload["baseData"]["cursite"]
         }
+        resumed = resumed_moves.get(original_id)
+        if resumed is not None and resumed["destinationSiteID"] in current_sites:
+            aircraft["pointType"] = 1
+            aircraft["scurSite"] = resumed["destinationSiteID"]
+            aircraft["location"] = copy.deepcopy(
+                current_sites[resumed["destinationSiteID"]]["location"]
+            )
+            ready_not_before[aircraft_id] = resumed["arrivalMin"]
+        current_site_id = str(aircraft.get("scurSite") or "")
         current_site = current_sites.get(current_site_id)
         current_location = aircraft.get("location")
         on_declared_site = (
@@ -1111,6 +1158,16 @@ def _prepare_residual_input(
             str(site_id) for site_id in profile["ready_slot_ids"]
             if str(site_id) not in set(unavailable_sites)
         ]
+    # An aircraft caught mid-tow is already at (or about to reach) the launch
+    # staging site where it warms up; that site is reported as a resumed site and
+    # admitted as a pre-launch position when the residual scene is attached.
+    resumed_sites = sorted(
+        {
+            str(info["destinationSiteID"])
+            for info in resumed_moves.values()
+            if str(info["destinationSiteID"]) not in set(unavailable_sites)
+        }
+    )
     if isinstance(profile.get("terminal_priority_order"), list):
         profile["terminal_priority_order"] = [
             str(aircraft_id)
@@ -1202,6 +1259,9 @@ def _prepare_residual_input(
         "residualLaunchWaveSizes": [len(wave) for wave in residual_waves],
         "launchWaveIntervalMin": original_wave_interval,
         "noRemainingObligations": no_remaining_obligations,
+        "resumedMovements": copy.deepcopy(resumed_moves),
+        "resumedSiteIDs": list(resumed_sites),
+        "readyNotBeforeMin": dict(ready_not_before),
     }
     return payload, evidence
 
@@ -1213,8 +1273,17 @@ def _attach_dynamic_metadata(
     wave_sizes: list[int],
     wave_interval_min: float,
     warmup_remaining: dict[str, float] | None = None,
+    ready_not_before: dict[str, float] | None = None,
+    resume_sites: list[str] | None = None,
 ) :
     metadata = copy.deepcopy(scene.metadata)
+    if resume_sites:
+        ready = [str(site_id) for site_id in metadata.get("static_ready_slot_ids") or ()]
+        known = set(ready) | set(getattr(scene, "slot_by_id", {}))
+        for site_id in resume_sites:
+            if site_id in known and site_id not in ready:
+                ready.append(site_id)
+        metadata["static_ready_slot_ids"] = ready
     static_profile = copy.deepcopy(metadata.get("static_schedule_v1", {}))
     static_profile.pop("launch_wave_size", None)
     static_profile["launch_wave_sizes"] = list(wave_sizes)
@@ -1225,6 +1294,7 @@ def _attach_dynamic_metadata(
         "origin_offset_min": cutoff,
         "launch_upper_bounds_min": copy.deepcopy(bounds),
         "warmup_remaining_min": dict(warmup_remaining or {}),
+        "ready_not_before_min": dict(ready_not_before or {}),
         "objective": ["min_max_advance", "min_total_advance"],
     }
     return replace(scene, metadata=metadata)
@@ -1481,6 +1551,8 @@ def solve_dynamic_reschedule(
             _warmup_remaining(
                 report, cutoff, evidence["baselineLaunchUpperBoundsMin"]
             ),
+            evidence.get("readyNotBeforeMin") or {},
+            evidence.get("resumedSiteIDs") or [],
         )
         solved = solve_with_algorithm(
             scene,

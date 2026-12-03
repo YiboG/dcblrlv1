@@ -509,6 +509,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     dynamic_profile = scene.metadata.get('dynamic_reschedule_v1')
     dynamic_bounds = {}
     warmup_remaining_min = {}
+    ready_not_before_min = {}
     if dynamic_profile is not None:
         if not isinstance(dynamic_profile, dict):
             raise ValueError('dynamic_reschedule_v1 必须是对象')
@@ -529,6 +530,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     or not math.isfinite(value) or value < 0):
                 raise ValueError(f'{aid}: 残余暖机时长必须是非负有限数')
             warmup_remaining_min[str(aid)] = float(value)
+        raw_ready = dynamic_profile.get('ready_not_before_min') or {}
+        if not isinstance(raw_ready, dict):
+            raise ValueError('dynamic_reschedule_v1.ready_not_before_min 必须是对象')
+        ready_not_before_min = {}
+        for aid, value in raw_ready.items():
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value)):
+                raise ValueError(f'{aid}: 在途移动的到位时刻必须是有限数')
+            ready_not_before_min[str(aid)] = float(value)
     order_index = {aid: index for index, aid in enumerate(sequence)}
     launch_sites = [s for s in scene.slots if s.id not in unavailable
                     and 'launch_staging' in s.roles
@@ -1547,7 +1557,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                         )
                         wave_launch_min = previous_wave_end + wave_interval_min
                     warm_len = warmup_remaining_min.get(aid, 3.)
-                    warm_begin = max(end,release-warm_len-taxi_result.duration_min,
+                    ready_at = ready_not_before_min.get(aid, -math.inf)
+                    warm_begin = max(end, ready_at, release-warm_len-taxi_result.duration_min,
                                      wave_launch_min-warm_len-taxi_result.duration_min)
                     warm_end = warm_begin+warm_len
                     candidate.events[aid].append(asdict(EngineAction('warmup',warm_begin,warm_end,warm_site.id)))
