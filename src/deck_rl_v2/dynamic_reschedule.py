@@ -701,22 +701,22 @@ def _restore_mobile_resource_origins(
                 f"{resource_id}: 快照缺少移动资源状态"
             )
         state_name = str(state.get("state") or "")
-        if state_name not in {"idle", "empty"}:
-            raise InsufficientDynamicEvidence(
-                f"{resource_id}: 切点移动资源状态 {state_name!r} 需要连续挂接/调运恢复"
-            )
         location = state.get("location")
         if not isinstance(location, dict):
             raise InsufficientDynamicEvidence(
                 f"{resource_id}: 快照缺少移动资源位姿"
             )
+        # A mobile resource that is towing at the cut is paused where it stands.
+        # Re-dispatching it from that pose covers the same remaining distance,
+        # so the residual case does not teleport it back to its home site.
+        paused = state_name not in {"idle", "empty"}
         original_site = sites[str(resource["cspos"])]
         original_location = original_site["location"]
         moved = any(
             abs(float(location[key]) - float(original_location[key])) > _EPS
             for key in ("x", "y", "angle")
         )
-        if moved:
+        if moved or paused:
             holder = {
                 "sid": f"@resource:{resource_id}",
                 "stype": fallback_kind,
@@ -731,6 +731,7 @@ def _restore_mobile_resource_origins(
                     "resourceID": resource_id,
                     "originSiteID": site_id,
                     "unavailable": resource_id in set(unavailable_resources),
+                    "pausedState": state_name if paused else None,
                 }
             )
         elif resource_id in set(unavailable_resources):
@@ -1211,6 +1212,7 @@ def _attach_dynamic_metadata(
     bounds: dict[str, float],
     wave_sizes: list[int],
     wave_interval_min: float,
+    warmup_remaining: dict[str, float] | None = None,
 ) :
     metadata = copy.deepcopy(scene.metadata)
     static_profile = copy.deepcopy(metadata.get("static_schedule_v1", {}))
@@ -1222,9 +1224,42 @@ def _attach_dynamic_metadata(
         "schema": "dynamic_reschedule_v1",
         "origin_offset_min": cutoff,
         "launch_upper_bounds_min": copy.deepcopy(bounds),
+        "warmup_remaining_min": dict(warmup_remaining or {}),
         "objective": ["min_max_advance", "min_total_advance"],
     }
     return replace(scene, metadata=metadata)
+
+
+def _warmup_remaining(
+    report,
+    cutoff: float,
+    upper_bounds: dict[str, float],
+) -> dict[str, float]:
+    """Carry warm-up already spent before the cut into the residual case.
+
+    A launch whose engine run-up started before the event keeps that progress;
+    restarting the full three-minute warm-up would silently delay an otherwise
+    reproducible departure past its own upper bound.
+    """
+    events = report.plan.batch_context.get("ground_engine_events") or {}
+    remaining: dict[str, float] = {}
+    for aircraft_id in upper_bounds:
+        runups = [
+            event
+            for event in events.get(str(aircraft_id), ())
+            if event.get("kind") == "warmup"
+        ]
+        if not runups:
+            continue
+        start = min(float(event["start_min"]) for event in runups)
+        end = max(float(event["end_min"]) for event in runups)
+        if cutoff >= end:
+            remaining[str(aircraft_id)] = 0.0
+        elif cutoff > start:
+            remaining[str(aircraft_id)] = max(0.0, end - cutoff)
+        else:
+            remaining[str(aircraft_id)] = max(0.0, end - start)
+    return remaining
 
 
 def _prove_outage_capacity(
@@ -1443,6 +1478,9 @@ def solve_dynamic_reschedule(
             evidence["baselineLaunchUpperBoundsMin"],
             evidence["residualLaunchWaveSizes"],
             evidence["launchWaveIntervalMin"],
+            _warmup_remaining(
+                report, cutoff, evidence["baselineLaunchUpperBoundsMin"]
+            ),
         )
         solved = solve_with_algorithm(
             scene,

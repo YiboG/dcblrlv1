@@ -187,6 +187,8 @@ class SearchState:
     t1: float | None = None
     release: float | None = None
     trace: list = field(default_factory=list)
+    terminal_slots: dict = field(default_factory=dict)
+    terminal_headings: dict = field(default_factory=dict)
 
 
 class BudgetExpired(Exception):
@@ -506,6 +508,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     wave_interval_min = float(scene.metadata.get('static_launch_wave_interval_min', 0.))
     dynamic_profile = scene.metadata.get('dynamic_reschedule_v1')
     dynamic_bounds = {}
+    warmup_remaining_min = {}
     if dynamic_profile is not None:
         if not isinstance(dynamic_profile, dict):
             raise ValueError('dynamic_reschedule_v1 必须是对象')
@@ -517,6 +520,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                or not math.isfinite(value) for value in dynamic_bounds.values()):
             raise ValueError('动态放飞上界必须是有限数')
         dynamic_bounds = {str(aid): float(value) for aid, value in dynamic_bounds.items()}
+        raw_warmup = dynamic_profile.get('warmup_remaining_min') or {}
+        if not isinstance(raw_warmup, dict):
+            raise ValueError('dynamic_reschedule_v1.warmup_remaining_min 必须是对象')
+        warmup_remaining_min = {}
+        for aid, value in raw_warmup.items():
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or value < 0):
+                raise ValueError(f'{aid}: 残余暖机时长必须是非负有限数')
+            warmup_remaining_min[str(aid)] = float(value)
     order_index = {aid: index for index, aid in enumerate(sequence)}
     launch_sites = [s for s in scene.slots if s.id not in unavailable
                     and 'launch_staging' in s.roles
@@ -1444,8 +1456,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             child.t2 = max([child.t1]+list(child.busy.values())+
                            [w.end_min for w in child.wings]+[m.end_min for m in child.moves.values()])
             child.finals = {aid:child.positions[aid] for aid in sequence}
-            child.terminal_slots = dict(child.positions)
-            child.terminal_headings = {aid:child.world[aid][0].heading_deg for aid in ids}
+            # Terminal slots are a claim about the required final layout; an
+            # input without terminal declarations must not produce one, or the
+            # terminal audit rejects every candidate.
+            if terminal_assignments:
+                child.terminal_slots = dict(child.positions)
+                child.terminal_headings = {aid:child.world[aid][0].heading_deg for aid in ids}
             for aid in ids:
                 if aid not in child.finals:
                     child.rows[aid] = replace(child.rows[aid], finish_min=child.busy[aid])
@@ -1530,9 +1546,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                             for previous in departure_sequence[:index]
                         )
                         wave_launch_min = previous_wave_end + wave_interval_min
-                    warm_begin = max(end,release-3.-taxi_result.duration_min,
-                                     wave_launch_min-3.-taxi_result.duration_min)
-                    warm_end = warm_begin+3.
+                    warm_len = warmup_remaining_min.get(aid, 3.)
+                    warm_begin = max(end,release-warm_len-taxi_result.duration_min,
+                                     wave_launch_min-warm_len-taxi_result.duration_min)
+                    warm_end = warm_begin+warm_len
                     candidate.events[aid].append(asdict(EngineAction('warmup',warm_begin,warm_end,warm_site.id)))
                     taxi_end = warm_end+taxi_result.duration_min
                     candidate.moves[f'launch:{aid}'] = PlannedMovement(aid,'launch',warm_end,taxi_end,
