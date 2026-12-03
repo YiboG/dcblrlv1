@@ -1012,6 +1012,29 @@ def _prepare_residual_input(
                     aircraft,
                     preserve_site_interference=current_site is not None,
                 )
+        # An unavailable site must also leave the permitted launch-site list,
+        # otherwise the residual keeps offering a site the event removed.
+        launch_capable_sites = {
+            str(site_id)
+            for resource in payload["baseData"]["fixres"]
+            if str(resource["id"]) not in set(unavailable_resources)
+            and str(resource.get("type")) == "R_TO"
+            for site_id in resource.get("zwids", [])
+        }
+        if isinstance(aircraft.get("eligibleFlightSites"), list):
+            remaining = [
+                str(site_id)
+                for site_id in aircraft["eligibleFlightSites"]
+                if str(site_id) not in set(unavailable_sites)
+                and (not launch_capable_sites or str(site_id) in launch_capable_sites)
+            ]
+            if not remaining:
+                raise InsufficientDynamicEvidence(
+                    f"{aircraft_id}: 事件后没有可用起飞位"
+                )
+            aircraft["eligibleFlightSites"] = remaining
+        if str(aircraft.get("flightSite") or "") in set(unavailable_sites):
+            aircraft["flightSite"] = ""
         if (
             aircraft.get("pointType") == 2
             or (
