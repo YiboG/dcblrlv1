@@ -9,6 +9,7 @@ import pytest
 
 from deck_rl_v2.allocator import AircraftSchedule, AllocationResult
 from deck_rl_v2.dynamic_reschedule import (
+    FEASIBLE_WITNESS,
     INVALID_INPUT,
     PROVEN_INFEASIBLE,
     SEARCH_NOT_FOUND,
@@ -725,6 +726,11 @@ def test_solver_status_preserves_proof_boundary(
     report, snapshot, _ = _case()
     event = {"curTimeMin": 0.0}
     bounds = {AIRCRAFT_ID: report.plan.schedule.schedules[AIRCRAFT_ID].launch_start_min}
+    # This test pins the solver-status mapping, so the zero-event fast path must
+    # not short-circuit it.
+    monkeypatch.setattr(
+        module, "_try_unchanged_continuation", lambda *_args, **_kwargs: None
+    )
     monkeypatch.setattr(
         module,
         "_prepare_residual_input",
@@ -776,3 +782,23 @@ def test_solver_status_preserves_proof_boundary(
             "totalAdvance": "NOT_ESTABLISHED",
         },
     }
+
+def test_zero_event_reuses_original_plan_without_search(monkeypatch) -> None:
+    from deck_rl_v2 import dynamic_reschedule as module
+
+    report, _snapshot, _ = _case()
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("zero events must not re-run the residual search")
+
+    monkeypatch.setattr(module, "solve_with_algorithm", boom)
+    result = solve_dynamic_reschedule(report, {"curTimeMin": 0.0}, time_limit_seconds=0.01)
+
+    assert result.status == FEASIBLE_WITNESS
+    assert result.evidence["continuation"] == "unchanged_original_plan"
+    assert result.report is report
+    evaluation = result.evidence["launchEvaluation"]
+    assert evaluation["upperBounds"] == "PASS"
+    assert evaluation["maxAdvanceMin"] == 0.0
+    assert evaluation["totalAdvanceMin"] == 0.0
+    assert [entry["advanceMin"] for entry in evaluation["entries"]] == [0.0]

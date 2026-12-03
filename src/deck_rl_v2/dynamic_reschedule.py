@@ -1471,6 +1471,84 @@ def _launch_evidence(
     }
 
 
+def _unchanged_evaluation(
+    report, cutoff: float
+) -> tuple[dict[str, float], dict[str, Any]]:
+    """Score P0's own continuation: every pending launch keeps its own bound."""
+    launch_tasks, launch_starts = _launch_identity(report)
+    bounds = {
+        aircraft_id: start
+        for aircraft_id, start in launch_starts.items()
+        if start >= cutoff - _EPS
+    }
+    entries = []
+    for aircraft_id in sorted(bounds):
+        bound = bounds[aircraft_id]
+        entries.append(
+            {
+                "candidateAircraftID": aircraft_id,
+                "candidateLaunchTaskID": launch_tasks[aircraft_id],
+                "originalAircraftID": aircraft_id,
+                "originalLaunchTaskID": launch_tasks[aircraft_id],
+                "aircraftID": aircraft_id,
+                "baselineStartMin": bound,
+                "revisedStartMin": bound,
+                "advanceMin": 0.0,
+                "upperBoundSatisfied": True,
+            }
+        )
+    return bounds, {
+        "entries": entries,
+        "issues": [],
+        "maxAdvanceMin": 0.0,
+        "totalAdvanceMin": 0.0,
+        "upperBounds": "PASS",
+        "objectiveOrder": ["maxAdvanceMin", "totalAdvanceMin"],
+        "objectiveProof": {
+            "maxAdvance": "PROVEN_OPTIMAL",
+            "totalAdvance": "PROVEN_OPTIMAL",
+        },
+    }
+
+
+def _try_unchanged_continuation(
+    report,
+    cutoff: float,
+    event: dict[str, Any],
+    unavailable_resources: list[str],
+    unavailable_sites: list[str],
+) -> DynamicRescheduleResult | None:
+    """Accept P0's own continuation when no event can invalidate it.
+
+    Restricted to strictly zero events: a partial "does the event touch the
+    tail" test is not sound yet, because it must also cover each pending
+    launch's own reserved resource instance and launch site.
+    """
+    if event.get("newJZJJbos") or unavailable_resources or unavailable_sites:
+        return None
+    try:
+        bounds, evaluation = _unchanged_evaluation(report, cutoff)
+    except InsufficientDynamicEvidence:
+        return None
+    return DynamicRescheduleResult(
+        FEASIBLE_WITNESS,
+        cutoff,
+        "原计划在切点后的执行未被事件触及，按零提前量沿用",
+        {
+            "continuation": "unchanged_original_plan",
+            "cutoffMin": cutoff,
+            "event": {
+                "unavailableResourceIDs": [],
+                "unavailableSiteIDs": [],
+                "replacements": [],
+            },
+            "baselineLaunchUpperBoundsMin": bounds,
+            "launchEvaluation": evaluation,
+        },
+        report=report,
+    )
+
+
 def solve_dynamic_reschedule(
     baseline_report_or_run_dir,
     event_payload: str | Path | dict[str, Any],
@@ -1503,6 +1581,14 @@ def solve_dynamic_reschedule(
             event, "unAaliResID", resources
         )
         unavailable_sites = _id_list(event, "unAaliSiteID", sites)
+        # Zero-deviation candidate first: when nothing invalidates P0's own
+        # continuation, that continuation is already the optimal revision, so
+        # re-searching the residual problem can only lose time.
+        unchanged = _try_unchanged_continuation(
+            report, cutoff, event, unavailable_resources, unavailable_sites
+        )
+        if unchanged is not None:
+            return unchanged
         residual, evidence = _prepare_residual_input(
             report,
             event,
