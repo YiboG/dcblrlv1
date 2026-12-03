@@ -1192,11 +1192,18 @@ def _prepare_residual_input(
         }
     )
     if isinstance(profile.get("terminal_priority_order"), list):
-        profile["terminal_priority_order"] = [
+        # The priority list may only name aircraft that still own a terminal
+        # slot; an outage can drop that slot while leaving the aircraft pending.
+        terminal_kept = set(profile.get("terminal_slot_assignments") or {})
+        kept_priority = [
             str(aircraft_id)
             for aircraft_id in profile["terminal_priority_order"]
-            if str(aircraft_id) in set(order)
+            if str(aircraft_id) in terminal_kept
         ]
+        if kept_priority:
+            profile["terminal_priority_order"] = kept_priority
+        else:
+            profile.pop("terminal_priority_order", None)
     batch_profile = payload["baseData"]["geometry"].get("batch")
     if isinstance(batch_profile, dict):
         batch_profile["launch_order"] = list(order)
