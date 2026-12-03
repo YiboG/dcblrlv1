@@ -1640,14 +1640,34 @@ def solve_dynamic_reschedule(
             evidence.get("readyNotBeforeMin") or {},
             evidence.get("resumedSiteIDs") or [],
         )
-        solved = solve_with_algorithm(
-            scene,
-            algorithm="static_deck_v1",
-            scenario_path="<dynamic-residual>",
-            time_limit_seconds=float(time_limit_seconds),
-            seed=int(seed),
-            progress=progress,
-        )
+        try:
+            solved = solve_with_algorithm(
+                scene,
+                algorithm="static_deck_v1",
+                scenario_path="<dynamic-residual>",
+                time_limit_seconds=float(time_limit_seconds),
+                seed=int(seed),
+                progress=progress,
+            )
+        except ValueError as error:
+            # The static constructor rejects a residual scene it cannot build.
+            # Keep the status machine intact: a deterministic capacity refusal is
+            # evidence, anything else means the residual could not be represented.
+            message = str(error)
+            pending = sorted(evidence["baselineLaunchUpperBoundsMin"])
+            capacity = {
+                "没有可用的开车暖车位置": "launch_staging_capacity_empty",
+                "没有全批允许的实际起飞位": "launch_site_capacity_empty",
+            }
+            for prefix, kind in capacity.items():
+                if message.startswith(prefix):
+                    raise ProvenDynamicInfeasible(
+                        f"残余场景无法构造：{message}",
+                        {"kind": kind, "pendingLaunchAircraftIDs": pending},
+                    ) from error
+            raise InsufficientDynamicEvidence(
+                f"残余场景无法构造：{message}"
+            ) from error
         launch = _launch_evidence(
             solved, cutoff, evidence.get("launchIdentity", {})
         )
