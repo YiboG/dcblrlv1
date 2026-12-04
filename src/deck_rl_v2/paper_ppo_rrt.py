@@ -19,7 +19,7 @@ from deck_rl.domain import Pose
 from deck_rl_v2.basedata_audit import audit_basedata_plan
 from deck_rl_v2.batch_rl import (BatchRollout, _earliest_calendar_slot, _service,
                                   _within_availability_window)
-from deck_rl_v2.batch_solver import _allocation, _construct, _launch_order, _networks, _route_catalog, _sweep
+from deck_rl_v2.batch_solver import _allocation, _construct, _launch_order, _networks, _route_catalog, _sweep, _SweepCache
 from deck_rl_v2.batch_visits import HOP
 from deck_rl_v2.clearance import build_clearance_report
 from deck_rl_v2.geometry import aircraft_polygon
@@ -117,8 +117,10 @@ class CurveRRT:
         self.network, self.seed, self.stats, self.iterations = network, seed, stats, iterations
         self.last_query_observation = None
         self.observation_global_deadline = None
+        self.sweep_cache = _SweepCache(stats)
 
-    def plan_between(self, start_pose, goal_pose, *, obstacles=(), guide=(), extra_clear=None, deadline=None):
+    def plan_between(self, start_pose, goal_pose, *, obstacles=(), guide=(), extra_clear=None, deadline=None,
+                     _prepared_obstacles=None):
         # This side channel describes this call only; it never decides feasibility.
         observation = dict(outcome='unknown', origin='curve_rrt',
                            iteration_limit=self.iterations, iterations_started=0)
@@ -130,12 +132,18 @@ class CurveRRT:
                        'global_deadline' if observed_at >= total else 'local_timeout')
             observation.update(outcome=outcome, origin='planner_deadline', timeout=True)
 
+        def check_deadline():
+            if deadline is not None and (observed_at := time.perf_counter()) >= deadline:
+                observe_deadline(observed_at)
+                raise TimeoutError('curve path deadline')
+
         net = self.network
         scene, kind = net.scenario, net.aircraft_type.name
         self.stats['calls'] += 1
-        prepared_obstacles = _PreparedObstacleCache() if extra_clear is None else None
+        prepared_obstacles = _PreparedObstacleCache() if _prepared_obstacles is None else _prepared_obstacles
 
-        def valid(curve):
+        def valid(curve, connection_key):
+            check_deadline()
             sample_type, sample_wings = net.aircraft_type, net.wings
             self.stats['curve_sample_poses'] += len(curve.poses)
             self.stats['curve_fixed_sample_poses'] += 1 + sum(
@@ -144,7 +152,11 @@ class CurveRRT:
             footprints = []
             if not net._curve_ok(curve, obstacles, collision_stats=self.stats,
                                  _footprints=footprints, _prepared_obstacles=prepared_obstacles):
+                if len(rejected_connections) >= 2048:
+                    rejected_connections.clear()
+                rejected_connections.add(connection_key)
                 return False
+            check_deadline()
             if extra_clear is not None:
                 began = time.perf_counter()
                 try:
@@ -157,14 +169,36 @@ class CurveRRT:
                     self.stats['collision_microseconds'] += elapsed
                 if not clear:
                     return False
+                check_deadline()
             if len(curve.poses) == 1:
                 return True
             began = time.perf_counter()
             try:
                 shapes = (footprints if sample_type is scene.aircraft_types[kind]
                           and sample_wings == net.wings else None)
-                swept = _sweep(scene, kind, curve.poses, form=net.wings, margin=0., _shapes=shapes)
-                return net._allowed.covers(swept) and not any(obstacle.intersects(swept) for obstacle in obstacles)
+                nearby = obstacles
+                if shapes:
+                    from shapely.geometry import box
+                    bounds = [shape.bounds for shape in shapes]
+                    outline = aircraft_polygon(net.aircraft_type, Pose(0., 0., 0.), form=net.wings)
+                    x0, y0, x1, y1 = outline.bounds
+                    center = ((x0+x1)*.5, (y0+y1)*.5)
+                    radius = math.hypot(*center) + max(
+                        math.hypot(x-center[0], y-center[1]) for x, y in outline.exterior.coords)
+                    angle = max(abs((b.heading_deg-a.heading_deg+180.) % 360.-180.) * math.pi / 180.
+                                for a, b in zip(curve.poses, curve.poses[1:]))
+                    padding = radius * (1 - math.cos(angle * .5)) + 1e-6
+                    envelope = (min(b[0] for b in bounds)-padding, min(b[1] for b in bounds)-padding,
+                                max(b[2] for b in bounds)+padding, max(b[3] for b in bounds)+padding)
+                    nearby = tuple(obstacle for obstacle, bound in zip(obstacles, prepared_obstacles.bounds)
+                                   if not (bound[2] < envelope[0] or bound[0] > envelope[2]
+                                           or bound[3] < envelope[1] or bound[1] > envelope[3]))
+                    if not nearby and net._allowed.covers(box(*envelope)):
+                        self.stats['sweep_aabb_certified'] += 1
+                        return True
+                swept = _sweep(scene, kind, curve.poses, form=net.wings, margin=0.,
+                               _shapes=shapes, _cache=self.sweep_cache)
+                return net._allowed.covers(swept) and not any(obstacle.intersects(swept) for obstacle in nearby)
             finally:
                 elapsed = round((time.perf_counter()-began)*1e6)
                 self.stats['collision_sweep_checks'] += 1
@@ -173,9 +207,7 @@ class CurveRRT:
                 self.stats['collision_microseconds'] += elapsed
 
         def curve_between(left, right):
-            if deadline is not None and (observed_at := time.perf_counter()) >= deadline:
-                observe_deadline(observed_at)
-                raise TimeoutError('curve path deadline')
+            check_deadline()
             try:
                 return net._connector(left, right)
             except ValueError as exc:
@@ -184,11 +216,31 @@ class CurveRRT:
                 self.stats['numerical_connector_rejections'] += 1
                 return None
 
-        def connector(left, right):
+        rejected_connections = set()
+
+        def connector(left, right, *, extension=False):
+            check_deadline()
+            key = left, right, extension
+            if key in rejected_connections:
+                self.stats['rejected_connection_hits'] += 1
+                return None
             curve = curve_between(left, right)
-            return curve if curve is not None and valid(curve) else None
+            if curve is not None and extension and curve.length_m > 7.:
+                curve = truncate_curve(curve, 7., step_m=net._sample_step_m,
+                                       adaptive_sampling=net.adaptive_sampling)
+            if (curve is not None and (not extension or curve.length_m > 1e-6)
+                    and valid(curve, key)):
+                return curve
+            # Bind failed edges to this query's frozen geometry. An external
+            # callback may change state, so its results must always be checked.
+            if extra_clear is None:
+                if len(rejected_connections) >= 2048:
+                    rejected_connections.clear()
+                rejected_connections.add(key)
+            return None
 
         def build(edges, direct=False):
+            check_deadline()
             poses = [start_pose]
             for edge in edges:
                 poses.extend(edge.poses[1:])
@@ -237,9 +289,7 @@ class CurveRRT:
                     return complete(parent, tail)
         hints = tuple(net.nodes.values())
         for index in range(self.iterations):
-            if deadline is not None and (observed_at := time.perf_counter()) >= deadline:
-                observe_deadline(observed_at)
-                raise TimeoutError('curve path deadline')
+            check_deadline()
             observation['iterations_started'] = index + 1
             if index % 5 == 0:
                 sample = goal_pose
@@ -249,13 +299,8 @@ class CurveRRT:
                 sample = Pose(rng.uniform(xmin, xmax), rng.uniform(ymin, ymax), rng.uniform(0, 360))
             parent = min(range(len(nodes)), key=lambda k: math.hypot(nodes[k][0].x-sample.x, nodes[k][0].y-sample.y)
                          + .03*abs((nodes[k][0].heading_deg-sample.heading_deg+180)%360-180))
-            curve = curve_between(nodes[parent][0], sample)
+            curve = connector(nodes[parent][0], sample, extension=True)
             if curve is None:
-                continue
-            if curve.length_m > 7.:
-                curve = truncate_curve(curve, 7., step_m=net._sample_step_m,
-                                       adaptive_sampling=net.adaptive_sampling)
-            if curve.length_m <= 1e-6 or not valid(curve):
                 continue
             child = extend(parent, curve)
             tail = connector(nodes[child][0], goal_pose)

@@ -195,7 +195,7 @@ def audit_ground_engine_states(plan, events):
     return dict(status='FAIL' if issues else 'PASS', issues=issues, protected_windows=windows)
 
 
-def audit_rear_sweeps(plan, protected_windows, *, rear_zone=rear_clearance):
+def audit_rear_sweeps(plan, protected_windows, *, rear_zone=rear_clearance, _check_budget=None):
     """Check conservative continuous rear-zone sweeps against aircraft and the island."""
     from deck_rl.domain import Pose
     from .geometry import island_polygon
@@ -239,6 +239,8 @@ def audit_rear_sweeps(plan, protected_windows, *, rear_zone=rear_clearance):
     hits, checked = {}, 0
     queue = sorted(times)
     for start, end in zip(queue, queue[1:]):
+        if _check_budget is not None:
+            _check_budget()
         if end-start < 1e-10:
             continue
         sample_end = math.nextafter(end, start)

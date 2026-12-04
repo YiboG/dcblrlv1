@@ -22,6 +22,7 @@ import time
 from shapely.geometry import Polygon, box
 from shapely.errors import ShapelyError
 from shapely.ops import unary_union
+from shapely.prepared import prep
 
 from .allocator import AircraftSchedule
 from .batch_rl import _earliest_calendar_slot
@@ -33,7 +34,7 @@ from .ground_actions import (EngineAction, audit_ground_engine_states, audit_rea
                              declared_warm_sites, rear_clearance, swept_outline)
 from .landing_route import poses_before
 from .mission import MissionPlan, PlanBuildFailure, PlannedMovement, WingTask, diagnostic_plan
-from .path_network import PathNetwork, PathResult, build_takeoff_track, runway_node, slot_node
+from .path_network import PathNetwork, PathResult, _PreparedObstacleCache, build_takeoff_track, runway_node, slot_node
 from .pipeline import ScenarioReport, audit_plan
 from .recovery_parking import FREE_RECOVERY_ROLE
 from .scenario import SlotV2
@@ -193,7 +194,27 @@ def _worker_init(network_scene, scene, seed, deadline, iterations):
     """Bind context; build failures are returned by tasks, not initializer loops."""
     _WORKER.clear()
     _WORKER.update(network_scene=network_scene, scene=scene, seed=seed,
-                   deadline=deadline, iterations=iterations, tow=None)
+                   deadline=deadline, iterations=iterations, tow=None, obstacles={}, sweep_caches={})
+
+
+def _query_obstacles(scene, aid, world, cache, *, stats=None):
+    # A generation can contain different DFS worlds; bind every occupied pose and wing form.
+    key = frozenset((other, pose, form) for other, (pose, form) in world.items() if other != aid)
+    if key in cache:
+        if stats is not None:
+            stats['obstacle_set_hits'] += 1
+        return cache[key]
+    raw = tuple(_buffered_outline(scene, scene.aircraft_type(other).name, pose, form, 0., stats=stats)
+                for other, (pose, form) in world.items() if other != aid) + (island_polygon(scene),)
+    buffered = tuple(shape.buffer(scene.clearance_m + .15) for shape in raw)
+    prepared = _PreparedObstacleCache()
+    prepared.extend(prep(shape) for shape in buffered)
+    if len(cache) >= 128:
+        cache.clear()
+    cache[key] = raw, buffered, prepared
+    if stats is not None:
+        stats['obstacle_set_misses'] += 1
+    return cache[key]
 
 
 def _query_observation_counts(observation):
@@ -201,7 +222,7 @@ def _query_observation_counts(observation):
     observation = observation if isinstance(observation, dict) else {}
     outcome = observation.get('outcome', 'unknown')
     if outcome not in {'path_found', 'iterations_exhausted', 'local_timeout',
-                       'precheck_disconnected', 'global_deadline', 'unknown'}:
+                       'precheck_disconnected', 'proven_unreachable', 'global_deadline', 'unknown'}:
         outcome = 'unknown'
     counts = {'query_outcome_' + outcome: 1}
     origin = observation.get('origin')
@@ -230,10 +251,7 @@ def _worker_plan(task):
     aid, start, goal, world, form = task[:5]
     guide = task[5] if len(task) > 5 else ()
     definition = scene.aircraft_type(aid)
-    shapes = [_buffered_outline(scene, scene.aircraft_type(other).name, pose, other_form,
-                                scene.clearance_m + .15)
-              for other, (pose, other_form) in world.items() if other != aid]
-    shapes.append(island_polygon(scene).buffer(scene.clearance_m + .15))
+    _, shapes, prepared = _query_obstacles(scene, aid, world, _WORKER['obstacles'])
     network = copy.copy(tow[definition.name])
     network.wings = form
     network._cached_static_connector = lru_cache(maxsize=2048)(network._static_connector)
@@ -252,10 +270,14 @@ def _worker_plan(task):
     try:
         planner = CurveRRT(network, task[8] if len(task) > 8 else _WORKER['seed'],
                            stats, iterations=_WORKER['iterations'])
+        planner.sweep_cache = _WORKER['sweep_caches'].setdefault(
+            (definition, form), planner.sweep_cache)
+        planner.sweep_cache.stats = stats
         planner.last_query_observation = None
         planner.observation_global_deadline = _WORKER['deadline']
         route = planner.plan_between(
-            start, goal, obstacles=tuple(shapes), guide=guide, deadline=query_deadline)
+            start, goal, obstacles=shapes, guide=guide, deadline=query_deadline,
+            _prepared_obstacles=prepared)
     except TimeoutError:
         if time.perf_counter() >= _WORKER['deadline']:
             raise
@@ -417,7 +439,9 @@ def _cached_route_catalog(scene, taxi_networks, tow_networks, *, build_missing=T
                          'seconds':time.perf_counter()-began, 'entries':len(catalog)}
     if not build_missing:
         return {}, {'hit':False, 'identity':identity, 'path':str(path), 'entries':0,
-                    'seconds':time.perf_counter()-began, 'deferred_to_exact_queries':True}
+                    'seconds':time.perf_counter()-began, 'deferred_to_exact_queries':True,
+                    'rebuild_reason':'explicit_refresh' if refresh=='1' else
+                        'invalid_schema_identity_or_structure' if existed else 'missing'}
     catalog = _route_catalog(
         scene, taxi_networks, tow_networks, progress=lambda _: None
     )[0]

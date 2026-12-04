@@ -1,15 +1,4 @@
-"""Multi-start driver for the static-deck heuristic (route D of the agreed plan).
-
-The existing ``solve_static_deck`` is a deterministic forward rollout.  This
-module deliberately starts with the smallest useful search: run that rollout
-with several parking rankings, keep every complete feasible plan, and return the
-one with the smallest ``launch_start`` timeline.  It is the incumbent generator
-that later Beam/LNS work can build on; it does not change the solver's hard
-constraints or audit chain.
-
-The RL implementation under ``deck_rl_v2.rl`` is a separate workstream and is
-not imported or modified here.
-"""
+"""Run static search with seed offsets under one shared wall-clock budget."""
 
 from __future__ import annotations
 
@@ -45,7 +34,7 @@ def _cmax(report) -> float | None:
 
 def solve_static_deck_multistart(scene, *, source, budget, seed, emit,
                                  variants=DEFAULT_VARIANTS, stop_on_first_feasible=True):
-    """Run the deterministic rollout under several parking rankings.
+    """Run variants as path-search seed offsets, sharing the remaining budget.
 
     Returns ``(best_report, attempts)``.  A failed attempt is never selected;
     if all attempts fail the last failed report is returned so the caller keeps
@@ -55,14 +44,19 @@ def solve_static_deck_multistart(scene, *, source, budget, seed, emit,
     best_cmax = float('inf')
     last_report = None
     attempts: list[StaticAttempt] = []
-    for variant in variants:
+    variants = tuple(variants)
+    deadline = time.perf_counter() + max(0., budget)
+    for index, variant in enumerate(variants):
         started = time.perf_counter()
+        remaining = deadline - started
+        if remaining <= 0:
+            break
+        allowance = remaining / (len(variants) - index)
         emit(f'[search] variant {variant}: start')
         try:
             report = solve_static_deck(
-                scene, None, source, started, budget, seed,
+                scene, None, source, started, allowance, seed + variant,
                 lambda message, variant=variant: emit(f'[v{variant}] {message}'),
-                parking_variant=variant,
             )
         except Exception as exc:  # a bad candidate must not abort the whole search
             wall = time.perf_counter() - started

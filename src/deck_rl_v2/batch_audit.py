@@ -111,7 +111,8 @@ def launch_stands(plan, *, departure_kind='launch_tow'):
 class _SweepAuditReuse:
     """One validation round's actual sweep result; never restored from disk."""
 
-    def __init__(self):
+    def __init__(self, *, check_budget=None):
+        self._check_budget = check_budget
         self.reset()
 
     def reset(self):
@@ -135,7 +136,11 @@ class _SweepAuditReuse:
                 self._reuses += 1
                 return deepcopy(self._result)
         self._computations += 1
-        result = audit_batch_aircraft_sweeps(plan, clearance_m=clearance_m)
+        if self._check_budget is None:
+            result = audit_batch_aircraft_sweeps(plan, clearance_m=clearance_m)
+        else:
+            result = audit_batch_aircraft_sweeps(
+                plan, clearance_m=clearance_m, _check_budget=self._check_budget)
         self._plan, self._snapshot, self._required = plan, snapshot, required
         self._result = deepcopy(result)
         return result
@@ -615,7 +620,7 @@ def _sweep_sample_stride(required_m, max_speed_mps, frame_interval_min, requeste
 
 
 @timed('audit.continuous_sweeps')
-def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
+def audit_batch_aircraft_sweeps(plan, *, clearance_m=None, _check_budget=None):
     """Prove each continuous interpolated interval, not just sampled poses."""
     scene = plan.scenario
     required=scene.clearance_m if clearance_m is None else float(clearance_m)
@@ -744,6 +749,8 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
 
     def interval(left,right,depth=0):
         nonlocal checks,certified_min
+        if _check_budget is not None:
+            _check_budget()
         checks+=1
         end=math.nextafter(right,left) if right>left else right
         start_bodies, end_bodies=bodies(left),bodies(end)
@@ -751,6 +758,9 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
         for aid,(shape,pose,item) in start_bodies.items():
             if aid not in end_bodies:continue
             _,other,_=end_bodies[aid]
+            if pose == other:
+                bounds[aid] = 0.
+                continue
             radius=max(math.hypot(x-pose.x,y-pose.y) for x,y in shape.exterior.coords)
             bounds[aid]=_distance(pose,other)+radius*_angle(pose.heading_deg,other.heading_deg)
         unresolved=[]
@@ -785,6 +795,8 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
     # New arrivals and wing-state changes occur exactly at an event. Testing
     # only open intervals would miss a footprint introduced at the last knot.
     for time_min in ordered:
+        if _check_budget is not None:
+            _check_budget()
         point(time_min)
         if issues:break
     for left,right in zip(ordered,ordered[1:]):

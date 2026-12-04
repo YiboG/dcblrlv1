@@ -38,19 +38,56 @@ def _settings(scene):
     return scene.metadata.get('batch') or scene.metadata.get('layout_input', {}).get('source_payload', {}).get('baseData', {}).get('geometry', {}).get('batch', {})
 
 
-def _sweep(scene, kind, poses, form='unfolded', margin=None, *, _shapes=None):
+class _SweepCache:
+    """Geometry-only prefix and segment reuse, bound to exact body and poses."""
+    def __init__(self, stats):
+        self.paths = {}
+        self.segments = {}
+        self.stats = stats
+
+
+def _sweep(scene, kind, poses, form='unfolded', margin=None, *, _shapes=None, _cache=None):
     """Conservative continuous enclosure of interpolated body silhouettes."""
     if _shapes is not None and len(_shapes) != len(poses):
         raise ValueError(f'_shapes must contain one footprint per pose (got {len(_shapes)} for {len(poses)} poses)')
     shapes = ([aircraft_polygon(scene.aircraft_types[kind], p, form=form) for p in poses]
               if _shapes is None else _shapes)
-    pieces = list(shapes)
-    for a, b, pa, pb in zip(shapes, shapes[1:], poses, poses[1:]):
-        angle = abs((pb.heading_deg-pa.heading_deg+180)%360-180)*math.pi/180
-        radius = max(math.hypot(x-pa.x,y-pa.y) for x,y in a.exterior.coords)
-        deviation = radius*(1-math.cos(min(math.pi,angle)*.5))
-        pieces.append(a.union(b).convex_hull.buffer(deviation+1e-7))
+    prefix_length = 0
+    prefix = None
+    definition = scene.aircraft_types[kind]
+    pose_tuple = tuple(poses)
+    if _cache is not None:
+        for length in range(len(poses), 1, -1):
+            prefix = _cache.paths.get((definition, form, pose_tuple[:length]))
+            if prefix is not None:
+                prefix_length = length
+                _cache.stats['sweep_prefix_hits'] += 1
+                break
+    pieces = list(shapes[prefix_length:])
+    if prefix is not None:
+        pieces.append(prefix)
+    first = max(0, prefix_length - 1)
+    for a, b, pa, pb in zip(shapes[first:], shapes[first+1:], poses[first:], poses[first+1:]):
+        key = definition, form, pa, pb
+        piece = _cache.segments.get(key) if _cache is not None else None
+        if piece is None:
+            angle = abs((pb.heading_deg-pa.heading_deg+180)%360-180)*math.pi/180
+            radius = max(math.hypot(x-pa.x,y-pa.y) for x,y in a.exterior.coords)
+            deviation = radius*(1-math.cos(min(math.pi,angle)*.5))
+            piece = a.union(b).convex_hull.buffer(deviation+1e-7)
+            if _cache is not None:
+                if len(_cache.segments) >= 4096:
+                    _cache.segments.clear()
+                _cache.segments[key] = piece
+                _cache.stats['sweep_segment_misses'] += 1
+        elif _cache is not None:
+            _cache.stats['sweep_segment_hits'] += 1
+        pieces.append(piece)
     answer=unary_union(pieces)
+    if _cache is not None:
+        if len(_cache.paths) >= 128:
+            _cache.paths.clear()
+        _cache.paths[definition, form, pose_tuple] = answer
     return answer.buffer(scene.clearance_m+.1 if margin is None else margin)
 
 

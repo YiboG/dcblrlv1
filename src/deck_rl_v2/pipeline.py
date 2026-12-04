@@ -18,6 +18,7 @@ import json
 import math
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -189,6 +190,7 @@ def audit_plan(
     *,
     dt_min: float | None = None,
     _sweep_audit=None,
+    _check_budget=None,
 ) -> FrameAudit:
     """Sample the fixed-step replay and check separation and containment.
 
@@ -215,12 +217,18 @@ def audit_plan(
     end_time = plan.makespan_min + step
     times = [0.0]
     while times[-1] + step < end_time:
+        if _check_budget is not None:
+            _check_budget()
         times.append(times[-1] + step)
     times.append(end_time)
 
     deck = deck_polygon(scenario)
     island = island_polygon(scenario)
     clearance = scenario.clearance_m
+
+    @lru_cache(maxsize=8192)
+    def distance(left, right):
+        return left.distance(right)
 
     frames = 0
     moved_frames = 0
@@ -229,6 +237,8 @@ def audit_plan(
     previous_key: tuple[Any, ...] | None = None
     final_states: dict[str, str] = {}
     for time_min in times:
+        if _check_budget is not None:
+            _check_budget()
         frame = simulator.frame_at(min(time_min, plan.makespan_min + 1.0), include_min_separation=False)
         frames += 1
         final_states = {key: item.state for key, item in frame.aircraft.items()}
@@ -246,6 +256,7 @@ def audit_plan(
             deck=deck,
             island=island,
             clearance=clearance,
+            _distance=distance,
         )
         if footprint_issue:
             issues.append(
@@ -307,7 +318,9 @@ def _frame_gap(
     deck: Any,
     island: Any,
     clearance: float,
+    _distance=None,
 ) -> tuple[float | None, str | None]:
+    distance = _distance or (lambda left, right: left.distance(right))
     footprints: list[tuple[str, Any]] = []
     for aircraft_id, item in frame.aircraft.items():
         if item.x is None or item.y is None:
@@ -336,7 +349,7 @@ def _frame_gap(
             return None, f"{aircraft_id} leaves the deck"
         if (
             not airborne
-            and island.distance(footprint) < clearance - 1e-6
+            and distance(island, footprint) < clearance - 1e-6
         ):
             return None, f"{aircraft_id} is closer than {clearance:g} m to the island"
         footprints.append((aircraft_id, footprint))
@@ -345,7 +358,7 @@ def _frame_gap(
     best = math.inf
     for index, (_, left) in enumerate(footprints):
         for _, right in footprints[index + 1 :]:
-            best = min(best, left.distance(right))
+            best = min(best, distance(left, right))
     if best is math.inf:
         return None, None
     return best, None

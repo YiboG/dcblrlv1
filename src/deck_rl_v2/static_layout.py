@@ -6,20 +6,33 @@ is to swap that aircraft's parking slot with an aircraft that is currently
 self-supporting.  This module builds and screens those swaps before spending a
 full rollout on each one.
 
-The check is deliberately a *necessary condition under full occupancy*: it does
-not prove the dynamic schedule, but it removes the obvious dead layouts that
-caused the 12-aircraft ``P11 @ G02`` failure.  A candidate that passes is still
-sent through the complete solver and audit chain.
+The checks describe frozen occupancy. Finite graph/RRT failure is UNKNOWN:
+later yield moves can change reachability. They support candidate ordering and
+repair proposals, while complete execution and independent audits decide validity.
 """
 
 from __future__ import annotations
 
 from collections import Counter
+from shapely.geometry import LineString
 
 from .batch_solver import _networks
 from .geometry import aircraft_polygon, island_polygon
 from .paper_ppo_rrt import CurveRRT
 from .static_deck import _service_sites
+
+
+def path_proxy_rank(start, goal, deck, obstacles):
+    """Rank direct and single-bend centre lines; every result remains UNKNOWN for feasibility."""
+    begin, end = (start.x, start.y), (goal.x, goal.y)
+    lines = ((begin, end),
+             (begin, (start.x, goal.y), end),
+             (begin, (goal.x, start.y), end))
+    for index, points in enumerate(lines):
+        line = LineString(points)
+        if deck.covers(line) and not any(obstacle.intersects(line) for obstacle in obstacles):
+            return 0 if index == 0 else 1
+    return 2
 
 
 def layout_reachability(scene, layout, *, seed: int = 7, iterations: int = 420):
@@ -68,6 +81,7 @@ def layout_reachability(scene, layout, *, seed: int = 7, iterations: int = 420):
 
 
 def dead_aircraft(details) -> list[str]:
+    """Historical repair label for aircraft lacking a witnessed route, not an impossibility proof."""
     return [aid for aid, item in details.items()
             if not item.get('self_support') and not item.get('reachable')]
 

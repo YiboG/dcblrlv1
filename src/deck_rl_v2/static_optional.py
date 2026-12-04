@@ -426,7 +426,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     from .static_deck import (_cached_route_catalog, _with_packed_slots, restricted_region,
                              _buffered_outline, _topological,
                              _service_sites, _catalog_cache_identity, _unavailable_site_ids,
-                             _disk_connected, _inscribed_radius, _worker_count, _worker_plan)
+                             _disk_connected, _inscribed_radius, _worker_count, _worker_plan,
+                             _query_obstacles)
     from .static_branch import (Candidate, CANDIDATE_CONTRACT, CHECKPOINT_VERSION, SEARCH_CONTRACT,
                                 features, final_action_priority, heading_coverage_order,
                                 level_capacity_penalty, validate_order)
@@ -498,13 +499,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     local_deadlines = []
     active_layout = None
     local_seconds = {name:float(os.environ.get('STATIC_DECK_'+name.upper()+'_SECONDS',default))
-                     for name,default in (('query',4),('exit',4),('recovery',max(90,6*len(scene.fleet))),
+                     for name,default in (('query',4),('query_probe',.5),('exit',4),('recovery',max(90,6*len(scene.fleet))),
                                           ('layout',max(45,6*len(scene.fleet))),
                                           ('final',max(15,4*len(scene.fleet))))}
-    if any(not math.isfinite(value) or value <= 0 for value in local_seconds.values()):
-        raise ValueError('静态局部 query/exit/recovery/layout/final 秒数必须为正数')
+    if any(not math.isfinite(value) or value < 0 or (value == 0 and name != 'query_probe')
+           for name, value in local_seconds.items()):
+        raise ValueError('静态局部秒数必须为正数，query_probe 可用 0 关闭')
     execution_identity = (catalog_cache['identity'] if scene is network_scene
                           else _catalog_cache_identity(scene))
+    geometric_ranking = os.environ.get('STATIC_DECK_GEOMETRIC_RANKING', '0') == '1'
     unavailable = _unavailable_site_ids(scene)
     waves = configured_launch_waves(scene)
     sequence = [aid for wave in waves for aid in wave]
@@ -661,6 +664,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     deck, island = deck_polygon(scene), island_polygon(scene)
     planners = {}
     query_cache, dominance, conversion_cache = {}, defaultdict(list), {}
+    obstacle_sets = {}
     state_labels = {}
     candidate_audits = set()
     probe_mode = False
@@ -669,10 +673,13 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         if (key[0],key[1]) not in hints or incoming.duration_min < hints[key[0],key[1]].duration_min:
             hints[key[0],key[1]] = incoming
 
-    def check():
-        now = time.perf_counter()
-        if now >= deadline:
+    def check_global_budget():
+        if time.perf_counter() >= deadline:
             raise BudgetExpired()
+
+    def check():
+        check_global_budget()
+        now = time.perf_counter()
         if active_layout is not None and incumbent.report is not None:
             active_layout.scope[0] = deadline
         if local_deadlines:
@@ -748,13 +755,13 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         if record is None:
             return False
         # A finite attempt is UNKNOWN, never a statement that the path is impossible.
-        return (record['outcome'] in {'iterations_exhausted', 'precheck_disconnected'}
+        return (record['outcome'] in {'iterations_exhausted', 'precheck_disconnected', 'proven_unreachable'}
                 or record['allowance'] >= allowance)
 
     def remember_attempt(identity, allowance, observation):
         value = observation if isinstance(observation, dict) else {}
         outcome = value.get('outcome', 'unknown')
-        if outcome not in {'iterations_exhausted', 'precheck_disconnected', 'local_timeout',
+        if outcome not in {'iterations_exhausted', 'precheck_disconnected', 'proven_unreachable', 'local_timeout',
                            'global_deadline', 'unknown'}:
             outcome = 'unknown'
         previous = query_attempts.get(identity)
@@ -820,17 +827,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         kind = scene.aircraft_type(aid).name
         network = copy.copy(taxi[kind] if forward else tow[kind])
         network.wings = form
-        sample_obstacles = tuple(_buffered_outline(scene, scene.aircraft_type(other).name, pose, other_form,
-            scene.clearance_m + .15, stats=cache_stats)
-            for other, (pose, other_form) in world.items() if other != aid) + (
-                island_polygon(scene).buffer(scene.clearance_m + .15),)
+        _, sample_obstacles, prepared = _query_obstacles(scene, aid, world, obstacle_sets, stats=cache_stats)
         began = time.perf_counter()
         for _, answer in reversed(prior_paths):
             check()
             cache_stats['path_revalidation_candidates'] += 1
             sample_started = time.perf_counter()
             try:
-                clear = network._curve_samples_clear(answer.poses, sample_obstacles)
+                clear = network._curve_samples_clear(
+                    answer.poses, sample_obstacles, _prepared_obstacles=prepared)
             finally:
                 elapsed = round((time.perf_counter()-sample_started)*1e6)
                 cache_stats['path_revalidation_sample_checks'] += 1
@@ -888,6 +893,9 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         if probe_mode or pool_workers < 2 or len(tasks) < 2:
             return
         check()
+        # Spawn startup cannot be interrupted; a partial query budget is better spent synchronously.
+        if pool is None and branch_deadline() - time.perf_counter() <= local_seconds['query']:
+            return
         collect_paths()
         todo, seen = [], set()
         for index, task in enumerate(tasks):
@@ -934,7 +942,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             cache_stats['pool_attempt_started'] += 1
         pool_batches += 1
 
-    def route(aid, start, end, world, form, guide=(), *, forward=False, path_observation=None):
+    def route(aid, start, end, world, form, guide=(), *, forward=False, path_observation=None,
+              query_seconds=None):
         nonlocal pool_wait
         check()
         cache_stats['query_consumed'] += 1
@@ -975,6 +984,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 diagnostics.consumed(request, answer, 'path_revalidated_cache')
             return answer
         identity,effective_seed,allowance = attempt_details(key)
+        if query_seconds is not None:
+            allowance = min(allowance, query_seconds)
         if not probe_mode and any(old_key == key for old_key,item in retired_paths):
             cache_stats['pool_retired_pending'] += 1
             cache_stats['query_unknown'] += 1
@@ -1032,8 +1043,23 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             network.wings = form
             network._cached_static_connector = lru_cache(maxsize=2048)(network._static_connector)
             planners[planner_key] = CurveRRT(network, effective_seed, stats, iterations=limits['path_iterations'])
-        shapes = tuple(_buffered_outline(scene,scene.aircraft_type(other).name,p,f,scene.clearance_m+.15,stats=cache_stats)
-                       for other,(p,f) in world.items() if other!=aid) + (island_polygon(scene).buffer(scene.clearance_m+.15),)
+        raw_shapes, shapes, prepared = _query_obstacles(scene, aid, world, obstacle_sets, stats=cache_stats)
+        if forward and identity not in query_attempts:
+            from .forward_reachability import forward_prefix_status
+            proof = forward_prefix_status(
+                scene.aircraft_type(aid), start, end, raw_shapes, form=form,
+                clearance=scene.clearance_m, rear_protected=True, deadline=branch_deadline())
+            cache_stats['forward_prefix_microseconds'] += round(proof['seconds'] * 1e6)
+            cache_stats['forward_prefix_' + proof['status']] += 1
+            cache_stats['forward_prefix_reason_' + proof['reason']] += 1
+            check()
+            if proof['status'] == 'proven_unreachable':
+                observation = dict(outcome='proven_unreachable', origin='forward_prefix')
+                cache_stats.update(_query_observation_counts(observation))
+                remember_attempt(identity, allowance, observation)
+                if request:
+                    diagnostics.consumed(request, None, 'forward_prefix', reason='proven_unreachable')
+                return None
         before = time.perf_counter()
         hopeless = False
         if os.environ.get('STATIC_PRECHECK_OFF', '0') != '1':
@@ -1051,7 +1077,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         planners[planner_key].last_query_observation = None
         planners[planner_key].observation_global_deadline = deadline
         before = time.perf_counter()
-        until = min(branch_deadline(),before+local_seconds['query'])
+        until = min(branch_deadline(),before+allowance)
         actual_allowance = max(0.,until-before)
         start_attempt(identity,actual_allowance)
         trace = diagnostics.task(key,identity=identity,allowance=actual_allowance) if request else None
@@ -1061,7 +1087,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             try:
                 answer = planners[planner_key].plan_between(start,end,obstacles=shapes,guide=guide,
                     extra_clear=(lambda poses: engine_path_clear(aid, poses, world)) if forward else None,
-                    deadline=until)
+                    deadline=until, _prepared_obstacles=prepared)
             finally:
                 planner_ended = time.perf_counter()
         except TimeoutError:
@@ -1098,10 +1124,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         return answer
 
     def engine_obstacles(aid, world):
-        obstacles = [aircraft_polygon(scene.aircraft_type(other), pose, form=form)
-                     for other, (pose, form) in world.items() if other != aid]
-        obstacles.append(island_polygon(scene))
-        return obstacles
+        return _query_obstacles(scene, aid, world, obstacle_sets, stats=cache_stats)[0]
 
     def engine_path_clear(aid, poses, world):
         return centered_rear_path_clear(scene.aircraft_type(aid), poses, engine_obstacles(aid, world))
@@ -1384,6 +1407,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         )
         return True
 
+    def check_certification_budget():
+        if time.perf_counter() >= deadline:
+            stats['certification_deadline_interruptions'] += 1
+            raise BudgetExpired()
+
     @timed('certification')
     def certify(st, launch_site):
         if time.perf_counter() >= deadline:
@@ -1456,10 +1484,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             return
         candidate_audits.add(signature)
         from .batch_audit import _SweepAuditReuse
-        sweep_audit=_SweepAuditReuse()
+        sweep_audit=_SweepAuditReuse(check_budget=check_certification_budget)
         before=time.perf_counter()
         with phase('certification.audit_plan'):
-            audit=audit_plan(scene,plan,_sweep_audit=sweep_audit)
+            audit=audit_plan(scene,plan,_sweep_audit=sweep_audit,_check_budget=check_certification_budget)
         stats['certification_microseconds']+=round((time.perf_counter()-before)*1e6)
         if time.perf_counter()>=deadline:
             stats['certification_overrun_microseconds']+=round((time.perf_counter()-deadline)*1e6)
@@ -1476,7 +1504,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         with phase('certification.engine'):
             engine=audit_ground_engine_states(plan,{aid:tuple(EngineAction(**e) for e in es) for aid,es in st.events.items()})
         with phase('certification.rear_sweeps'):
-            rear=audit_rear_sweeps(plan,engine['protected_windows'],rear_zone=partial(rear_clearance,from_center=True))
+            rear=audit_rear_sweeps(plan,engine['protected_windows'],
+                rear_zone=partial(rear_clearance,from_center=True),_check_budget=check_certification_budget)
         plan.batch_context.update(ground_engine_audit=engine,rear_clearance_audit=rear)
         from .basedata_audit import (audit_support_jobs, audit_site_occupancy,
                                      audit_recovery_intervals, audit_stage_intervals)
@@ -1679,7 +1708,9 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     if extra_record is not None:
                         arrangement['extraTow'] = extra_record
                     candidate.launch_arrangements[aid] = arrangement
-                    candidate.finals[aid] = warm_site.id
+                    # Towed departures retain the launch_tow origin as their final stand.
+                    if self_taxi:
+                        candidate.finals[aid] = warm_site.id
                     candidate.clock = max(candidate.clock,finish+max(GAP,float(
                         scene.metadata['layout_input']['stage_intervals_min'].get('departure',0.))))
                     candidate.world.pop(aid)
@@ -1696,6 +1727,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 emit('离场诊断：' + '，'.join(f'{k.split(":",1)[-1]}={v}' for k, v in trace.items()))
         return completed
 
+    placement_geometry = {}
+
     def placements(st, aid, site, kind, form, start, restricted):
         others = [_buffered_outline(scene, scene.aircraft_type(a).name, p, f, 0., stats=cache_stats)
                   for a, (p, f) in st.world.items() if a != aid]
@@ -1706,10 +1739,20 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             if (kind != 'recover' and math.hypot(pose.x-start.x, pose.y-start.y) < 1e-7
                     and abs((pose.heading_deg-start.heading_deg+180.) % 360.-180.) < 1e-7):
                 continue
-            shape = _buffered_outline(scene, definition.name, pose, form, 0., stats=cache_stats)
-            if (not deck.covers(shape.buffer(scene.clearance_m*.5))
-                    or shape.distance(island) < scene.clearance_m
-                    or (restricted is not None and shape.intersects(restricted))
+            geometry_key = definition.name, pose, form
+            if geometry_key not in placement_geometry:
+                shape = _buffered_outline(scene, definition.name, pose, form, 0., stats=cache_stats)
+                placement_geometry[geometry_key] = (
+                    shape,
+                    deck.covers(shape.buffer(scene.clearance_m*.5))
+                    and shape.distance(island) >= scene.clearance_m,
+                    region is not None and shape.intersects(region),
+                )
+                cache_stats['placement_geometry_misses'] += 1
+            else:
+                cache_stats['placement_geometry_hits'] += 1
+            shape, static_clear, in_region = placement_geometry[geometry_key]
+            if (not static_clear or (restricted is not None and in_region)
                     or any(shape.distance(other) < scene.clearance_m for other in others)):
                 continue
             turn = abs((pose.heading_deg-start.heading_deg+180.) % 360.-180.)*math.pi/180.
@@ -1882,6 +1925,17 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             order = validate_order(scorer.order(rows,glob,physical_id),len(candidates))
             stats['inference_microseconds'] += round((time.perf_counter()-before)*1e6)
             stats['scoring_calls_'+phase] += 1
+        if geometric_ranking and scorer is None and dynamic_profile is None and phase == 'construct_recover':
+            from .static_layout import path_proxy_rank
+            ranks = {}
+            for index, candidate in enumerate(candidates):
+                check()
+                start = entry if candidate.kind == 'recover' else st.world[candidate.aircraft][0]
+                _, _, obstacles = _query_obstacles(
+                    scene, candidate.aircraft, st.world, obstacle_sets, stats=cache_stats)
+                ranks[index] = path_proxy_rank(start, _target_pose(scene, candidate), deck, obstacles)
+                stats['proxy_rank_' + str(ranks[index])] += 1
+            order.sort(key=lambda index: (*parking_priority(st, candidates[index]), ranks[index]))
         index_by_object = {id(candidate):index for index,candidate in enumerate(candidates)}
         order = [index_by_object[id(candidate)]
                  for candidate in heading_coverage_order([candidates[index] for index in order])]
@@ -2137,13 +2191,16 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             raise _ConstructionExhausted('constructive_stagnant')
 
 
+    def parking_priority(st, candidate):
+        return (level_inversions(st, candidate.aircraft, candidate.target),
+                candidate.target not in supports[candidate.aircraft],
+                'recovery_slot' not in scene.slot_by_id[candidate.target].roles,
+                abs((candidate.heading_deg-scene.slot_by_id[candidate.target].pose.heading_deg+180.) % 360.-180.) > 1e-7)
+
     def parking_candidates(st, plane):
         # Reuse the exact same cheap eligibility checks as the event search.
         options = candidates_for(st, recovery_only=True)
-        options.sort(key=lambda c: (level_inversions(st,plane.id,c.target),c.target not in supports[plane.id],
-            'recovery_slot' not in scene.slot_by_id[c.target].roles,
-            abs((c.heading_deg-scene.slot_by_id[c.target].pose.heading_deg+180.)%360.-180.)>1e-7,
-            c.estimated_min,c.target))
+        options.sort(key=lambda c: (*parking_priority(st, c), c.estimated_min, c.target))
         return options
 
 
@@ -2252,6 +2309,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         # Bounded preheat follows ranking. Unknown paths do not consume the
         # per-owner successful-target cap or turn into infeasibility proofs.
         batch_size=max(1,pool_workers)
+        deferred = []
         def eligible(c):
             return c.target in targets[c.aircraft] or len(targets[c.aircraft])<site_limit
         for offset in range(0,len(ordered),batch_size):
@@ -2277,10 +2335,13 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 start,form=source(c)
                 observation = [] if path_feedback is not None else None
                 has_path = None
+                probing = (self_taxi and c.kind == 'recover'
+                           and 0 < local_seconds['query_probe'] < local_seconds['query'])
                 try:
                     has_path = route(c.aircraft,start,_target_pose(scene,c),st.world,form,candidate_guide(c),
                                      forward=self_taxi and c.kind == 'recover',
-                                     path_observation=observation) is not None
+                                     path_observation=observation,
+                                     query_seconds=local_seconds['query_probe'] if probing else None) is not None
                 finally:
                     if observation:
                         path_feedback(c, observation[0], has_path)
@@ -2288,6 +2349,24 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     yield c
                 else:
                     stats['construction_path_unknown']+=1
+                    if probing:
+                        deferred.append(c)
+        # Cheap failures keep their place in a full-budget fallback, never an infeasibility label.
+        for c in deferred:
+            if not eligible(c):
+                continue
+            yield checkpoint('path_retry', st, candidate=c)
+            stats['query_probe_full_retries'] += 1
+            observation = [] if path_feedback is not None else None
+            has_path = None
+            try:
+                has_path = route(c.aircraft, entry, _target_pose(scene, c), st.world, 'unfolded',
+                                 candidate_guide(c), forward=True, path_observation=observation) is not None
+            finally:
+                if observation:
+                    path_feedback(c, observation[0], has_path)
+            if has_path:
+                yield c
 
     def chain_step(st, pending, depth):
         return _drain(chain_steps(st, pending, depth))
@@ -2928,12 +3007,14 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             launch_extension='cache.launch_extension_collision_microseconds; outside planner time',
             excluded='candidate geometry, wing transitions, and certification have separate or unmeasured time'),
         fallback_used=False,
+        geometric_ranking=geometric_ranking,
         ordering='learned' if require_branch_policy else 'random' if scorer is not None else 'heuristic',
         policy_metadata=getattr(scorer,'checkpoint_metadata',None),
         budget_seconds=budget,search_and_certification_seconds=elapsed,
         input_seconds=entered-started,contract_seconds=pre_started-entered,catalog_seconds=preprocessing,
         end_to_end_solver_seconds=time.perf_counter()-started,
-        uncertified_deadline_candidate_discarded=bool(stats['certification_overrun_microseconds']),
+        uncertified_deadline_candidate_discarded=bool(
+            stats['certification_overrun_microseconds'] or stats['certification_deadline_interruptions']),
         limits=limits,statistics=dict(stats),cache=dict(cache_stats),route_catalog_cache=catalog_cache,
         first_complete_candidate=first_complete_candidate[0] if first_complete_candidate else None,
         last_phase=dict(last_checkpoint),

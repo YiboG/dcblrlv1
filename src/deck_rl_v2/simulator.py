@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from deck_rl.domain import Pose
 
@@ -65,6 +66,11 @@ class _MovementTrack:
     distances: tuple[float, ...]
     length_m: float
 
+    @cached_property
+    def final_pose(self) -> Pose:
+        # Preserve interpolation at repeated terminal distances and zero-length tracks.
+        return self.pose_at(1.)
+
     def pose_at(self, fraction: float) -> Pose:
         fraction = max(0.0, min(1.0, fraction))
         distances = self.distances
@@ -103,6 +109,7 @@ class DeckSimulatorV2:
     time_min: float = 0.0
     _tracks: dict[str, _MovementTrack] = field(init=False, default_factory=dict)
     _batch_tracks: dict[int, _MovementTrack] = field(init=False, default_factory=dict)
+    _batch_movements: dict[str, list[PlannedMovement]] = field(init=False, default_factory=dict)
     _document_tracks: dict[int, object] = field(init=False, default_factory=dict)
     _document_mobile_tracks: dict[int, object] = field(init=False, default_factory=dict)
     _document_takeoff_tracks: dict[str, object] = field(init=False, default_factory=dict)
@@ -129,10 +136,13 @@ class DeckSimulatorV2:
             )
             self._tracks[f"{movement.kind}:{movement.aircraft_id}"] = track
             self._batch_tracks[id(movement)] = track
+            self._batch_movements.setdefault(movement.aircraft_id, []).append(movement)
             if movement.kind=='recovery':
                 from .landing_route import movement_times
                 times=movement_times(self.scenario,movement)
                 if times is not None:self._landing_times[movement.aircraft_id]=times
+        for moves in self._batch_movements.values():
+            moves.sort(key=lambda move: move.start_min)
 
     @property
     def scenario(self) -> ScenarioV2:
@@ -225,7 +235,7 @@ class DeckSimulatorV2:
                 wing_progress = _fraction(time_min, task.start_min, task.end_min)
                 active_wing = task
                 break
-        moves = sorted((m for m in self.plan.movements.values() if m.aircraft_id == aid),key=lambda m:m.start_min)
+        moves = self._batch_movements.get(aid, ())
         initial_slots = context.get('initial_slots', {})
         initial_slot_id = (initial_slots.get(aid)
                            if isinstance(initial_slots, dict) else None)
@@ -244,6 +254,8 @@ class DeckSimulatorV2:
             track = self._batch_tracks[id(move)]
             if id(move) in self._document_tracks:
                 pose = self._document_tracks[id(move)].pose_at_seconds((time_min-move.start_min)*60.)
+            elif time_min >= move.end_min:
+                pose = track.final_pose
             else:
                 pose = track.pose_at(_fraction(time_min,move.start_min,move.end_min))
             if time_min < move.end_min:
