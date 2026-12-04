@@ -562,6 +562,15 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         raise ValueError('没有可用的开车暖车位置')
     warm_ids = {site.id for site in warm_sites}
     if self_taxi and sequence:
+        # Normal step, not an event exception: support leaves aircraft wherever
+        # they were serviced, so any launch-ready aircraft that is not already on
+        # a warm position is towed there before the engine start.
+        extra_relocation_ids = {
+            aid for aid in sequence
+            if scene.aircraft_by_id[aid].initial_slot not in warm_ids
+        }
+        allow_extra_relocation = bool(extra_relocation_ids)
+    if self_taxi and sequence:
         available_ready = (warm_ids & set(scene.metadata['static_ready_slot_ids'])) - set(scene.deck_slot_ids)
         required_ready = len(sequence) - len(extra_relocation_ids)
         if len(available_ready) < required_ready:

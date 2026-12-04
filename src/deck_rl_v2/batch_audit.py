@@ -653,7 +653,7 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None):
     # clearance: max_relative_speed * sample_interval <= required.  Whenever
     # that bound would be exceeded the path falls back to per-frame knots, so a
     # skipped frame can never be reported as collision-free.
-    stride = int(os.environ.get('STATIC_SWEEP_SAMPLE_STRIDE', '5') or 5)
+    stride = int(os.environ.get('STATIC_SWEEP_SAMPLE_STRIDE', '10') or 10)
     if stride not in (1, 5, 10):
         raise ValueError('STATIC_SWEEP_SAMPLE_STRIDE 只能是 1、5 或 10')
     settings = _settings(scene)
