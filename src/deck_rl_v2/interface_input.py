@@ -142,9 +142,14 @@ def normalize_interface_input(payload: dict[str, Any],
             _fill(record, theirs.get(identity), f"baseData.{block}", filled)
 
     for block in SCENE_BLOCKS:
-        if block not in result_base and scene_base.get(block) is not None:
+        if scene_base.get(block) is None:
+            continue
+        if block not in result_base:
             result_base[block] = copy.deepcopy(scene_base[block])
             filled[f"baseData.{block}"] = 1
+        elif isinstance(result_base[block], dict):
+            # 块已存在时只补缺失的键（例如 deck 的 angle_unit 等单位元数据）
+            _fill(result_base[block], scene_base[block], f"baseData.{block}", filled)
 
     scene_batches = scene.get("batches") or []
     for position, batch in enumerate(result.get("batches") or []):
