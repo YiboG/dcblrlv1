@@ -39,6 +39,10 @@ from .recovery_parking import is_free_recovery_site, right_of_recovery_entry
 from .static_deck import _query_observation_counts
 from .run_timing import phase, timed
 
+# Opt-in trace for why a departure phase produced no candidate; the counters it
+# reads are cheap enough to maintain unconditionally.
+_DEPARTURE_DEBUG = os.environ.get('DECK_DEPARTURE_DEBUG') == '1'
+
 
 class _RecoveryBandit:
     """A small online model for the cost of advancing one recovery prefix."""
@@ -562,15 +566,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         raise ValueError('没有可用的开车暖车位置')
     warm_ids = {site.id for site in warm_sites}
     if self_taxi and sequence:
-        # Normal step, not an event exception: support leaves aircraft wherever
-        # they were serviced, so any launch-ready aircraft that is not already on
-        # a warm position is towed there before the engine start.
-        extra_relocation_ids = {
-            aid for aid in sequence
-            if scene.aircraft_by_id[aid].initial_slot not in warm_ids
-        }
-        allow_extra_relocation = bool(extra_relocation_ids)
-    if self_taxi and sequence:
+        # The tow from the last support stand to a warm stand is an ordinary
+        # final-layout operation: the declared ready/terminal claims and the
+        # first-departure-frame audit both require every launch aircraft to be
+        # parked on its warm stand before the departure phase opens.
         available_ready = (warm_ids & set(scene.metadata['static_ready_slot_ids'])) - set(scene.deck_slot_ids)
         required_ready = len(sequence) - len(extra_relocation_ids)
         if len(available_ready) < required_ready:
@@ -1118,6 +1117,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         approach = Pose(goal.x-distance*math.cos(theta), goal.y-distance*math.sin(theta), runway.heading_deg)
         result = route(aid, start, approach, world, 'unfolded', forward=True)
         if result is None:
+            stats['departure_skip:taxi_route'] += 1
             return None
         straight = _straight_poses(approach, distance, runway.heading_deg)
         poses = result.poses + tuple(straight[1:]) if straight else result.poses
@@ -1129,6 +1129,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             if (not taxi[scene.aircraft_type(aid).name]._allowed.covers(sweep)
                     or any(sweep.intersects(obstacle) for obstacle in obstacles)
                     or not engine_path_clear(aid, poses, world)):
+                stats['departure_skip:taxi_sweep'] += 1
                 return None
         finally:
             cache_stats['launch_extension_collision_checks'] += 1
@@ -1601,6 +1602,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                                  and scene.aircraft_type(aid).name in site.supported_types]
                 available.sort(key=lambda site:(math.hypot(p.x-site.pose.x,p.y-site.pose.y)
                                +math.hypot(site.pose.x-runway.entry_pose.x,site.pose.y-runway.entry_pose.y),site.id))
+                if not available:
+                    stats['departure_skip:no_warm_site'] += 1
                 for warm_site in available:
                     yield checkpoint('departure_candidate', state, rank=(0, 0, 0), launched=index)
                     if diagnostics and not probe_mode:
@@ -1610,19 +1613,24 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     check()
                     if (_same_pose(warm_site.pose, runway.entry_pose)
                             and not (same_site_departure and index == 0)):
+                        stats['departure_skip:runway_pose'] += 1
                         continue
                     if not engine_path_clear(aid,(warm_site.pose,),state.world):
+                        stats['departure_skip:engine'] += 1
                         continue
                     if self_taxi and not at_warm:
                         tow_result = route(aid,p,warm_site.pose,state.world,form)
                         if tow_result is None:
+                            stats['departure_skip:tow_route'] += 1
                             continue
                     elif not self_taxi:
                         tow_result = route(aid,p,warm_site.pose,state.world,form)
                         if tow_result is None:
+                            stats['departure_skip:tow_route'] += 1
                             continue
                     taxi_result = launch_path(aid,warm_site.pose,runway,state.world)
                     if taxi_result is None:
+                        stats['departure_skip:taxi_path'] += 1
                         continue
                     candidate = copy.deepcopy(state)
                     end = max(candidate.clock,candidate.t2)
@@ -1681,6 +1689,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 return False
 
             completed = (yield from launch_next(child,0)) or completed
+        if _DEPARTURE_DEBUG:
+            trace = {k: v for k, v in sorted(stats.items())
+                     if k.startswith('departure_skip:') or k.startswith('departure_warm')}
+            if trace:
+                emit('离场诊断：' + '，'.join(f'{k.split(":",1)[-1]}={v}' for k, v in trace.items()))
         return completed
 
     def placements(st, aid, site, kind, form, start, restricted):
