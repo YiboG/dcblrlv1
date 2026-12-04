@@ -1461,10 +1461,23 @@ def layout_to_scenario_dict(
 def compile_layout_input(
     source: str | Path | dict = DEFAULT_LAYOUT_INPUT,
     *, batch_id: str | int | None = None, layout_id: str | int | None = None,
+    input_format: str = "solver",
+    scene: str | Path | dict | None = None,
 ) -> "ScenarioV2":
-    """Compile one explicitly selected batch using only the single input JSON."""
+    """Compile one explicitly selected batch using only the single input JSON.
+
+    ``input_format='interface'`` 时先经 :mod:`deck_rl_v2.interface_input` 用场景模板
+    归一化为求解输入；默认 ``'solver'`` 保持既有行为不变。
+    """
     from .scenario import scenario_from_dict
 
+    if input_format == "interface":
+        from .interface_input import load_interface_input
+        source = load_interface_input(source, scene)
+    elif input_format != "solver":
+        raise ValueError(f"input_format 只能是 solver 或 interface，收到 {input_format!r}")
+    elif scene is not None:
+        raise ValueError("scene 仅在 input_format='interface' 时使用")
     raw = layout_to_scenario_dict(source, batch_id=batch_id, layout_id=layout_id)
     try:
         return scenario_from_dict(raw, path=raw["metadata"]["layout_input"]["source_path"])

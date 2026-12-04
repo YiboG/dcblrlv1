@@ -55,7 +55,11 @@ def _contingency_one(args: argparse.Namespace) -> int:
 def _run_one(args: argparse.Namespace) -> int:
     from .layout_input import compile_layout_input
     from .execution_input import prepare_execution_scenario
-    scene=compile_layout_input(args.scenario) if Path(args.scenario).suffix.lower()=='.json' else load_scenario_v2(args.scenario)
+    scene = (compile_layout_input(args.scenario,
+                                  input_format=getattr(args, 'input_format', 'solver'),
+                                  scene=getattr(args, 'scene', None))
+             if Path(args.scenario).suffix.lower() == '.json'
+             else load_scenario_v2(args.scenario))
     scene=prepare_execution_scenario(scene, args.algorithm)
     report=solve_with_algorithm(scene,algorithm=args.algorithm,scenario_path=args.scenario,
         time_limit_seconds=args.time_limit,seed=args.seed,
@@ -311,6 +315,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="solve one scenario and export artifacts")
     run.add_argument("--scenario", required=True, help="static scheduling input with static_schedule_v1")
+    run.add_argument("--input-format", choices=("solver", "interface"), default="solver",
+                     help="solver：现有求解输入；interface：按官方接口字段填写、需场景模板补齐")
+    run.add_argument("--scene", default=None,
+                     help="interface 格式使用的场景模板；缺省时读取同名 *.scene.json 侧车")
     run.add_argument("--output-dir", default="output/v2")
     run.add_argument("--time-limit", type=float, default=30.0, dest="time_limit")
     run.add_argument("--seed", type=int, default=7)
