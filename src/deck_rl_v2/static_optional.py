@@ -37,11 +37,22 @@ from .static_contract import (CONTRACT, OBJECTIVE, WINGS, prepare, transition_cl
                               stand_levels, ordered_stands)
 from .recovery_parking import is_free_recovery_site, right_of_recovery_entry
 from .static_deck import _query_observation_counts
-from .run_timing import phase, timed
+from .run_timing import CounterTiming, phase, timed
 
 # Opt-in trace for why a departure phase produced no candidate; the counters it
 # reads are cheap enough to maintain unconditionally.
 _DEPARTURE_DEBUG = os.environ.get('DECK_DEPARTURE_DEBUG') == '1'
+
+
+def _placement_neighbor_conflict(shape, bounds, others, clearance):
+    left, bottom, right, top = bounds
+    padding = clearance + 1e-9
+    return any(
+        other_right >= left-padding and other_left <= right+padding
+        and other_top >= bottom-padding and other_bottom <= top+padding
+        and shape.distance(other) < clearance
+        for other, (other_left, other_bottom, other_right, other_top) in others
+    )
 
 
 class _RecoveryBandit:
@@ -446,6 +457,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         raise ValueError('packed_forward 自由回收仅允许超过 12 架的机队')
     stats = Counter()
     cache_stats = Counter()
+    observations = CounterTiming(stats)
+
+    @observations.timed('state_deepcopy')
+    def copy_state(state):
+        return copy.deepcopy(state)
+
     limits = dict(nodes=20000, depth=8*len(scene.fleet)+24, branch_cap=8,
                   recovery_sites=len(scene.slots), path_iterations=420,
                   wing_operations=4*len(scene.fleet), transfer_sites=5)
@@ -726,6 +743,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     pending_paths = {}
     retired_paths = []
     query_attempts = {}
+    query_compute_spent = Counter()
     query_generation = [0]
     started_attempts = {}
 
@@ -888,6 +906,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         cache_stats['path_revalidation_microseconds'] += round((time.perf_counter()-began)*1e6)
         return None
 
+    @observations.timed('path_prewarm')
     def prewarm(tasks, candidates=()):
         nonlocal pool, pool_batches
         if probe_mode or pool_workers < 2 or len(tasks) < 2:
@@ -942,6 +961,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             cache_stats['pool_attempt_started'] += 1
         pool_batches += 1
 
+    @observations.timed('path_route')
     def route(aid, start, end, world, form, guide=(), *, forward=False, path_observation=None,
               query_seconds=None):
         nonlocal pool_wait
@@ -984,6 +1004,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 diagnostics.consumed(request, answer, 'path_revalidated_cache')
             return answer
         identity,effective_seed,allowance = attempt_details(key)
+        allowance = min(allowance, max(0., local_seconds['query']-query_compute_spent[identity]))
         if query_seconds is not None:
             allowance = min(allowance, query_seconds)
         if not probe_mode and any(old_key == key for old_key,item in retired_paths):
@@ -997,6 +1018,9 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             cache_stats['query_unknown'] += 1
             if request: diagnostics.consumed(request,None,'attempt_deferred',
                 task=diagnostics.attempts.get(identity),reason=query_attempts[identity]['outcome'])
+            return None
+        if allowance <= 0:
+            cache_stats['query_unknown'] += 1
             return None
         if not probe_mode and key in pending_paths:
             import multiprocessing
@@ -1031,6 +1055,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             if answer is None:
                 cache_stats['query_unknown'] += 1
             return answer
+        query_started = time.perf_counter()
         cache_stats['query_misses'] += 1
         cache_stats['attempt_started'] += 1
         kind = scene.aircraft_type(aid).name
@@ -1048,7 +1073,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             from .forward_reachability import forward_prefix_status
             proof = forward_prefix_status(
                 scene.aircraft_type(aid), start, end, raw_shapes, form=form,
-                clearance=scene.clearance_m, rear_protected=True, deadline=branch_deadline())
+                clearance=scene.clearance_m, rear_protected=True,
+                deadline=min(branch_deadline(), query_started+allowance))
             cache_stats['forward_prefix_microseconds'] += round(proof['seconds'] * 1e6)
             cache_stats['forward_prefix_' + proof['status']] += 1
             cache_stats['forward_prefix_reason_' + proof['reason']] += 1
@@ -1077,7 +1103,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         planners[planner_key].last_query_observation = None
         planners[planner_key].observation_global_deadline = deadline
         before = time.perf_counter()
-        until = min(branch_deadline(),before+allowance)
+        until = min(branch_deadline(),query_started+allowance)
         actual_allowance = max(0.,until-before)
         start_attempt(identity,actual_allowance)
         trace = diagnostics.task(key,identity=identity,allowance=actual_allowance) if request else None
@@ -1100,6 +1126,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             return None
         finally:
             elapsed = planner_ended-planner_started
+            query_compute_spent[identity] += planner_ended-query_started
+            cache_stats['query_max_cumulative_microseconds'] = max(
+                cache_stats['query_max_cumulative_microseconds'],
+                round(query_compute_spent[identity]*1e6))
             observation = planners[planner_key].last_query_observation
             outcome = (observation or {}).get('outcome','unknown')
             cache_stats['path_microseconds'] += round((time.perf_counter()-before)*1e6)
@@ -1129,6 +1159,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     def engine_path_clear(aid, poses, world):
         return centered_rear_path_clear(scene.aircraft_type(aid), poses, engine_obstacles(aid, world))
 
+    @observations.timed('launch_path')
     def launch_path(aid, start, runway, world):
         from deck_rl.domain import Pose
         from .path_network import _straight_poses
@@ -1178,6 +1209,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         theta = math.radians(p.heading_deg)
         return Pose(p.x+distance*math.cos(theta),p.y+distance*math.sin(theta),p.heading_deg)
 
+    @observations.timed('dispatch')
     def dispatch(st, aid, result, desired, kind, source_id, target_id, form):
         target_nose = nose(aid,result.poses[0])
         options = []
@@ -1206,6 +1238,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         st.clock = end+max(GAP,float(scene.metadata['layout_input']['stage_intervals_min'].get('transport',0.)))
         return begin,end
 
+    @observations.timed('wing_change')
     def change(st, aid, to_form):
         site = scene.slot_by_id[st.positions[aid]]
         current = st.world[aid][1]
@@ -1258,6 +1291,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         st.last_wing[aid] = to_form,progress
         return True
 
+    @observations.timed('service_schedule')
     def serve(st, aid):
         site_id = st.positions[aid]
         plane = scene.aircraft_by_id[aid]
@@ -1488,7 +1522,6 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         before=time.perf_counter()
         with phase('certification.audit_plan'):
             audit=audit_plan(scene,plan,_sweep_audit=sweep_audit,_check_budget=check_certification_budget)
-        stats['certification_microseconds']+=round((time.perf_counter()-before)*1e6)
         if time.perf_counter()>=deadline:
             stats['certification_overrun_microseconds']+=round((time.perf_counter()-deadline)*1e6)
             raise BudgetExpired()
@@ -1496,7 +1529,6 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         with phase('certification.clearance'):
             clearance=build_clearance_report(scene,plan,_sweep_audit=sweep_audit)
         plan.batch_context['certification_sweep_reuse']=sweep_audit.summary()
-        stats['certification_microseconds']+=round((time.perf_counter()-before)*1e6)
         if time.perf_counter()>=deadline:
             stats['certification_overrun_microseconds']+=round((time.perf_counter()-deadline)*1e6)
             raise BudgetExpired()
@@ -1517,7 +1549,6 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 if result['status'] != 'PASS':
                     business['status'] = result['status']
             plan.batch_context['static_job_audit']=business
-        stats['certification_microseconds']+=round((time.perf_counter()-before)*1e6)
         if time.perf_counter() >= deadline:
             stats['certification_overrun_microseconds']+=round((time.perf_counter()-deadline)*1e6)
             raise BudgetExpired()
@@ -1531,7 +1562,6 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         before=time.perf_counter()
         with phase('certification.snapshot'):
             accepted=incumbent.accept(report,before-search_started,generated,deadline=deadline)
-        stats['certification_microseconds']+=round((time.perf_counter()-before)*1e6)
         if time.perf_counter() >= deadline:
             stats['certification_overrun_microseconds']+=round((time.perf_counter()-deadline)*1e6)
             raise BudgetExpired()
@@ -1550,7 +1580,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             return False
         completed = False
         for launch_site in ([selected] if selected is not None else launch_sites if sequence else [None]):
-            child = copy.deepcopy(st)
+            child = copy_state(st)
             child.clock = max([child.clock,child.t1]+list(child.busy.values()))
             if not departure_preconditions(child):
                 continue
@@ -1661,7 +1691,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     if taxi_result is None:
                         stats['departure_skip:taxi_path'] += 1
                         continue
-                    candidate = copy.deepcopy(state)
+                    candidate = copy_state(state)
                     end = max(candidate.clock,candidate.t2)
                     extra_record = None
                     if self_taxi and extra_tow:
@@ -1728,10 +1758,23 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         return completed
 
     placement_geometry = {}
+    placement_bounds = {}
 
+    def outline_bounds(kind, pose, form, shape):
+        key = kind, pose, form
+        if key not in placement_bounds:
+            placement_bounds[key] = shape.bounds
+        return placement_bounds[key]
+
+    @observations.iterate('placements')
     def placements(st, aid, site, kind, form, start, restricted):
-        others = [_buffered_outline(scene, scene.aircraft_type(a).name, p, f, 0., stats=cache_stats)
-                  for a, (p, f) in st.world.items() if a != aid]
+        others = []
+        for other_aid, (other_pose, other_form) in st.world.items():
+            if other_aid == aid:
+                continue
+            other_kind = scene.aircraft_type(other_aid).name
+            other = _buffered_outline(scene, other_kind, other_pose, other_form, 0., stats=cache_stats)
+            others.append((other, outline_bounds(other_kind, other_pose, other_form, other)))
         definition = scene.aircraft_type(aid)
         poses = (site.pose,) if self_taxi and site.id in warm_ids else poses_by_site[site.id]
         for pose in poses:
@@ -1753,7 +1796,9 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 cache_stats['placement_geometry_hits'] += 1
             shape, static_clear, in_region = placement_geometry[geometry_key]
             if (not static_clear or (restricted is not None and in_region)
-                    or any(shape.distance(other) < scene.clearance_m for other in others)):
+                    or _placement_neighbor_conflict(
+                        shape, outline_bounds(definition.name, pose, form, shape),
+                        others, scene.clearance_m)):
                 continue
             turn = abs((pose.heading_deg-start.heading_deg+180.) % 360.-180.)*math.pi/180.
             estimate = (math.hypot(pose.x-start.x, pose.y-start.y)
@@ -1761,6 +1806,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             yield Candidate(kind, aid, site.id, form if kind != 'recover' else '', estimate,
                             heading_deg=pose.heading_deg)
 
+    @observations.timed('candidates_for')
     def candidates_for(st, *, recovery_only=False):
         result=[]
         taken=set(st.positions.values())|set(scene.deck_slot_ids)
@@ -1890,12 +1936,14 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         st.positions[aid]=site.id;st.world[aid]=result.poses[-1],form;st.busy[aid]=end+1.
         return st
 
+    @observations.timed('state_identity')
     def state_identity(st, context):
         # Observation history does not change physical future equivalence.
         snapshot = copy.copy(st)
         snapshot.trace = []
         return hashlib.sha256(pickle.dumps((snapshot, context))).hexdigest()
 
+    @observations.timed('candidate_decision')
     def decision(st, candidates, phase, depth, resume, *, pending=(), park_index=None):
         check()
         candidates = list(candidates)
@@ -2040,7 +2088,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 progress['improved_at']=began;construct_reason=list(saved[16])
                 reason='finite_subtree_exhausted'
                 try:
-                    resume(copy.deepcopy(st),c,event)
+                    resume(copy_state(st),c,event)
                 except (BudgetExpired, LocalBudgetExpired):
                     reason='budget_unknown'
                 except _ConstructionExhausted as error:
@@ -2103,7 +2151,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             if c.kind in {'transfer','aside'}:
                 if c.target not in per_owner[c.aircraft] and len(per_owner[c.aircraft])>=limits['transfer_sites']:
                     stats['transfer_site_limit']+=1;continue
-            executed=resume(copy.deepcopy(st),c,event)
+            executed=resume(copy_state(st),c,event)
             if executed is not None and executed is not False:
                 admitted+=1
                 if c.kind in {'recover','transfer','aside'}:
@@ -2197,6 +2245,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 'recovery_slot' not in scene.slot_by_id[candidate.target].roles,
                 abs((candidate.heading_deg-scene.slot_by_id[candidate.target].pose.heading_deg+180.) % 360.-180.) > 1e-7)
 
+    @observations.timed('parking_candidates')
     def parking_candidates(st, plane):
         # Reuse the exact same cheap eligibility checks as the event search.
         options = candidates_for(st, recovery_only=True)
@@ -2206,6 +2255,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
 
     recovery_endpoint_shapes = {}
 
+    @observations.timed('recovery_capacity')
     def recovery_capacity(st, candidate):
         """Necessary remaining-slot matching for this fixed construction prefix."""
         began = time.perf_counter()
@@ -2416,7 +2466,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 yield c
                 continue
             owners[c.aircraft].add(c.target);admitted+=1
-            if (yield from claim_resume(copy.deepcopy(st),c,event)):
+            if (yield from claim_resume(copy_state(st),c,event)):
                 finished(event,admitted,{aid:len(sites) for aid,sites in owners.items()});return True
             if admitted>=limits['branch_cap']:
                 construction['branch_limit']+=1;break
@@ -2447,7 +2497,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 continue
             owners[c.aircraft].add(c.target)
             admitted+=1
-            if (yield from yield_resume(copy.deepcopy(st),c,event)):
+            if (yield from yield_resume(copy_state(st),c,event)):
                 finished(event,admitted,{aid:len(sites) for aid,sites in owners.items()});return True
             if admitted>=limits['branch_cap']:
                 construction['branch_limit']+=1;break
@@ -2495,7 +2545,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     _frontiers=None if probe_mode else frontiers, _source_final=source_final))
             event,ordered = decision(st,departures_menu,'construct_depart',depth,lambda *args:_drain(launch_resume(*args)))
             for c in ordered:
-                if (yield from launch_resume(copy.deepcopy(st),c,event)):
+                if (yield from launch_resume(copy_state(st),c,event)):
                     return True
         choices = [c for c in menu if c.kind in {'aside','fold','unfold','wait'}]
         current_headings = {aid:pose.heading_deg for aid,(pose,_) in st.world.items()}
@@ -2655,7 +2705,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     if c.aircraft in fold_retried:
                         continue
                     fold_retried.add(c.aircraft)
-                child=copy.deepcopy(st)
+                child=copy_state(st)
                 if selected(child,c,depth,event) is None:
                     if (stage in {'progress','goal_yield','unfold_yield','departure_frontier'} and c.kind=='aside'
                             and st.world[c.aircraft][1]=='unfolded' and c.aircraft not in fold_retried):
@@ -2669,7 +2719,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                                 lambda *args,target=intended:_drain(resume(*args,_preferred_move=target)))
                             retained=0
                             for fold in folds:
-                                folded=copy.deepcopy(st)
+                                folded=copy_state(st)
                                 if selected(folded,fold,depth,retry_event) is None:
                                     continue
                                 admitted+=1;retained+=1
@@ -2795,7 +2845,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         return _drain(support_steps(st))
 
     def support_steps(st):
-        base = copy.deepcopy(st)
+        base = copy_state(st)
         for aid in ids:
             yield checkpoint('support_initial', base)
             if not scene.aircraft_by_id[aid].tasks:
@@ -2919,7 +2969,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             targets[c.aircraft].add(c.target)
             admitted+=1
             try:
-                if resume(copy.deepcopy(st),c,event) and not improving:
+                if resume(copy_state(st),c,event) and not improving:
                     finished(event,admitted);return True
             finally:
                 prefix_feedback(c, None)
@@ -2953,7 +3003,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
              f"回收路径失败 {construction['parking_route_failures']}；"
              + (f'已有认证解 {len(incumbent.history)} 个' if incumbent.report is not None else '尚无认证解，转入事件搜索'))
     reason='finite_search_exhausted'
-    with phase('solver.search'):
+    with observations.activate(), phase('solver.search'):
         try:
             if construct_mode!='off':
                 construct(initial)
@@ -2979,6 +3029,18 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 diagnostics.write('search_end',reason=reason)
                 diagnostics.close()
     elapsed=time.perf_counter()-search_started
+    stats['state_deepcopy_microseconds'] = round(stats['state_deepcopy_nanoseconds'] / 1000)
+    stats['placements_microseconds'] = round(stats['placements_advance_nanoseconds'] / 1000)
+    stats['candidates_for_microseconds'] = round(stats['candidates_for_nanoseconds'] / 1000)
+    stats['certification_microseconds'] = round(stats['certification_nanoseconds'] / 1000)
+    stats['certification_sweep_microseconds'] = round(
+        (stats['audit.continuous_sweeps_nanoseconds']
+         + stats['certification.rear_sweeps_nanoseconds']) / 1000)
+    stats['certification_clearance_microseconds'] = round(
+        stats['certification.clearance_self_nanoseconds'] / 1000)
+    stats['certification_other_microseconds'] = (
+        stats['certification_microseconds'] - stats['certification_sweep_microseconds']
+        - stats['certification_clearance_microseconds'])
     summary=dict(execution_contract=CONTRACT,objective_version=OBJECTIVE,termination_reason=reason,
         candidate_contract=CANDIDATE_CONTRACT,search_contract=SEARCH_CONTRACT,
         parking_heading_search=dict(policy=parking_policy(scene),

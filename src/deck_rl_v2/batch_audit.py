@@ -121,6 +121,7 @@ class _SweepAuditReuse:
 
     def audit(self, plan, *, clearance_m=None):
         required = plan.scenario.clearance_m if clearance_m is None else float(clearance_m)
+        stride = _requested_sweep_stride()
         with phase('audit.sweep_binding'):
             # Replay reads these context inputs; later audit-output dictionaries are not physical data.
             context = {key: plan.batch_context.get(key) for key in
@@ -128,21 +129,27 @@ class _SweepAuditReuse:
                         'support_task_sites', 'staged_flow', 'takeoff_dynamics_traces')}
             physical = (plan.scenario, plan.schedule, tuple(plan.movements.items()), plan.makespan_min,
                         plan.wing_tasks, plan.takeoff_tracks, plan.takeoff_roll_fraction,
-                        plan.mobile_tracks, context)
+                        plan.mobile_tracks, context, stride)
             matches = (plan is self._plan and required == self._required and physical == self._snapshot)
             snapshot = None if matches else deepcopy(physical)
         if matches:
             with phase('audit.continuous_sweeps_reuse'):
+                result = deepcopy(self._result)
+                if self._check_budget is not None:
+                    self._check_budget()
                 self._reuses += 1
-                return deepcopy(self._result)
+                return result
         self._computations += 1
         if self._check_budget is None:
             result = audit_batch_aircraft_sweeps(plan, clearance_m=clearance_m)
         else:
             result = audit_batch_aircraft_sweeps(
                 plan, clearance_m=clearance_m, _check_budget=self._check_budget)
+        cached_result = deepcopy(result)
+        if self._check_budget is not None:
+            self._check_budget()
         self._plan, self._snapshot, self._required = plan, snapshot, required
-        self._result = deepcopy(result)
+        self._result = cached_result
         return result
 
     def summary(self):
@@ -619,6 +626,13 @@ def _sweep_sample_stride(required_m, max_speed_mps, frame_interval_min, requeste
     return max(1, min(requested, int(max_interval / frame_interval_min)))
 
 
+def _requested_sweep_stride():
+    stride = int(os.environ.get('STATIC_SWEEP_SAMPLE_STRIDE', '10') or 10)
+    if stride not in (1, 5, 10):
+        raise ValueError('STATIC_SWEEP_SAMPLE_STRIDE 只能是 1、5 或 10')
+    return stride
+
+
 @timed('audit.continuous_sweeps')
 def audit_batch_aircraft_sweeps(plan, *, clearance_m=None, _check_budget=None):
     """Prove each continuous interpolated interval, not just sampled poses."""
@@ -652,15 +666,13 @@ def audit_batch_aircraft_sweeps(plan, *, clearance_m=None, _check_budget=None):
             knots.add(row.launch_start_min+duration*fraction)
     for times in simulator._landing_times.values():knots.update(times)
     # Temporal sampling on top of the existing per-pair distance coarse pass.
-    # Movement path frames are sampled every `stride` poses (5 by default); the
+    # Movement path frames are sampled every `stride` poses (10 by default); the
     # interval sweep still certifies the full continuous span between samples.
     # The stride is bounded by maximum relative speed and the minimum allowed
     # clearance: max_relative_speed * sample_interval <= required.  Whenever
     # that bound would be exceeded the path falls back to per-frame knots, so a
     # skipped frame can never be reported as collision-free.
-    stride = int(os.environ.get('STATIC_SWEEP_SAMPLE_STRIDE', '10') or 10)
-    if stride not in (1, 5, 10):
-        raise ValueError('STATIC_SWEEP_SAMPLE_STRIDE 只能是 1、5 或 10')
+    stride = _requested_sweep_stride()
     settings = _settings(scene)
     max_speed = max(
         [float(scene.aircraft_type(aircraft.id).speed_mps) for aircraft in scene.fleet]

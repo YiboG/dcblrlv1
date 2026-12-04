@@ -15,7 +15,9 @@ def implementation_identity():
     root=Path(__file__).resolve().parents[1]
     files=('static_optional.py','static_branch.py','static_contract.py','basedata_audit.py','batch_audit.py',
            'paper_ppo_rrt.py','static_deck.py','batch_solver.py','path_network.py',
-           'forward_reachability.py','static_layout.py','rl/static_branch_policy.py')
+           'forward_reachability.py','static_layout.py','rl/static_branch_policy.py',
+           'static_search.py','simulator.py','pipeline.py','ground_actions.py',
+           'clearance.py','geometry.py')
     hashes={f:hashlib.sha256((root/f).read_bytes()).hexdigest() for f in files}
     return hashlib.sha256(json.dumps(hashes,sort_keys=True).encode()).hexdigest()
 
