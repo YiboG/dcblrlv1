@@ -13,6 +13,8 @@ import copy
 import hashlib
 import json
 import math
+import multiprocessing
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -21,6 +23,8 @@ from .layout_contingency import build_contingency_input
 from .layout_input import LayoutInputError, compile_layout_input
 from .saved_report import SavedReportError, load_saved_report
 from .static_contract import dynamic_launch_metrics
+from deck_rl.domain import Pose
+from .path_network import _straight_poses
 
 
 FEASIBLE_WITNESS = "FEASIBLE_WITNESS"
@@ -29,6 +33,8 @@ SEARCH_NOT_FOUND = "SEARCH_NOT_FOUND"
 INVALID_INPUT = "INVALID_INPUT"
 INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
 _EPS = 1e-7
+# Time kept for checking the result and assembling the report after the search.
+_RESULT_RESERVE_SECONDS = 0.5
 
 
 class DynamicRescheduleError(ValueError):
@@ -791,13 +797,7 @@ def _clone_residual_jobs(
                 if active:
                     active_wing = True
                 continue
-            digest = hashlib.sha256(
-                json.dumps(
-                    ["dynamic-reschedule-v1", aircraft_id, str(task["taskID"]), job_id],
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            ).hexdigest()[:24]
-            per_aircraft[job_id] = f"DYN_{digest}"
+            per_aircraft[job_id] = _residual_job_id(aircraft_id, task["taskID"], job_id)
         if active_wing:
             raise InsufficientDynamicEvidence(
                 f"{aircraft_id}: 切点落在折展翼任务内部，首版缺少连续翼态进度变量"
@@ -992,6 +992,31 @@ def _prepare_residual_input(
                 current_sites[resumed["destinationSiteID"]]["location"]
             )
             ready_not_before[aircraft_id] = resumed["arrivalMin"]
+        current_location = aircraft.get("location")
+        if aircraft.get("pointType") == 2 and (pending or aircraft.get("launchRequired")):
+            # The snapshot only recognises a declared site by its whole pose. An
+            # active aircraft parked on a site with another heading keeps that
+            # site, and its own heading, so its stands, resources and routes stay
+            # the ones of the original plan.
+            parked = next(
+                (
+                    site
+                    for site in payload["baseData"]["cursite"]
+                    if str(site["ssitesID"]) not in set(unavailable_sites)
+                    and isinstance(current_location, dict)
+                    and math.hypot(
+                        float(site["location"]["x"]) - float(current_location["x"]),
+                        float(site["location"]["y"]) - float(current_location["y"]),
+                    )
+                    <= 1e-6
+                ),
+                None,
+            )
+            if parked is not None:
+                aircraft["pointType"] = 1
+                aircraft["scurSite"] = str(parked["ssitesID"])
+                if isinstance(state, dict):
+                    state.update(pointType=1, scurSite=str(parked["ssitesID"]))
         current_site_id = str(aircraft.get("scurSite") or "")
         current_site = current_sites.get(current_site_id)
         current_location = aircraft.get("location")
@@ -1023,6 +1048,13 @@ def _prepare_residual_input(
             )
             if position_matches and heading_matches:
                 aircraft["location"] = copy.deepcopy(site_location)
+            elif position_matches:
+                # The heading the aircraft actually has is kept; only the
+                # position is normalised to the site's.
+                aircraft["location"] = {
+                    **copy.deepcopy(site_location),
+                    "angle": float(current_location["angle"]),
+                }
             else:
                 _synthetic_origin_site(
                     payload,
@@ -1324,6 +1356,199 @@ def _prepare_residual_input(
     return payload, evidence
 
 
+def _residual_job_id(aircraft_id: str, task_id: Any, job_id: str) -> str:
+    """The name ``_clone_residual_jobs`` gives one remaining job instance."""
+    digest = hashlib.sha256(
+        json.dumps(
+            ["dynamic-reschedule-v1", aircraft_id, str(task_id), job_id],
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()[:24]
+    return f"DYN_{digest}"
+
+
+def _plan_movements(plan) -> list[Any]:
+    """The plan's complete movements, oldest first; anything else is ignored.
+
+    The anchor is only an order to try first, so a plan that does not carry
+    real movement records yields none rather than an error.
+    """
+    values = getattr(getattr(plan, "movements", None), "values", None)
+    rows = []
+    for move in (values() if callable(values) else ()):
+        try:
+            start = float(move.start_min)
+            poses = tuple(move.poses)
+            kind = str(move.kind)
+            if kind != "landing" and poses and math.isfinite(start):
+                rows.append((start, str(move.aircraft_id), kind, move))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return [row[3] for row in sorted(rows, key=lambda row: row[:3])]
+
+
+def _pose_is_at(pose, location: dict[str, Any], tolerance: float) -> bool:
+    heading = abs(
+        (pose.heading_deg - float(location["angle"]) + 180.0) % 360.0 - 180.0
+    )
+    return (
+        math.hypot(pose.x - float(location["x"]), pose.y - float(location["y"]))
+        <= tolerance
+        and heading <= tolerance
+    )
+
+
+def _p0_anchor(report, cutoff: float) -> dict[str, Any]:
+    """What the original plan still does after the cut.
+
+    Everything is offered to the solver as the first thing to try, so that a
+    rescheduling without any disturbance continues the original plan exactly:
+    when each aircraft was served and its jobs' minutes and resource instances,
+    which moves and wing changes remain and when they happen, the paths it
+    already found for them, where each aircraft warms up, and which aircraft
+    has work under way.
+    """
+    plan = report.plan
+    scene = plan.scenario
+    serve_order: dict[str, float] = {}
+    in_progress: list[str] = []
+    jobs: dict[str, list[list[Any]]] = {}
+    context = getattr(plan, "batch_context", None) or {}
+    assignments = context.get("support_resource_assignments") or {}
+    residual_names: dict[tuple[str, str], str] = {}
+    meta = scene.metadata.get("layout_input") or {}
+    for batch in meta.get("source_payload", {}).get("batches", ()):
+        if str(batch.get("batchID")) != str(meta.get("batch_id")):
+            continue
+        for layout in batch.get("layouts", ()):
+            if str(layout.get("layoutID")) != str(meta.get("layout_id")):
+                continue
+            for aircraft in layout.get("aircrafts", ()):
+                for task in aircraft.get("tasks", ()):
+                    job_id = str(task["jobID"])
+                    if job_id not in {"W_FOLD", "W_UNFOLD"}:
+                        key = str(aircraft["sid"]), job_id
+                        residual_names[key] = _residual_job_id(
+                            key[0], task["taskID"], job_id
+                        )
+    for aircraft_id, row in plan.schedule.schedules.items():
+        pending = sorted(
+            (job for job, end in row.task_ends.items() if end > cutoff + _EPS),
+            key=lambda job: (row.task_starts[job], job),
+        )
+        if not pending:
+            # Nothing left to service; the original plan only had to count it as served.
+            serve_order[str(aircraft_id)] = float(cutoff)
+            continue
+        serve_order[str(aircraft_id)] = max(min(row.task_starts.values()), float(cutoff))
+        if row.task_starts[pending[0]] < cutoff - _EPS:
+            in_progress.append(str(aircraft_id))
+        named = [job for job in pending if (str(aircraft_id), job) in residual_names]
+        if named:
+            jobs[str(aircraft_id)] = [
+                [
+                    residual_names[str(aircraft_id), job],
+                    float(row.task_starts[job]),
+                    float(row.task_ends[job]),
+                    sorted(str(value) for value in (assignments.get(aircraft_id) or {}).get(job, ())),
+                ]
+                for job in named
+            ]
+    movements = _plan_movements(plan)
+    operations: list[list[Any]] = []
+    for move in movements:
+        if move.kind not in {"relocate", "relocate_step"} or move.start_min < cutoff - _EPS:
+            continue
+        target = next(
+            (str(node).removeprefix("slot:") for node in reversed(tuple(move.node_ids or ()))
+             if str(node).startswith("slot:")),
+            None,
+        )
+        if target is not None:
+            operations.append([float(move.start_min), "move", str(move.aircraft_id), target])
+    for task in getattr(plan, "wing_tasks", ()) or ():
+        if task.start_min >= cutoff - _EPS:
+            operations.append([float(task.start_min), "wing", str(task.aircraft_id), str(task.to_form)])
+    first_tow = min(
+        (float(move.start_min) for move in movements
+         if move.kind == "launch_tow" and move.start_min >= cutoff - _EPS),
+        default=None,
+    )
+    if first_tow is not None:
+        operations.append([first_tow, "depart", None, None])
+    # The stand the original plan keeps each aircraft on until it leaves:
+    # where its launch tow starts, or where its last remaining move ends.
+    final_sites: dict[str, str] = {}
+    for move in movements:
+        if move.kind not in {"relocate", "relocate_step", "launch_tow"}:
+            continue
+        stands = [str(node).removeprefix("slot:") for node in move.node_ids if str(node).startswith("slot:")]
+        if move.kind == "launch_tow":
+            if stands and move.start_min >= cutoff - _EPS:
+                final_sites[str(move.aircraft_id)] = stands[0]
+        elif stands and move.start_min >= cutoff - _EPS:
+            final_sites[str(move.aircraft_id)] = stands[-1]
+    operations.sort(key=lambda row: (row[0], row[1], str(row[2])))
+    paths: list[list[Any]] = []
+    runways = {runway.id: runway for runway in getattr(scene, "runways", ()) or ()}
+    straight_min = getattr(scene, "launch_final_straight_m", None)
+    for move in movements:
+        if move.start_min < cutoff - _EPS or len(move.poses) < 2:
+            continue
+        start, finish = move.poses[0], move.poses[-1]
+        poses, length, duration = move.poses, float(move.length_m), float(move.end_min - move.start_min)
+        forward, form = 0, str(move.wing_form or "unfolded")
+        if move.kind == "launch":
+            # The launch taxi is a planned route plus a straight final approach.
+            runway = runways.get(str(move.runway_id))
+            if runway is None or straight_min is None:
+                continue
+            goal = runway.entry_pose
+            distance = (0.0 if _pose_is_at(start, {"x": goal.x, "y": goal.y, "angle": goal.heading_deg}, 1e-7)
+                        else float(straight_min))
+            theta = math.radians(runway.heading_deg)
+            approach = Pose(
+                goal.x - distance * math.cos(theta),
+                goal.y - distance * math.sin(theta),
+                runway.heading_deg,
+            )
+            straight = _straight_poses(approach, distance, runway.heading_deg)
+            cut = len(poses) - (len(straight) - 1)
+            if cut < 1 or not _pose_is_at(
+                poses[cut - 1], {"x": approach.x, "y": approach.y, "angle": approach.heading_deg}, 1e-6
+            ):
+                continue
+            poses, length = poses[:cut], length - distance
+            try:
+                duration = length / scene.aircraft_type(str(move.aircraft_id)).speed_mps / 60.0
+            except (AttributeError, KeyError, TypeError):
+                continue
+            finish, forward, form = approach, 1, "unfolded"
+        elif move.kind not in {"relocate", "relocate_step", "launch_tow"}:
+            continue
+        paths.append([
+            str(move.aircraft_id), form, forward,
+            (start.x, start.y, start.heading_deg),
+            (finish.x, finish.y, finish.heading_deg),
+            tuple((pose.x, pose.y, pose.heading_deg) for pose in poses),
+            length, duration,
+        ])
+    warm: dict[str, str] = {}
+    for aircraft_id, items in (context.get("ground_engine_events") or {}).items():
+        sites = [item.get("site") for item in items if item.get("kind") == "warmup" and item.get("site")]
+        if sites:
+            warm[str(aircraft_id)] = str(sites[-1])
+    return dict(
+        serveOrderMin=serve_order,
+        inProgressAircraftIDs=sorted(in_progress),
+        anchorOperations=operations,
+        launchWarmSites=warm,
+        serveJobs=jobs,
+        anchorPaths=paths,
+        finalSites=final_sites,
+    )
+
+
 def _attach_dynamic_metadata(
     scene,
     cutoff: float,
@@ -1334,6 +1559,7 @@ def _attach_dynamic_metadata(
     ready_not_before: dict[str, float] | None = None,
     resume_sites: list[str] | None = None,
     extra_relocation: dict[str, str] | None = None,
+    anchor: dict[str, Any] | None = None,
 ) :
     metadata = copy.deepcopy(scene.metadata)
     if resume_sites:
@@ -1348,7 +1574,7 @@ def _attach_dynamic_metadata(
     static_profile["launch_wave_sizes"] = list(wave_sizes)
     static_profile["launch_wave_interval_min"] = float(wave_interval_min)
     metadata["static_schedule_v1"] = static_profile
-    metadata["dynamic_reschedule_v1"] = {
+    profile = {
         "schema": "dynamic_reschedule_v1",
         "origin_offset_min": cutoff,
         "launch_upper_bounds_min": copy.deepcopy(bounds),
@@ -1359,6 +1585,47 @@ def _attach_dynamic_metadata(
         "extra_relocation_origin_sites": dict(extra_relocation or {}),
         "objective": ["min_max_advance", "min_total_advance"],
     }
+    if anchor:
+        # Only what the residual scene still knows is offered to the solver.
+        known = set(scene.aircraft_by_id)
+        slots = set(scene.slot_by_id)
+        profile.update(
+            serve_order_min={
+                aircraft_id: float(value)
+                for aircraft_id, value in anchor["serveOrderMin"].items()
+                if aircraft_id in known
+            },
+            in_progress_aircraft_ids=[
+                aircraft_id for aircraft_id in anchor["inProgressAircraftIDs"] if aircraft_id in known
+            ],
+            anchor_operations=[
+                list(operation)
+                for operation in anchor["anchorOperations"]
+                if operation[1] == "depart"
+                or (operation[2] in known and (operation[1] == "wing" or operation[3] in slots))
+            ],
+            launch_warm_sites={
+                aircraft_id: site_id
+                for aircraft_id, site_id in anchor["launchWarmSites"].items()
+                if aircraft_id in known and site_id in slots
+            },
+            serve_jobs={
+                aircraft_id: [list(job) for job in rows]
+                for aircraft_id, rows in anchor.get("serveJobs", {}).items()
+                if aircraft_id in known
+                and all(job[0] in scene.aircraft_by_id[aircraft_id].tasks for job in rows)
+            },
+            anchor_paths=[
+                list(path) for path in anchor.get("anchorPaths", ())
+                if path[0] in known
+            ],
+            final_sites={
+                aircraft_id: site_id
+                for aircraft_id, site_id in anchor.get("finalSites", {}).items()
+                if aircraft_id in known and site_id in slots
+            },
+        )
+    metadata["dynamic_reschedule_v1"] = profile
     return replace(scene, metadata=metadata)
 
 
@@ -1611,6 +1878,51 @@ def _try_unchanged_continuation(
     )
 
 
+class _AuditWorkers:
+    """Worker processes that evaluate one reload audit as one shard each.
+
+    ``None`` is returned, and the audit stays in this process, when the pool
+    cannot be used.  The audits themselves are not changed.
+    """
+
+    def __init__(self, workers: int):
+        self.workers = max(1, int(workers))
+        self.pool = None
+        if self.workers >= 2:
+            try:
+                self.pool = multiprocessing.get_context("spawn").Pool(self.workers)
+            except (OSError, ValueError):
+                self.workers = 1
+
+    def __call__(self, function, args):
+        if self.pool is None:
+            return None
+        try:
+            tasks = [
+                self.pool.apply_async(function, (*args, shard, self.workers))
+                for shard in range(self.workers)
+            ]
+            return [task.get() for task in tasks]
+        except Exception:
+            # A worker that could not run its shard says nothing about the plan.
+            return None
+
+    def close(self):
+        if self.pool is not None:
+            self.pool.terminate()
+            self.pool.join()
+            self.pool = None
+
+
+def _reload_workers() -> int:
+    try:
+        from .static_deck import _worker_count
+
+        return _worker_count()
+    except (ImportError, ValueError):
+        return 1
+
+
 def solve_dynamic_reschedule(
     baseline_report_or_run_dir,
     event_payload: str | Path | dict[str, Any],
@@ -1619,14 +1931,49 @@ def solve_dynamic_reschedule(
     seed: int = 7,
     progress: Callable[[str], None] | None = None,
 ) -> DynamicRescheduleResult:
-    """Solve one event-driven residual case through the static public entry."""
+    """Solve one event-driven residual case through the static public entry.
+
+    ``time_limit_seconds`` bounds the whole request: loading and re-auditing
+    P0, building the residual case, searching and certifying it.  The search
+    receives whatever is left, and ``evidence["timing"]`` lists the stages.
+    """
+    request_started = time.perf_counter()
+    timing: dict[str, float] = {}
+    result = _reschedule(
+        baseline_report_or_run_dir,
+        event_payload,
+        deadline=request_started + max(0.0, float(time_limit_seconds)),
+        timing=timing,
+        seed=seed,
+        progress=progress,
+    )
+    timing["request_seconds"] = time.perf_counter() - request_started
+    result.evidence["timing"] = dict(timing)
+    return result
+
+
+def _reschedule(
+    baseline_report_or_run_dir,
+    event_payload: str | Path | dict[str, Any],
+    *,
+    deadline: float,
+    timing: dict[str, float],
+    seed: int,
+    progress: Callable[[str], None] | None,
+) -> DynamicRescheduleResult:
     try:
         event = _load_event(event_payload)
-        report = (
-            baseline_report_or_run_dir
-            if hasattr(baseline_report_or_run_dir, "plan")
-            else load_saved_report(baseline_report_or_run_dir)
-        )
+        began = time.perf_counter()
+        workers = _AuditWorkers(_reload_workers())
+        try:
+            report = (
+                baseline_report_or_run_dir
+                if hasattr(baseline_report_or_run_dir, "plan")
+                else load_saved_report(baseline_report_or_run_dir, _executor=workers)
+            )
+        finally:
+            workers.close()
+        timing["baseline_load_seconds"] = time.perf_counter() - began
         if not report.feasible or report.plan is None:
             raise InsufficientDynamicEvidence("P⁰ 必须是完整通过审计的静态方案")
         source = report.plan.scenario.metadata["layout_input"]["source_payload"]
@@ -1646,11 +1993,14 @@ def solve_dynamic_reschedule(
         # Zero-deviation candidate first: when nothing invalidates P0's own
         # continuation, that continuation is already the optimal revision, so
         # re-searching the residual problem can only lose time.
+        began = time.perf_counter()
         unchanged = _try_unchanged_continuation(
             report, cutoff, event, unavailable_resources, unavailable_sites
         )
         if unchanged is not None:
+            timing["unchanged_continuation_seconds"] = time.perf_counter() - began
             return unchanged
+        began = time.perf_counter()
         residual, evidence = _prepare_residual_input(
             report,
             event,
@@ -1702,13 +2052,19 @@ def solve_dynamic_reschedule(
             evidence.get("readyNotBeforeMin") or {},
             evidence.get("resumedSiteIDs") or [],
             evidence.get("extraRelocation") or {},
+            _p0_anchor(report, cutoff),
         )
+        timing["residual_build_seconds"] = time.perf_counter() - began
+        # The search gets what is left of the request's own budget.
+        budget = max(0.0, deadline - time.perf_counter() - _RESULT_RESERVE_SECONDS)
+        timing["search_budget_seconds"] = budget
+        began = time.perf_counter()
         try:
             solved = solve_with_algorithm(
                 scene,
                 algorithm="static_deck_v1",
                 scenario_path="<dynamic-residual>",
-                time_limit_seconds=float(time_limit_seconds),
+                time_limit_seconds=budget,
                 seed=int(seed),
                 progress=progress,
             )
@@ -1731,9 +2087,12 @@ def solve_dynamic_reschedule(
             raise InsufficientDynamicEvidence(
                 f"残余场景无法构造：{message}"
             ) from error
+        timing["search_and_certification_seconds"] = time.perf_counter() - began
+        began = time.perf_counter()
         launch = _launch_evidence(
             solved, cutoff, evidence.get("launchIdentity", {})
         )
+        timing["launch_evidence_seconds"] = time.perf_counter() - began
         evidence["launchEvaluation"] = launch
         if solved.feasible and launch["upperBounds"] == "PASS":
             status = FEASIBLE_WITNESS

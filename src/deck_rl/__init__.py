@@ -1,5 +1,7 @@
 """Integrated carrier-deck recovery, one-stop support, and launch prototype."""
 
+from importlib import import_module
+
 from .config import (
     ActionCatalogConfig,
     EnvironmentTuningConfig,
@@ -23,11 +25,29 @@ from .contracts import (
 )
 from .env import DeckOperationEnv
 from .interface import DeckEnvironment, EnvironmentFrame, EnvState, StepResult
-from .lns import RLNSSearchResult, RelationGuidedLNSSolver
-from .rank_training import RankTrainingStats, RelationRankTrainer
 from .scenario_generator import generate_scenario
-from .search import BaselinePreservingBeamSolver, BeamSearchResult
 from .solver import Solver, SolverOutcome, get_solver_registry, register_solver
+
+# The learning-based solvers load PyTorch. They are imported on first use so a
+# process that only replays geometry, such as a solver worker, starts without it.
+_LEARNING_SOLVERS = {
+    "lns": ("RLNSSearchResult", "RelationGuidedLNSSolver"),
+    "rank_training": ("RankTrainingStats", "RelationRankTrainer"),
+    "search": ("BaselinePreservingBeamSolver", "BeamSearchResult"),
+}
+
+
+def __getattr__(name):
+    for module_name, names in _LEARNING_SOLVERS.items():
+        if name in names or name == module_name:
+            module = import_module(f".{module_name}", __name__)
+            return module if name == module_name else getattr(module, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LEARNING_SOLVERS) | {name for names in _LEARNING_SOLVERS.values() for name in names})
+
 
 __all__ = [
     "DeckEnvironment",

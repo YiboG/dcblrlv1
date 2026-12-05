@@ -195,17 +195,8 @@ def audit_ground_engine_states(plan, events):
     return dict(status='FAIL' if issues else 'PASS', issues=issues, protected_windows=windows)
 
 
-def audit_rear_sweeps(plan, protected_windows, *, rear_zone=rear_clearance, _check_budget=None):
-    """Check conservative continuous rear-zone sweeps against aircraft and the island."""
-    from deck_rl.domain import Pose
-    from .geometry import island_polygon
-    from .simulator import DeckSimulatorV2
-
+def _rear_times(plan, protected_windows):
     scene = plan.scenario
-    simulator = DeckSimulatorV2(plan)
-    island = island_polygon(scene)
-    obstacles = {a.id: aircraft_polygon(scene.aircraft_types[a.type_name], scene.slot_by_id[a.slot_id].pose, form=a.wings)
-                 for a in scene.deck_aircraft}
     times = {t for windows in protected_windows.values() for window in windows for t in window}
     for move in plan.movements.values():
         times.update((move.start_min, move.end_min))
@@ -224,6 +215,24 @@ def audit_rear_sweeps(plan, protected_windows, *, rear_zone=rear_clearance, _che
             count = len(plan.takeoff_tracks.get(aid, ()))
             times.update((row.launch_start_min, row.launch_end_min))
             times.update(row.launch_start_min+duration*i/max(1,count-1) for i in range(count))
+    return sorted(times)
+
+
+def _rear_intervals(plan, protected_windows, rear_zone, queue, indices, _check_budget=None):
+    """Rear-zone sweep hits over ``queue[i]:queue[i+1]`` for ``i in indices``.
+
+    Returns ``(checked, hits)``. A hit is ``(i, key, start)``; only the first
+    hit of a key is kept, in the order the serial pass records them.
+    """
+    from deck_rl.domain import Pose
+    from .geometry import island_polygon
+    from .simulator import DeckSimulatorV2
+
+    scene = plan.scenario
+    simulator = DeckSimulatorV2(plan)
+    island = island_polygon(scene)
+    obstacles = {a.id: aircraft_polygon(scene.aircraft_types[a.type_name], scene.slot_by_id[a.slot_id].pose, form=a.wings)
+                 for a in scene.deck_aircraft}
 
     @lru_cache(maxsize=512)
     def frame(aid, t):
@@ -236,9 +245,9 @@ def audit_rear_sweeps(plan, protected_windows, *, rear_zone=rear_clearance, _che
     def body(aid, pose, form):
         return aircraft_polygon(scene.aircraft_type(aid), pose, form=form)
 
-    hits, checked = {}, 0
-    queue = sorted(times)
-    for start, end in zip(queue, queue[1:]):
+    hits, seen, checked = [], set(), 0
+    for i in indices:
+        start, end = queue[i], queue[i+1]
         if _check_budget is not None:
             _check_budget()
         if end-start < 1e-10:
@@ -253,20 +262,53 @@ def audit_rear_sweeps(plan, protected_windows, *, rear_zone=rear_clearance, _che
             if plume is None:
                 continue
             checked += 1
-            if island.intersects(plume):
-                hits.setdefault((aid,'island'),start)
+            if island.intersects(plume) and (aid,'island') not in seen:
+                seen.add((aid,'island'))
+                hits.append((i,(aid,'island'),start))
             for other, shape in obstacles.items():
-                if plume.intersects(shape):
-                    hits.setdefault((aid,other),start)
+                if plume.intersects(shape) and (aid,other) not in seen:
+                    seen.add((aid,other))
+                    hits.append((i,(aid,other),start))
             for other in plan.schedule.schedules:
                 if other == aid:
                     continue
                 shape = swept_outline(frame(other,start), frame(other,sample_end),
                                       lambda pose,form:body(other,pose,form))
-                if shape is not None and plume.intersects(shape):
-                    hits.setdefault((aid,other),start)
-    return dict(status='FAIL' if hits else 'PASS', checked_intervals=checked,
-                conflicts=[dict(aircraft=aid, obstacle=other, time_min=t) for (aid,other),t in hits.items()])
+                if shape is not None and plume.intersects(shape) and (aid,other) not in seen:
+                    seen.add((aid,other))
+                    hits.append((i,(aid,other),start))
+    return checked, hits
+
+
+def _rear_shard(plan, protected_windows, rear_zone, shard, shards):
+    """Evaluate the interleaved interval slice ``i % shards == shard`` of one rear-zone sweep audit."""
+    windows = dict(protected_windows)
+    queue = _rear_times(plan, windows)
+    checked, hits = _rear_intervals(plan, windows, rear_zone, queue, range(shard, len(queue)-1, shards))
+    return dict(checked=checked, hits=hits)
+
+
+def audit_rear_sweeps(plan, protected_windows, *, rear_zone=rear_clearance, _check_budget=None, _executor=None):
+    """Check conservative continuous rear-zone sweeps against aircraft and the island.
+
+    ``_executor(function, args)`` has worker processes evaluate interleaved
+    intervals and returns one result per shard; ``None`` keeps the audit here.
+    """
+    protected_windows = dict(protected_windows)
+    queue = _rear_times(plan, protected_windows)
+    parts = None
+    if _executor is not None and len(queue) >= 128:
+        parts = _executor(_rear_shard, (plan, tuple(protected_windows.items()), rear_zone))
+    if parts is None:
+        checked, hits = _rear_intervals(plan, protected_windows, rear_zone, queue, range(len(queue)-1), _check_budget)
+    else:
+        checked = sum(part['checked'] for part in parts)
+        hits = sorted((hit for part in parts for hit in part['hits']), key=lambda hit: hit[0])
+    found = {}
+    for _, key, start in hits:
+        found.setdefault(key, start)
+    return dict(status='FAIL' if found else 'PASS', checked_intervals=checked,
+                conflicts=[dict(aircraft=aid, obstacle=other, time_min=t) for (aid,other),t in found.items()])
 
 
 def declared_warm_sites(scene):

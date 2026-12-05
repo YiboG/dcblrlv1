@@ -1008,6 +1008,7 @@ def layout_to_scenario_dict(
         launch_jobs[aid] = [jid for jid in job_ids
                             if statuses[jid] == "0" and cat.jobs[jid].get("bifOccupy", False)]
     fleet, static, flight_sites, eligible_sites = [], [], {}, {}
+    initial_headings = {}
     availability_windows = {}
     effective_graphs: dict[str, tuple[frozenset, frozenset]] = {}
     launch_durations = set()
@@ -1096,8 +1097,11 @@ def layout_to_scenario_dict(
                 if aircraft.get("location") is not None:
                     supplied = _location(aircraft["location"], f"{ap}.location")
                     actual = _location(cat.sites[sid]["location"], f"baseData.cursite[{sid}].location")
-                    if supplied != actual:
+                    if supplied[:2] != actual[:2]:
                         _error(f"{ap}.location", "pointType=1 location conflicts with its BaseData site")
+                    if supplied[2] != actual[2]:
+                        # On its site with another heading, as at a rescheduling cut point.
+                        initial_headings[aid] = supplied[2]
             else:
                 sid = f"@layout-point:{aid}"
                 if sid in cat.sites:
@@ -1409,6 +1413,8 @@ def layout_to_scenario_dict(
         "min_turn_radius_m": geom.get("min_turn_radius_m"), "taxi_speed_mps": geom.get("taxi_speed_mps"),
         "task_rules": rules, "fleet": fleet, "deck_aircraft": static,
         "metadata": {
+            # Only present when an aircraft starts on its site with another heading.
+            **({"initial_heading_deg": initial_headings} if initial_headings else {}),
             "batch": copy.deepcopy(geom.get('batch', {})),
             "staged_flow": copy.deepcopy(staged_flow),
             "static_schedule_v1": copy.deepcopy(static_profile),

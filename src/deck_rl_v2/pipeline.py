@@ -183,6 +183,83 @@ def solve_scenario_file(
     return solve_scenario(load_scenario_v2(path), scenario_path=str(path), **kwargs)
 
 
+def _fixed_step_times(plan: MissionPlan, step: float) -> list[float]:
+    end_time = plan.makespan_min + step
+    times = [0.0]
+    while times[-1] + step < end_time:
+        times.append(times[-1] + step)
+    times.append(end_time)
+    return times
+
+
+def _audit_frames(plan: MissionPlan, times: list[float], first: int, last: int, *,
+                  _check_budget=None) -> dict[str, Any]:
+    """Replay frames ``times[first:last]``.
+
+    A block starts from the key of the frame before it, so the static-frame
+    skip and every reported number are the same wherever the block is cut.
+    """
+    scenario = plan.scenario
+    simulator = DeckSimulatorV2(plan)
+    deck = deck_polygon(scenario)
+    island = island_polygon(scenario)
+    clearance = scenario.clearance_m
+
+    @lru_cache(maxsize=8192)
+    def distance(left, right):
+        return left.distance(right)
+
+    def key_at(time_min: float):
+        frame = simulator.frame_at(min(time_min, plan.makespan_min + 1.0), include_min_separation=False)
+        key = tuple(
+            (aircraft_id, item.x, item.y, item.heading_deg, item.state, item.wings)
+            for aircraft_id, item in sorted(frame.aircraft.items())
+        )
+        return frame, key
+
+    previous_key = key_at(times[first - 1])[1] if first else None
+    issues: list[str] = []
+    frames = moved_frames = 0
+    min_gap: float | None = None
+    min_gap_time: float | None = None
+    final_states: dict[str, str] = {}
+    for time_min in times[first:last]:
+        if _check_budget is not None:
+            _check_budget()
+        frame, key = key_at(time_min)
+        frames += 1
+        final_states = {aircraft_id: item.state for aircraft_id, item in frame.aircraft.items()}
+        if key == previous_key:
+            continue
+        previous_key = key
+        moved_frames += 1
+        gap, footprint_issue = _frame_gap(
+            scenario,
+            frame,
+            deck=deck,
+            island=island,
+            clearance=clearance,
+            _distance=distance,
+        )
+        if footprint_issue:
+            issues.append(f"{time_min:.2f} min: {footprint_issue}")
+        if gap is not None and (min_gap is None or gap < min_gap):
+            min_gap = gap
+            min_gap_time = frame.time_min
+        if gap is not None and gap < clearance - 1e-6:
+            issues.append(
+                f"{frame.time_min:.2f} min: separation {gap:.3f} m < {clearance:g} m"
+            )
+    return dict(issues=issues, frames=frames, moved_frames=moved_frames, min_gap=min_gap,
+                min_gap_time=min_gap_time, final_states=final_states)
+
+
+def _frame_shard(plan: MissionPlan, step: float, shard: int, shards: int) -> dict[str, Any]:
+    """Replay the contiguous frame block ``shard`` of the fixed-step audit in a worker."""
+    times = _fixed_step_times(plan, step)
+    return _audit_frames(plan, times, len(times) * shard // shards, len(times) * (shard + 1) // shards)
+
+
 @timed('audit.frame_plan')
 def audit_plan(
     scenario: ScenarioV2,
@@ -191,12 +268,16 @@ def audit_plan(
     dt_min: float | None = None,
     _sweep_audit=None,
     _check_budget=None,
+    _executor=None,
 ) -> FrameAudit:
     """Sample the fixed-step replay and check separation and containment.
 
     Static frames reuse the previous result: if no aircraft moved, the
     pairwise distances cannot change.  Moving frames check every pair of
     on-deck aircraft and every footprint against the deck and island.
+
+    ``_executor(function, args)`` evaluates a read-only audit on worker
+    processes and returns one result per shard, or ``None`` to stay serial.
     """
 
     if scenario.metadata.get('motion_backend') == 'document_custom_v1':
@@ -213,7 +294,6 @@ def audit_plan(
     if not math.isfinite(step) or step <= 0.0:
         raise ValueError("dt_min must be positive and finite")
 
-    simulator = DeckSimulatorV2(plan)
     end_time = plan.makespan_min + step
     times = [0.0]
     while times[-1] + step < end_time:
@@ -222,53 +302,19 @@ def audit_plan(
         times.append(times[-1] + step)
     times.append(end_time)
 
-    deck = deck_polygon(scenario)
-    island = island_polygon(scenario)
-    clearance = scenario.clearance_m
-
-    @lru_cache(maxsize=8192)
-    def distance(left, right):
-        return left.distance(right)
-
-    frames = 0
-    moved_frames = 0
+    blocks = _executor(_frame_shard, (plan, step)) if _executor is not None else None
+    if blocks is None:
+        blocks = [_audit_frames(plan, times, 0, len(times), _check_budget=_check_budget)]
+    for block in blocks:
+        issues.extend(block['issues'])
+    frames = sum(block['frames'] for block in blocks)
+    moved_frames = sum(block['moved_frames'] for block in blocks)
     min_gap: float | None = None
     min_gap_time: float | None = None
-    previous_key: tuple[Any, ...] | None = None
-    final_states: dict[str, str] = {}
-    for time_min in times:
-        if _check_budget is not None:
-            _check_budget()
-        frame = simulator.frame_at(min(time_min, plan.makespan_min + 1.0), include_min_separation=False)
-        frames += 1
-        final_states = {key: item.state for key, item in frame.aircraft.items()}
-        key = tuple(
-            (aircraft_id, item.x, item.y, item.heading_deg, item.state, item.wings)
-            for aircraft_id, item in sorted(frame.aircraft.items())
-        )
-        if key == previous_key:
-            continue
-        previous_key = key
-        moved_frames += 1
-        gap, footprint_issue = _frame_gap(
-            scenario,
-            frame,
-            deck=deck,
-            island=island,
-            clearance=clearance,
-            _distance=distance,
-        )
-        if footprint_issue:
-            issues.append(
-                f"{time_min:.2f} min: {footprint_issue}"
-            )
-        if gap is not None and (min_gap is None or gap < min_gap):
-            min_gap = gap
-            min_gap_time = frame.time_min
-        if gap is not None and gap < clearance - 1e-6:
-            issues.append(
-                f"{frame.time_min:.2f} min: separation {gap:.3f} m < {clearance:g} m"
-            )
+    for block in blocks:
+        if block['min_gap'] is not None and (min_gap is None or block['min_gap'] < min_gap):
+            min_gap, min_gap_time = block['min_gap'], block['min_gap_time']
+    final_states = blocks[-1]['final_states']
 
     for aircraft in scenario.fleet:
         state = final_states.get(aircraft.id)
@@ -288,7 +334,7 @@ def audit_plan(
             batch = audit_staged_plan(plan)
         else:
             from .batch_audit import audit_batch_plan
-            batch = audit_batch_plan(plan, _sweep_audit=_sweep_audit)
+            batch = audit_batch_plan(plan, _sweep_audit=_sweep_audit, _executor=_executor)
         issues.extend(batch['issues'])
         if ('civil_airport' not in scenario.metadata
                 and scenario.metadata.get('static_schedule_v1') is not None):

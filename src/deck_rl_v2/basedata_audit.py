@@ -48,7 +48,7 @@ def _static_visits(plan, row):
         aircraft = scene.aircraft_by_id[row.aircraft_id]
         if not aircraft.initial_slot or aircraft.initial_slot not in scene.slot_by_id:
             raise ValueError('missing recovery endpoint for static visits')
-        pose = scene.slot_by_id[aircraft.initial_slot].pose
+        pose = scene.initial_pose(aircraft)
         node = 'slot:' + aircraft.initial_slot
         first = row.recovery_end_min
     visits = []

@@ -8,7 +8,7 @@ do not run a second, independent simulation clock.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 from deck_rl.domain import Pose
@@ -245,6 +245,9 @@ class DeckSimulatorV2:
             initial_slot = self.scenario.slot_by_id.get(initial_slot_id)
             if initial_slot is not None:
                 pose = initial_slot.pose
+                heading = (self.scenario.metadata.get('initial_heading_deg') or {}).get(aid)
+                if heading is not None:
+                    pose = replace(pose, heading_deg=float(heading))
                 state = STATE_PARKED
                 slot_id = parked_slot = initial_slot_id
         for move in moves:

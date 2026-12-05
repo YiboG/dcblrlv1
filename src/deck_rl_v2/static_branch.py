@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import random
+import weakref
 
 from .recovery_parking import is_free_recovery_site
 from .ground_actions import declared_warm_sites
@@ -67,17 +68,40 @@ def heading_coverage_order(ordered):
     return result
 
 
+_LEVEL_INPUTS = {}
+
+
+def _ready_levels(scene):
+    """``(ready, values)``: ready stand ids of one scene and their sorted launch levels.
+
+    They depend only on scene data fixed before the search; one scene object
+    builds them once.
+    """
+    meta = scene.metadata
+    key = (id(meta), id(scene.slots), id(scene.deck_aircraft), id(meta.get('layout_input')),
+           id(meta['static_nlevels']), id(meta['static_ready_slot_ids']))
+    entry = _LEVEL_INPUTS.get(id(scene))
+    if entry is not None and entry[0]() is scene and entry[1] == key:
+        return entry[2]
+    from .static_deck import _unavailable_site_ids
+    levels = meta['static_nlevels']
+    blocked = _unavailable_site_ids(scene) | {a.slot_id for a in scene.deck_aircraft}
+    ready = {sid for sid in meta['static_ready_slot_ids']
+             if sid in levels and sid in scene.slot_by_id and sid not in blocked}
+    value = ready, sorted(levels[sid] for sid in ready)
+    if len(_LEVEL_INPUTS) >= 32:
+        _LEVEL_INPUTS.clear()
+    _LEVEL_INPUTS[id(scene)] = (weakref.ref(scene), key, value)
+    return value
+
+
 def level_capacity_penalty(scene, aid, target):
     """Rank a relaxed final stand assignment; never certify or prune a path."""
-    from .static_deck import _unavailable_site_ids
     order = scene.metadata['static_launch_order']
     levels = scene.metadata['static_nlevels']
-    blocked = _unavailable_site_ids(scene) | {a.slot_id for a in scene.deck_aircraft}
-    ready = {sid for sid in scene.metadata['static_ready_slot_ids']
-             if sid in levels and sid in scene.slot_by_id and sid not in blocked}
+    ready, values = _ready_levels(scene)
     if aid not in order or target not in ready or len(ready) < len(order):
         return 0
-    values = sorted(levels[sid] for sid in ready)
     r = order.index(aid)
     return max(values[r]-levels[target], 0, levels[target]-values[len(ready)-len(order)+r])
 

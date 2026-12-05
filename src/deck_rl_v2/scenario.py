@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import math
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -303,25 +304,36 @@ class ScenarioV2:
     deck_aircraft: tuple[DeckAircraftV2, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
-    @property
+    # Each lookup depends only on immutable fields, so one instance builds it once.
+    @cached_property
     def slot_by_id(self) -> dict[str, SlotV2]:
         return {slot.id: slot for slot in self.slots}
 
-    @property
+    @cached_property
     def row_by_id(self) -> dict[str, SlotRowV2]:
         return {row.id: row for row in self.rows}
 
-    @property
+    @cached_property
     def aircraft_by_id(self) -> dict[str, AircraftSpecV2]:
         return {aircraft.id: aircraft for aircraft in self.fleet}
 
-    @property
+    @cached_property
     def deck_by_id(self) -> dict[str, DeckAircraftV2]:
         return {item.id: item for item in self.deck_aircraft}
 
-    @property
+    @cached_property
     def deck_slot_ids(self) -> frozenset[str]:
         return frozenset(item.slot_id for item in self.deck_aircraft)
+
+    def initial_pose(self, aircraft: AircraftSpecV2) -> Pose:
+        """Where an aircraft that starts on ``aircraft.initial_slot`` is parked.
+
+        A rescheduling cut point can leave it on its site with another heading;
+        the position is always the site's own.
+        """
+        pose = self.slot_by_id[aircraft.initial_slot].pose
+        heading = (self.metadata.get('initial_heading_deg') or {}).get(aircraft.id)
+        return pose if heading is None else replace(pose, heading_deg=float(heading))
 
     def type_name_for(self, aircraft_id: str) -> str:
         definition = self.aircraft_by_id.get(aircraft_id)

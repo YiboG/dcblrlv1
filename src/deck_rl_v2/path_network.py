@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Iterable
 
+import shapely
 from shapely.geometry import Polygon
 from shapely.prepared import prep
 
@@ -27,7 +28,7 @@ from deck_rl.curves import (
 )
 from deck_rl.domain import Pose
 
-from .geometry import aircraft_polygon, deck_polygon, island_polygon, tow_polygon
+from .geometry import aircraft_polygon, deck_polygon, island_polygon, tow_polygon, _rectangle, _rotated_outline
 from .scenario import AircraftTypeV2, ScenarioV2
 
 
@@ -114,11 +115,55 @@ class PathNetwork:
         # genuinely blocked route.
         self._allowed = prep(deck.difference(island))
         self._cached_static_connector = lru_cache(maxsize=2048)(self._static_connector)
+        self._open_areas = {}
 
         self.edges: dict[str, list[NetworkEdge]] = {node_id: [] for node_id in self.nodes}
         # Sampling planners use the same nodes and connectors, but not graph edges.
         if build_edges:
             self._build_edges()
+
+    def _open_area(self):
+        """``(core, reach)`` for the current wings; ``core`` is None with an attached tractor.
+
+        Whatever the heading, the footprint lies within ``reach`` of its pose.
+        A pose inside ``core``, the allowed region eroded by that reach, is
+        therefore on deck.
+        """
+        cached = self._open_areas.get(self.wings)
+        if cached is None:
+            outline = aircraft_polygon(self.aircraft_type, Pose(0., 0., 0.), form=self.wings)
+            reach = max(math.hypot(x, y) for x, y in outline.exterior.coords)
+            core = None
+            if self.tow_radius_m <= 0.:
+                scene = self.scenario
+                allowed = (deck_polygon(scene).buffer(-self.margin_m)
+                           .difference(island_polygon(scene).buffer(scene.clearance_m)))
+                core = allowed.buffer(-reach-0.05)
+                shapely.prepare(core)
+            cached = core, reach
+            self._open_areas[self.wings] = cached
+        return cached
+
+    @staticmethod
+    def _open_pose(core, reach, x, y, obstacle_aabbs):
+        """Whether the footprint at ``(x, y)`` is on deck and clear of every obstacle, any heading."""
+        if not shapely.contains_xy(core, x, y):
+            return False
+        left, right, low, high = x-reach, x+reach, y-reach, y+reach
+        return not any(left < b[2] and right > b[0] and low < b[3] and high > b[1] for b in obstacle_aabbs)
+
+    def _footprint_bounds(self, pose: Pose):
+        """The footprint's bounds at ``pose``, without building the polygon."""
+        definition = self.aircraft_type
+        points_source = definition.outline_points(self.wings)
+        if points_source:
+            points = _rotated_outline(points_source, pose)
+        elif self.wings == "unfolded":
+            points = _rectangle(pose, definition.length_m, definition.unfolded_span_m or definition.width_m)
+        else:
+            points = _rectangle(pose, definition.length_m, definition.width_m)
+        xs, ys = zip(*points)
+        return min(xs), min(ys), max(xs), max(ys)
 
     def _pose_clear(self, pose: Pose) -> bool:
         if not self._allowed.covers(
@@ -136,7 +181,7 @@ class PathNetwork:
                 return False
         return True
 
-    def _curve(self, start: Pose, goal: Pose) -> CurvePath:
+    def _curve(self, start: Pose, goal: Pose, truncate_m: float | None = None) -> CurvePath:
         if self.curve_model == "dubins":
             return dubins_path(
                 start,
@@ -144,6 +189,7 @@ class PathNetwork:
                 self.aircraft_type.min_turn_radius_m,
                 step_m=self._sample_step_m,
                 adaptive_sampling=self.adaptive_sampling,
+                truncate_m=truncate_m,
             )
         return reeds_shepp_path(
             start,
@@ -151,6 +197,7 @@ class PathNetwork:
             self.aircraft_type.min_turn_radius_m,
             step_m=self._sample_step_m,
             adaptive_sampling=self.adaptive_sampling,
+            truncate_m=truncate_m,
         )
 
     def _curve_clear(self, poses: Iterable[Pose]) -> bool:
@@ -249,8 +296,14 @@ class PathNetwork:
         if obstacle_aabbs is None or len(obstacle_aabbs) != len(prepared):
             obstacle_aabbs = [item.context.bounds for item in prepared]
         obstacle_pairs = tuple(zip(prepared, obstacle_aabbs))
+        core, reach = self._open_area()
         # Reject at the first blocked pose; only successful curves reuse all bodies.
         for pose in poses:
+            if core is not None and self._open_pose(core, reach, pose.x, pose.y, obstacle_aabbs):
+                # On deck and clear of every obstacle whatever the heading.
+                if _footprints is not None:
+                    _footprints.append(None)
+                continue
             footprint = aircraft_polygon(self.aircraft_type, pose, form=self.wings)
             outlines = [footprint]
             if self.tow_radius_m > 0.0:
@@ -306,10 +359,10 @@ class PathNetwork:
             min_radius_m=self.aircraft_type.min_turn_radius_m,
         )
 
-    def _connector(self, start: Pose, goal: Pose) -> CurvePath:
+    def _connector(self, start: Pose, goal: Pose, truncate_m: float | None = None) -> CurvePath:
         if _same_pose(start, goal):
             return self._zero_curve(start)
-        return self._curve(start, goal)
+        return self._curve(start, goal, truncate_m)
 
     def _static_connector(self, start: Pose, goal: Pose) -> CurvePath | None:
         curve = self._connector(start, goal)

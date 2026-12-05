@@ -11,6 +11,8 @@ from __future__ import annotations
 import math
 from functools import lru_cache
 
+import numpy as np
+import shapely
 from shapely.geometry import Point, Polygon
 from shapely.prepared import prep
 
@@ -26,21 +28,35 @@ def _outline_center(outline: tuple[tuple[float, float], ...]) -> tuple[float, fl
     return 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys))
 
 
+@lru_cache(maxsize=128)
+def _centered_outline(
+    outline: tuple[tuple[float, float], ...],
+) -> tuple[float, float, tuple[tuple[float, float], ...]]:
+    """The outline's bounding-box centre and its vertices as offsets from that centre."""
+    center_x, center_y = _outline_center(outline)
+    return center_x, center_y, tuple((x - center_x, y - center_y) for x, y in outline)
+
+
+def _placed_outline(x0, y0, offsets, cos_t, sin_t):
+    return tuple(
+        (x0 + dx * cos_t - dy * sin_t, y0 + dx * sin_t + dy * cos_t) for dx, dy in offsets
+    )
+
+
 @lru_cache(maxsize=2048)
 def _rotated_outline(
     outline: tuple[tuple[float, float], ...],
     pose: Pose,
 ) -> tuple[tuple[float, float], ...]:
-    center_x, center_y = _outline_center(outline)
+    center_x, center_y, offsets = _centered_outline(outline)
     theta = math.radians(pose.heading_deg)
     cos_t, sin_t = math.cos(theta), math.sin(theta)
-    return tuple(
-        (
-            pose.x + center_x + (x - center_x) * cos_t - (y - center_y) * sin_t,
-            pose.y + center_y + (x - center_x) * sin_t + (y - center_y) * cos_t,
-        )
-        for x, y in outline
-    )
+    return _placed_outline(pose.x + center_x, pose.y + center_y, offsets, cos_t, sin_t)
+
+
+def _polygon(points) -> Polygon:
+    # The same vertices as Polygon(points), without its per-coordinate setup.
+    return shapely.polygons(shapely.linearrings(np.asarray(points, dtype="float64")))
 
 
 def _rectangle(pose: Pose, length_m: float, width_m: float) -> tuple[tuple[float, float], ...]:
@@ -57,7 +73,33 @@ def _rectangle(pose: Pose, length_m: float, width_m: float) -> tuple[tuple[float
     )
 
 
-@lru_cache(maxsize=2048)
+@lru_cache(maxsize=32)
+def _body_builder(
+    points_source: tuple[tuple[float, float], ...],
+    length_m: float,
+    width_m: float,
+    unfolded_span_m: float,
+    form: str,
+):
+    """One silhouette's footprint cache, so a pose is the only varying key."""
+    centered = _centered_outline(points_source) if points_source else None
+
+    @lru_cache(maxsize=2048)
+    def build(pose: Pose) -> Polygon:
+        if centered is not None:
+            center_x, center_y, offsets = centered
+            theta = math.radians(pose.heading_deg)
+            points = _placed_outline(pose.x + center_x, pose.y + center_y, offsets, math.cos(theta), math.sin(theta))
+        elif form == "unfolded":
+            points = _rectangle(pose, length_m, unfolded_span_m or width_m)
+        else:
+            points = _rectangle(pose, length_m, width_m)
+        # Shapely 2 geometries are immutable, so repeated callers can share this body.
+        return _polygon(points)
+
+    return build
+
+
 def _aircraft_polygon_cached(
     points_source: tuple[tuple[float, float], ...],
     length_m: float,
@@ -66,14 +108,7 @@ def _aircraft_polygon_cached(
     pose: Pose,
     form: str,
 ) -> Polygon:
-    if points_source:
-        points = _rotated_outline(points_source, pose)
-    elif form == "unfolded":
-        points = _rectangle(pose, length_m, unfolded_span_m or width_m)
-    else:
-        points = _rectangle(pose, length_m, width_m)
-    # Shapely 2 geometries are immutable, so repeated callers can share this body.
-    return Polygon(points)
+    return _body_builder(points_source, length_m, width_m, unfolded_span_m, form)(pose)
 
 
 def aircraft_polygon(

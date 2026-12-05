@@ -10,11 +10,7 @@ from importlib.resources import files
 import time
 
 import numpy as np
-import torch
-from torch import nn
-from torch.distributions import Categorical
 
-from deck_rl.curves import truncate_curve
 from deck_rl.domain import Pose
 from deck_rl_v2.basedata_audit import audit_basedata_plan
 from deck_rl_v2.batch_rl import (BatchRollout, _earliest_calendar_slot, _service,
@@ -35,71 +31,18 @@ from deck_rl_v2.recovery_parking import continuous_free_recovery, is_free_recove
 
 METHOD = 'masked_ppo_curve_rrt'
 STAGES = ('recovery', 'transfer', 'service', 'departure')
+# Longest sampled part of a tree edge; the rest of a connector is never checked.
+EXTENSION_METRES = 7.
+# A failed tree this small is replayed from its goal connections alone.
+POCKET_NODES = 16
 
 
-class MaskedPPO(nn.Module):
-    """A variable-length action distribution over the current legal menu."""
-
-    def __init__(self, seed):
-        super().__init__()
-        torch.manual_seed(seed)
-        self.rng = np.random.default_rng(seed)
-        self.actor = nn.ModuleDict({s: nn.Sequential(nn.Linear(5, 24), nn.Tanh(), nn.Linear(24, 1)) for s in STAGES})
-        self.critic = nn.ModuleDict({s: nn.Sequential(nn.Linear(5, 24), nn.Tanh(), nn.Linear(24, 1)) for s in STAGES})
-        self.register_buffer('prior', torch.tensor([[2., -.1, .7, 2.4, .4], [-1., -.25, .2, 0., 0.],
-                                                   [-1., .1, .5, 0., 0.], [-1., 0., 0., 0., 0.]]))
-        for actor in self.actor.values():
-            nn.init.zeros_(actor[-1].weight)
-            nn.init.zeros_(actor[-1].bias)
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=0.002)
-        self.last_menu = None
-        self.bootstrap_service = False
-
-    def logits(self, stage, matrix):
-        temperature = .18 if stage == 'recovery' else .6
-        return (matrix @ self.prior[STAGES.index(stage)] + self.actor[stage](matrix).squeeze(-1)) / temperature
-
-    @torch.no_grad()
-    def ranked(self, stage, features, explore):
-        explore = explore and (not self.bootstrap_service or stage == 'service')
-        matrix = torch.tensor(features, dtype=torch.float32)
-        logits = self.logits(stage, matrix)
-        ranks = np.argsort(-(logits.numpy() + (self.rng.gumbel(size=len(matrix)) if explore else 0)), kind='stable')
-        # Only the first stochastic choice is on-policy. Backtracking alternatives
-        # can produce a plan but do not get counted as policy samples.
-        self.last_menu = (features, matrix, ranks[0], logits.log_softmax(0)[ranks[0]].item()) if explore else None
-        return ranks
-
-    @torch.no_grad()
-    def gradient(self, stage, features, choice):
-        last = self.last_menu
-        if not last or last[0] is not features or len(features) < 2 or choice != last[2]:
-            return None
-        matrix = last[1]
-        value = self.critic[stage](matrix.mean(0)).item()
-        return stage, matrix, int(choice), last[3], value
-
-    def update(self, samples, reward):
-        if not samples:
-            return 0
-        stages = {stage: [s for s in samples if s[0] == stage] for stage in STAGES}
-        for _ in range(3):
-            losses = []
-            for stage, records in stages.items():
-                if not records:
-                    continue
-                for _, menu, action, old_log, old_value in records:
-                    distribution = Categorical(logits=self.logits(stage, menu))
-                    ratio = (distribution.log_prob(torch.tensor(action)) - old_log).exp()
-                    advantage = reward - old_value
-                    clipped = torch.minimum(ratio * advantage, ratio.clamp(.8, 1.2) * advantage)
-                    value = self.critic[stage](menu.mean(0)).squeeze()
-                    losses.append(-clipped + .5*(value - reward).square() - .005*distribution.entropy())
-            self.optimizer.zero_grad()
-            torch.stack(losses).mean().backward()
-            torch.nn.utils.clip_grad_norm_(self.parameters(), .5)
-            self.optimizer.step()
-        return len(samples)
+def __getattr__(name):
+    # The torch-based policy now lives in ppo_policy; keep its old location working.
+    if name == 'MaskedPPO':
+        from .ppo_policy import MaskedPPO
+        return MaskedPPO
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class CurveRRT:
@@ -118,6 +61,153 @@ class CurveRRT:
         self.last_query_observation = None
         self.observation_global_deadline = None
         self.sweep_cache = _SweepCache(stats)
+
+    def _validator(self, obstacles, prepared_obstacles, extra_clear, check_deadline, rejected_connections,
+                   _edge_reach=None, _edge_origin=None):
+        """Return ``valid(curve, key)`` and ``rear_clear(poses)`` for this query's frozen world.
+
+        With ``_edge_reach`` the farthest examined pose of any tree edge, measured
+        from ``_edge_origin``, is kept in ``_edge_reach[0]``.
+        """
+        net, stats = self.network, self.stats
+        scene, kind = net.scenario, net.aircraft_type.name
+
+        def rear_clear(poses):
+            began = time.perf_counter()
+            try:
+                return extra_clear(poses)
+            finally:
+                elapsed = round((time.perf_counter()-began)*1e6)
+                stats['collision_extra_checks'] += 1
+                stats['collision_extra_microseconds'] += elapsed
+                stats['collision_checks'] += 1
+                stats['collision_microseconds'] += elapsed
+
+        def valid(curve, connection_key):
+            check_deadline()
+            sample_type, sample_wings = net.aircraft_type, net.wings
+            stats['curve_sample_poses'] += len(curve.poses)
+            stats['curve_fixed_sample_poses'] += 1 + sum(
+                max(1, math.ceil(abs(segment.length) / net._sample_step_m))
+                for segment in curve.segments if abs(segment.length) > 1e-15)
+            footprints = []
+            clear = net._curve_ok(curve, obstacles, collision_stats=stats,
+                                  _footprints=footprints, _prepared_obstacles=prepared_obstacles)
+            if _edge_reach is not None and connection_key[2]:
+                # An edge is examined only up to its first blocked pose.
+                last = len(curve.poses)-1 if clear else min(len(footprints), len(curve.poses)-1)
+                origin = connection_key[0]
+                _edge_reach[0] = max(_edge_reach[0], math.hypot(origin.x-_edge_origin.x, origin.y-_edge_origin.y)
+                                     + curve.sample_distances_m[last])
+            if not clear:
+                if len(rejected_connections) >= 2048:
+                    rejected_connections.clear()
+                rejected_connections.add(connection_key)
+                return False
+            check_deadline()
+            if extra_clear is not None and not rear_clear(curve.poses):
+                return False
+            check_deadline()
+            if len(curve.poses) == 1:
+                return True
+            began = time.perf_counter()
+            try:
+                shapes = (footprints if sample_type is scene.aircraft_types[kind]
+                          and sample_wings == net.wings else None)
+                nearby = obstacles
+                if shapes:
+                    from shapely.geometry import box
+                    # A pose cleared in the open left no footprint; its bounds are still exact.
+                    bounds = [shape.bounds if shape is not None else net._footprint_bounds(pose)
+                              for shape, pose in zip(shapes, curve.poses)]
+                    outline = aircraft_polygon(net.aircraft_type, Pose(0., 0., 0.), form=net.wings)
+                    x0, y0, x1, y1 = outline.bounds
+                    center = ((x0+x1)*.5, (y0+y1)*.5)
+                    radius = math.hypot(*center) + max(
+                        math.hypot(x-center[0], y-center[1]) for x, y in outline.exterior.coords)
+                    angle = max(abs((b.heading_deg-a.heading_deg+180.) % 360.-180.) * math.pi / 180.
+                                for a, b in zip(curve.poses, curve.poses[1:]))
+                    padding = radius * (1 - math.cos(angle * .5)) + 1e-6
+                    envelope = (min(b[0] for b in bounds)-padding, min(b[1] for b in bounds)-padding,
+                                max(b[2] for b in bounds)+padding, max(b[3] for b in bounds)+padding)
+                    nearby = tuple(obstacle for obstacle, bound in zip(obstacles, prepared_obstacles.bounds)
+                                   if not (bound[2] < envelope[0] or bound[0] > envelope[2]
+                                           or bound[3] < envelope[1] or bound[1] > envelope[3]))
+                    if not nearby and net._allowed.covers(box(*envelope)):
+                        stats['sweep_aabb_certified'] += 1
+                        return True
+                    shapes = [shape if shape is not None else aircraft_polygon(net.aircraft_type, pose, form=net.wings)
+                              for shape, pose in zip(shapes, curve.poses)]
+                swept = _sweep(scene, kind, curve.poses, form=net.wings, margin=0.,
+                               _shapes=shapes, _cache=self.sweep_cache)
+                return net._allowed.covers(swept) and not any(obstacle.intersects(swept) for obstacle in nearby)
+            finally:
+                elapsed = round((time.perf_counter()-began)*1e6)
+                stats['collision_sweep_checks'] += 1
+                stats['collision_sweep_microseconds'] += elapsed
+                stats['collision_checks'] += 1
+                stats['collision_microseconds'] += elapsed
+
+        return valid, rear_clear
+
+    @staticmethod
+    def _nearest(node_x, node_y, node_heading, sample):
+        """Index of the node the search would extend toward ``sample``.
+
+        The heading term is at most .03*180, so a node farther than that from
+        the nearest one cannot take the original minimum.
+        """
+        sx, sy, sh = sample.x, sample.y, sample.heading_deg
+        spans = [math.hypot(x - sx, y - sy) for x, y in zip(node_x, node_y)]
+        bound = min(spans) + 5.4 + 1e-9
+        parent, best = 0, math.inf
+        for candidate, span in enumerate(spans):
+            if span <= bound:
+                key = span + .03*abs((node_heading[candidate]-sh+180)%360-180)
+                if key < best:
+                    parent, best = candidate, key
+        return parent
+
+    def pocket_blocked(self, start_pose, goal_pose, pocket, obstacles, prepared_obstacles, extra_clear):
+        """Whether a replayed small failed tree still cannot reach this goal.
+
+        Only the goal-biased samples of the seeded search depend on the goal, so
+        the tree is reproduced whenever each of those extensions still fails and
+        the aircraft near the start are unchanged. Its goal connections are then
+        checked again.
+        """
+        valid, _ = self._validator(obstacles, prepared_obstacles, extra_clear, lambda: None, set())
+        poses = (start_pose, *pocket['tips'])
+        node_x = [pose.x for pose in poses]
+        node_y = [pose.y for pose in poses]
+        node_heading = [pose.heading_deg for pose in poses]
+        growth, added, rejected = list(pocket.get('growth', ())), 1, set()
+        for index in range(0, self.iterations, 5):
+            while added < len(poses) and growth[added-1][0] < index:
+                added += 1
+            parent = self._nearest(node_x[:added], node_y[:added], node_heading[:added], goal_pose)
+            key = poses[parent], goal_pose, True
+            if key in rejected:
+                continue
+            try:
+                curve = self.network._connector(poses[parent], goal_pose, EXTENSION_METRES)
+            except ValueError as exc:
+                if str(exc) != 'no numerically valid Reeds-Shepp path':
+                    raise
+                curve = None
+            if curve is not None and curve.length_m > 1e-6 and valid(curve, key):
+                return False
+            rejected.add(key)
+        for pose in poses:
+            try:
+                curve = self.network._connector(pose, goal_pose)
+            except ValueError as exc:
+                if str(exc) != 'no numerically valid Reeds-Shepp path':
+                    raise
+                continue
+            if curve is not None and valid(curve, (pose, goal_pose, False)):
+                return False
+        return True
 
     def plan_between(self, start_pose, goal_pose, *, obstacles=(), guide=(), extra_clear=None, deadline=None,
                      _prepared_obstacles=None):
@@ -141,82 +231,41 @@ class CurveRRT:
         scene, kind = net.scenario, net.aircraft_type.name
         self.stats['calls'] += 1
         prepared_obstacles = _PreparedObstacleCache() if _prepared_obstacles is None else _prepared_obstacles
+        rejected_connections = set()
+        edge_reach = [0.]
+        valid, rear_clear = self._validator(obstacles, prepared_obstacles, extra_clear, check_deadline,
+                                            rejected_connections, edge_reach, start_pose)
 
-        def valid(curve, connection_key):
-            check_deadline()
-            sample_type, sample_wings = net.aircraft_type, net.wings
-            self.stats['curve_sample_poses'] += len(curve.poses)
-            self.stats['curve_fixed_sample_poses'] += 1 + sum(
-                max(1, math.ceil(abs(segment.length) / net._sample_step_m))
-                for segment in curve.segments if abs(segment.length) > 1e-15)
-            footprints = []
-            if not net._curve_ok(curve, obstacles, collision_stats=self.stats,
-                                 _footprints=footprints, _prepared_obstacles=prepared_obstacles):
-                if len(rejected_connections) >= 2048:
-                    rejected_connections.clear()
-                rejected_connections.add(connection_key)
-                return False
-            check_deadline()
-            if extra_clear is not None:
-                began = time.perf_counter()
-                try:
-                    clear = extra_clear(curve.poses)
-                finally:
-                    elapsed = round((time.perf_counter()-began)*1e6)
-                    self.stats['collision_extra_checks'] += 1
-                    self.stats['collision_extra_microseconds'] += elapsed
-                    self.stats['collision_checks'] += 1
-                    self.stats['collision_microseconds'] += elapsed
-                if not clear:
-                    return False
-                check_deadline()
-            if len(curve.poses) == 1:
-                return True
-            began = time.perf_counter()
-            try:
-                shapes = (footprints if sample_type is scene.aircraft_types[kind]
-                          and sample_wings == net.wings else None)
-                nearby = obstacles
-                if shapes:
-                    from shapely.geometry import box
-                    bounds = [shape.bounds for shape in shapes]
-                    outline = aircraft_polygon(net.aircraft_type, Pose(0., 0., 0.), form=net.wings)
-                    x0, y0, x1, y1 = outline.bounds
-                    center = ((x0+x1)*.5, (y0+y1)*.5)
-                    radius = math.hypot(*center) + max(
-                        math.hypot(x-center[0], y-center[1]) for x, y in outline.exterior.coords)
-                    angle = max(abs((b.heading_deg-a.heading_deg+180.) % 360.-180.) * math.pi / 180.
-                                for a, b in zip(curve.poses, curve.poses[1:]))
-                    padding = radius * (1 - math.cos(angle * .5)) + 1e-6
-                    envelope = (min(b[0] for b in bounds)-padding, min(b[1] for b in bounds)-padding,
-                                max(b[2] for b in bounds)+padding, max(b[3] for b in bounds)+padding)
-                    nearby = tuple(obstacle for obstacle, bound in zip(obstacles, prepared_obstacles.bounds)
-                                   if not (bound[2] < envelope[0] or bound[0] > envelope[2]
-                                           or bound[3] < envelope[1] or bound[1] > envelope[3]))
-                    if not nearby and net._allowed.covers(box(*envelope)):
-                        self.stats['sweep_aabb_certified'] += 1
-                        return True
-                swept = _sweep(scene, kind, curve.poses, form=net.wings, margin=0.,
-                               _shapes=shapes, _cache=self.sweep_cache)
-                return net._allowed.covers(swept) and not any(obstacle.intersects(swept) for obstacle in nearby)
-            finally:
-                elapsed = round((time.perf_counter()-began)*1e6)
-                self.stats['collision_sweep_checks'] += 1
-                self.stats['collision_sweep_microseconds'] += elapsed
-                self.stats['collision_checks'] += 1
-                self.stats['collision_microseconds'] += elapsed
+        # Every accepted curve contains both endpoints, so an endpoint that is
+        # blocked is the same UNKNOWN as an exhausted search, without the search.
+        check_deadline()
+        for endpoint in (start_pose, goal_pose):
+            if not net._curve_ok(net._zero_curve(endpoint), obstacles, collision_stats=self.stats,
+                                 _prepared_obstacles=prepared_obstacles):
+                self.stats['endpoint_blocked'] += 1
+                blocked = True
+                break
+            if extra_clear is not None and not rear_clear((endpoint,)):
+                self.stats['endpoint_rear_blocked'] += 1
+                blocked = True
+                break
+        else:
+            blocked = False
+        if blocked:
+            observation.update(outcome='iterations_exhausted', origin='endpoint_blocked',
+                               iterations_completed=0)
+            self.stats['failed'] += 1
+            return None
 
-        def curve_between(left, right):
+        def curve_between(left, right, truncate=None):
             check_deadline()
             try:
-                return net._connector(left, right)
+                return net._connector(left, right, truncate)
             except ValueError as exc:
                 if str(exc) != 'no numerically valid Reeds-Shepp path':
                     raise
                 self.stats['numerical_connector_rejections'] += 1
                 return None
-
-        rejected_connections = set()
 
         def connector(left, right, *, extension=False):
             check_deadline()
@@ -224,10 +273,9 @@ class CurveRRT:
             if key in rejected_connections:
                 self.stats['rejected_connection_hits'] += 1
                 return None
-            curve = curve_between(left, right)
-            if curve is not None and extension and curve.length_m > 7.:
-                curve = truncate_curve(curve, 7., step_m=net._sample_step_m,
-                                       adaptive_sampling=net.adaptive_sampling)
+            # An extension keeps only its first EXTENSION_METRES, so the connector
+            # never samples the rest of a longer curve.
+            curve = curve_between(left, right, EXTENSION_METRES if extension else None)
             if (curve is not None and (not extension or curve.length_m > 1e-6)
                     and valid(curve, key)):
                 return curve
@@ -257,12 +305,19 @@ class CurveRRT:
             return build((direct,), direct=True)
         self.stats['tree_searches'] += 1
         nodes = [(start_pose, None, None)]
+        depths = [0]
+        node_x, node_y, node_heading = [start_pose.x], [start_pose.y], [start_pose.heading_deg]
         rng = random.Random(self.seed)
         xmin, xmax = min(p[0] for p in scene.deck_polygon), max(p[0] for p in scene.deck_polygon)
         ymin, ymax = min(p[1] for p in scene.deck_polygon), max(p[1] for p in scene.deck_polygon)
 
         def extend(parent, edge):
-            nodes.append((edge.poses[-1], parent, edge))
+            tip = edge.poses[-1]
+            nodes.append((tip, parent, edge))
+            depths.append(depths[parent] + 1)
+            node_x.append(tip.x)
+            node_y.append(tip.y)
+            node_heading.append(tip.heading_deg)
             self.stats['nodes'] += 1
             return len(nodes) - 1
 
@@ -288,6 +343,7 @@ class CurveRRT:
                 if tail is not None:
                     return complete(parent, tail)
         hints = tuple(net.nodes.values())
+        growth = []
         for index in range(self.iterations):
             check_deadline()
             observation['iterations_started'] = index + 1
@@ -297,17 +353,22 @@ class CurveRRT:
                 sample = hints[index]
             else:
                 sample = Pose(rng.uniform(xmin, xmax), rng.uniform(ymin, ymax), rng.uniform(0, 360))
-            parent = min(range(len(nodes)), key=lambda k: math.hypot(nodes[k][0].x-sample.x, nodes[k][0].y-sample.y)
-                         + .03*abs((nodes[k][0].heading_deg-sample.heading_deg+180)%360-180))
+            parent = self._nearest(node_x, node_y, node_heading, sample)
             curve = connector(nodes[parent][0], sample, extension=True)
             if curve is None:
                 continue
             child = extend(parent, curve)
+            growth.append((index, nodes[child][0]))
             tail = connector(nodes[child][0], goal_pose)
             if tail is not None:
                 return complete(child, tail)
         observation.update(outcome='iterations_exhausted', origin='rrt_iterations',
                            iterations_completed=max(0, self.iterations))
+        # Each edge is checked only over EXTENSION_METRES, so a small tree is
+        # reproduced exactly whenever the aircraft around the start are unchanged.
+        if not guide and len(nodes) <= POCKET_NODES:
+            observation['root_pocket'] = dict(tips=[node[0] for node in nodes[1:]], depth=max(depths),
+                                              reach=edge_reach[0], growth=tuple(growth))
         self.stats['failed'] += 1
         return None
 
@@ -771,6 +832,8 @@ def solve_ppo_rrt_scenario(scene, *, scenario_path='<memory>', time_limit_second
     emit = progress or (lambda _: None)
     started = time.perf_counter()
     checkpoint = json.loads(files('deck_rl_v2').joinpath('ppo_rrt_policy.json').read_text(encoding='utf-8'))
+    import torch
+    from .ppo_policy import MaskedPPO
     policy = MaskedPPO(seed).eval()
     policy.load_state_dict({name: torch.tensor(values, dtype=tensor.dtype)
                             for name, tensor in policy.state_dict().items()

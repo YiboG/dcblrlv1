@@ -14,7 +14,7 @@ import pickle
 import time
 from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, is_dataclass, replace
 from functools import partial
 from itertools import product
 
@@ -23,15 +23,15 @@ from .batch_audit import _same_pose
 from .batch_rl import _earliest_calendar_slot, _within_availability_window
 from .batch_solver import GAP, _allocation, _networks, _recovery_handoff, _sweep
 from .clearance import build_clearance_report
-from .geometry import aircraft_polygon, island_polygon, deck_polygon
+from .geometry import aircraft_polygon, island_polygon, deck_polygon, tow_polygon
 from .ground_actions import (EngineAction, audit_ground_engine_states, audit_rear_sweeps,
                              centered_rear_parking_core, centered_rear_path_clear,
-                             declared_warm_sites, rear_clearance)
+                             declared_warm_sites, DEFAULT_REAR_DISTANCE_M, rear_clearance)
 from .mission import MissionPlan, PlannedMovement, WingTask, PlanBuildFailure, diagnostic_plan
 from .path_network import PathResult, build_takeoff_track, slot_node
 from .parking_heading import candidates as parking_poses, policy as parking_policy
 from .pipeline import ScenarioReport, audit_plan
-from .static_contract import (CONTRACT, OBJECTIVE, WINGS, prepare, transition_clear, metrics,
+from .static_contract import (CONTRACT, OBJECTIVE, PRECISION, WINGS, prepare, transition_clear, metrics,
                               candidate_objective_key, dynamic_launch_metrics, departure_order,
                               launch_waves as configured_launch_waves,
                               stand_levels, ordered_stands)
@@ -216,6 +216,70 @@ class LocalBudgetExpired(Exception):
         super().__init__(scope[1])
 
 
+# Values of these exact types are immutable and are shared as they are.
+_SHARED = (type(None), bool, int, float, complex, str, bytes, tuple, frozenset)
+
+
+def _detached(value):
+    """``value`` with every dict, list and set inside it copied; every other object shared.
+
+    A record that holds a copied container is rebuilt with it. Tuples and the
+    other records are kept as they are, so the poses and paths that make a
+    state large are never visited.
+    """
+    if type(value) in _SHARED:
+        return value
+    if isinstance(value, dict):
+        clone = defaultdict(value.default_factory) if isinstance(value, defaultdict) else {}
+        clone.update((key, item if type(item) in _SHARED else _detached(item)) for key, item in value.items())
+        return clone
+    if isinstance(value, list):
+        return [item if type(item) in _SHARED else _detached(item) for item in value]
+    if isinstance(value, set):
+        return set(value)
+    if is_dataclass(value) and not isinstance(value, type):
+        changed = {}
+        for item in fields(value):
+            current = getattr(value, item.name)
+            copied = current if type(current) in _SHARED else _detached(current)
+            if copied is not current:
+                changed[item.name] = copied
+        if not changed:
+            return value
+        clone = copy.copy(value)
+        for name, copied in changed.items():
+            object.__setattr__(clone, name, copied)
+        return clone
+    return value
+
+
+def _clone_state(state):
+    """Copy every container of a search state, wherever a record keeps one.
+
+    The search edits containers in place and replaces records, so a copy needs
+    its own dicts, lists and sets and can share everything else.
+    """
+    clone = copy.copy(state)
+    for name, value in vars(state).items():
+        setattr(clone, name, _detached(value))
+    return clone
+
+
+def _assert_detached(original, clone, path='state'):
+    """Verification aid: no mutable container is shared by a state and its copy."""
+    if isinstance(original, (dict, list, set)) and original is clone:
+        raise RuntimeError(f'{path}: container shared between a state and its copy')
+    if isinstance(original, dict):
+        for key, value in original.items():
+            _assert_detached(value, clone[key], f'{path}[{key!r}]')
+    elif isinstance(original, (list, tuple)):
+        for index, (left, right) in enumerate(zip(original, clone)):
+            _assert_detached(left, right, f'{path}[{index}]')
+    elif is_dataclass(original) and not isinstance(original, type):
+        for item in fields(original):
+            _assert_detached(getattr(original, item.name), getattr(clone, item.name), f'{path}.{item.name}')
+
+
 def _target_pose(scene, candidate):
     pose = scene.slot_by_id[candidate.target].pose
     return pose if candidate.heading_deg is None else replace(pose, heading_deg=candidate.heading_deg)
@@ -383,7 +447,8 @@ position/wing equality. Only already checked serial tow histories may differ.
          tuple(sorted(st.last_wing.items())),
          tuple((aid,tuple(sorted(j for j,end in row.task_ends.items() if end>st.clock)),st.busy[aid]>st.clock)
                for aid,row in sorted(st.rows.items())),
-         tuple((aid,st.last_wing.get(aid)==(form,_wing_progress(st,aid))) for aid,(p,form) in sorted(st.world.items()) if aid in st.positions))
+         tuple((aid,st.last_wing.get(aid)==(form,_wing_progress(st,aid))) for aid,(p,form) in sorted(st.world.items()) if aid in st.positions),
+         tuple(sorted(getattr(st,'anchor_cursor',{}).items())))
     ground=sum(m.duration_min for m in st.moves.values() if m.kind not in {'landing','launch'})
     cost=(st.clock,*[v for aid,v in sorted(st.busy.items())],
           *[free for rid,(p,free,speed) in sorted(st.tugs.items())],depth,len(st.wings),
@@ -433,7 +498,7 @@ class Incumbent:
 
 def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_policy=False,
           observer=None):
-    from .paper_ppo_rrt import CurveRRT
+    from .paper_ppo_rrt import CurveRRT, EXTENSION_METRES
     from .static_deck import (_cached_route_catalog, _with_packed_slots, restricted_region,
                              _buffered_outline, _topological,
                              _service_sites, _catalog_cache_identity, _unavailable_site_ids,
@@ -442,6 +507,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     from .static_branch import (Candidate, CANDIDATE_CONTRACT, CHECKPOINT_VERSION, SEARCH_CONTRACT,
                                 features, final_action_priority, heading_coverage_order,
                                 level_capacity_penalty, validate_order)
+    from deck_rl.domain import Pose
     entered = time.perf_counter()
     scene = prepare(scene)
     scorer = policy
@@ -459,9 +525,17 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     cache_stats = Counter()
     observations = CounterTiming(stats)
 
+    state_check = os.environ.get('STATIC_DECK_STATE_CHECK') == '1'
+
     @observations.timed('state_deepcopy')
     def copy_state(state):
-        return copy.deepcopy(state)
+        clone = _clone_state(state)
+        if state_check:
+            reference = copy.deepcopy(state)
+            _assert_detached(state, clone)
+            if vars(clone) != vars(reference):
+                raise RuntimeError('状态副本与深拷贝内容不一致')
+        return clone
 
     limits = dict(nodes=20000, depth=8*len(scene.fleet)+24, branch_cap=8,
                   recovery_sites=len(scene.slots), path_iterations=420,
@@ -574,7 +648,95 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         extra_relocation_ids = set()
     allow_extra_relocation = bool(extra_relocation_ids)
     if allow_extra_relocation and not self_taxi:
-        raise ValueError('额外调运只属于自行滑行流程')
+        # A towed aircraft leaves its cut pose by the ordinary tow to a support
+        # or warm-up stand, so it needs no special departure-phase relocation.
+        extra_relocation_ids = set()
+        allow_extra_relocation = False
+    # The original plan's remaining operations: a preferred order for the search.
+    serve_order_min, in_progress_ids, anchor_operations, anchor_warm_sites = {}, set(), (), {}
+    if dynamic_profile is not None:
+        raw_order = dynamic_profile.get('serve_order_min') or {}
+        if (not isinstance(raw_order, dict)
+                or any(key not in ids or isinstance(value, bool) or not isinstance(value, (int, float))
+                       or not math.isfinite(value) for key, value in raw_order.items())):
+            raise ValueError('dynamic_reschedule_v1.serve_order_min 必须是飞机到有限分钟数的对象')
+        serve_order_min = {str(aid): float(value) for aid, value in raw_order.items()}
+        raw_progress = dynamic_profile.get('in_progress_aircraft_ids') or []
+        if (not isinstance(raw_progress, list)
+                or any(value not in ids for value in raw_progress)
+                or len(raw_progress) != len(set(raw_progress))):
+            raise ValueError('dynamic_reschedule_v1.in_progress_aircraft_ids 必须是不重复的飞机 ID 数组')
+        in_progress_ids = set(raw_progress)
+        raw_operations = dynamic_profile.get('anchor_operations') or []
+        if not isinstance(raw_operations, list):
+            raise ValueError('dynamic_reschedule_v1.anchor_operations 必须是数组')
+        for row in raw_operations:
+            if (not isinstance(row, (list, tuple)) or len(row) != 4
+                    or row[1] not in {'move', 'wing', 'depart'}
+                    or isinstance(row[0], bool) or not isinstance(row[0], (int, float)) or not math.isfinite(row[0])
+                    or (row[1] == 'depart' and (row[2] is not None or row[3] is not None))
+                    or (row[1] != 'depart' and (row[2] not in ids or not isinstance(row[3], str)))):
+                raise ValueError('dynamic_reschedule_v1.anchor_operations 每项须为 [分钟, move|wing|depart, 飞机, 目标]')
+        anchor_operations = tuple((float(row[0]), row[1], row[2], row[3]) for row in raw_operations)
+        raw_final = dynamic_profile.get('final_sites') or {}
+        if (not isinstance(raw_final, dict)
+                or any(key not in ids or value not in scene.slot_by_id
+                       for key, value in raw_final.items())):
+            raise ValueError('dynamic_reschedule_v1.final_sites 必须是飞机到阵位 ID 的对象')
+        final_sites = {str(aid): str(value) for aid, value in raw_final.items()}
+        raw_warm = dynamic_profile.get('launch_warm_sites') or {}
+        if (not isinstance(raw_warm, dict)
+                or any(key not in ids or value not in scene.slot_by_id for key, value in raw_warm.items())):
+            raise ValueError('dynamic_reschedule_v1.launch_warm_sites 必须是待放飞飞机到阵位 ID 的对象')
+        anchor_warm_sites = {str(aid): str(value) for aid, value in raw_warm.items()}
+        raw_jobs = dynamic_profile.get('serve_jobs') or {}
+        anchor_jobs = {}
+        if not isinstance(raw_jobs, dict):
+            raise ValueError('dynamic_reschedule_v1.serve_jobs 必须是对象')
+        for key, rows in raw_jobs.items():
+            if (key not in scene.aircraft_by_id or not isinstance(rows, list)
+                    or any(not isinstance(row, (list, tuple)) or len(row) != 4
+                           or row[0] not in scene.aircraft_by_id[key].tasks
+                           or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                                  or not math.isfinite(value) for value in row[1:3])
+                           or not isinstance(row[3], (list, tuple))
+                           or any(not isinstance(value, str) for value in row[3]) for row in rows)):
+                raise ValueError('dynamic_reschedule_v1.serve_jobs 每项须为 [残余工序, 原开始分钟, 原结束分钟, [资源实例]]')
+            anchor_jobs[key] = [(row[0], float(row[1]), float(row[2]), tuple(row[3])) for row in rows]
+        raw_paths = dynamic_profile.get('anchor_paths') or []
+        anchor_paths = []
+        def _finite_triple(value):
+            return (isinstance(value, (list, tuple)) and len(value) == 3
+                    and all(not isinstance(item, bool) and isinstance(item, (int, float))
+                            and math.isfinite(item) for item in value))
+        if not isinstance(raw_paths, list):
+            raise ValueError('dynamic_reschedule_v1.anchor_paths 必须是数组')
+        for row in raw_paths:
+            if (not isinstance(row, (list, tuple)) or len(row) != 8
+                    or row[0] not in scene.aircraft_by_id or row[1] not in set(WINGS.values())
+                    or row[2] not in (0, 1)
+                    or not all(_finite_triple(value) for value in row[3:5])
+                    or not isinstance(row[5], (list, tuple)) or not all(_finite_triple(p) for p in row[5])
+                    or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                           or not math.isfinite(value) or value < 0 for value in row[6:8])):
+                raise ValueError('dynamic_reschedule_v1.anchor_paths 每项须为 [飞机, 翼态, 是否滑行, 起点位姿, 终点位姿, 位姿序列, 长度米, 时长分钟]')
+            anchor_paths.append((str(row[0]), row[1], bool(row[2]),
+                                 *(tuple(float(c) for c in row[index]) for index in (3, 4)),
+                                 tuple(tuple(float(c) for c in pose) for pose in row[5]),
+                                 float(row[6]), float(row[7])))
+    else:
+        anchor_jobs, anchor_paths, final_sites = {}, [], {}
+    anchored = bool(anchor_operations)
+    # The original plan's remaining moves and wing changes per aircraft, in its
+    # own order; the search consumes them one at a time.
+    anchor_queue = {}
+    for when, kind, aircraft, target in sorted(anchor_operations, key=lambda op: (op[0], op[1])):
+        if kind != 'depart':
+            anchor_queue.setdefault(aircraft, []).append((when, kind, target))
+    anchor_depart_min = math.inf
+    for when, kind, _aircraft, _target in anchor_operations:
+        if kind == 'depart':
+            anchor_depart_min = when
     order_index = {aid: index for index, aid in enumerate(sequence)}
     launch_sites = [s for s in scene.slots if s.id not in unavailable
                     and 'launch_staging' in s.roles
@@ -681,9 +843,46 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     deck, island = deck_polygon(scene), island_polygon(scene)
     planners = {}
     query_cache, dominance, conversion_cache = {}, defaultdict(list), {}
+    # A path the original plan already found is offered for the same query.  It
+    # carries no obstacle set, so it is only ever used after
+    # revalidate_dominant_path has checked it against the current world.  The
+    # plan's own endpoint poses carry rounding noise, so its queries are keyed
+    # by poses rounded to a micrometre.
+    from deck_rl.domain import Pose
+    def plan_key(aid, form, forward, start, end):
+        key = (scene.aircraft_type(aid), form,
+               *(tuple(round(c, 6) for c in (p.x, p.y, p.heading_deg)) for p in (start, end)), ())
+        return key + ('taxi_forward',) if forward else key
+    for aid, form, forward, _start, end, poses, length, duration in anchor_paths:
+        dominance[plan_key(aid, form, forward, Pose(*poses[0]), Pose(*end))].append((frozenset(), PathResult(
+            ('pose:start', 'pose:goal'), tuple(Pose(*pose) for pose in poses), length, duration)))
+    plan_routes = bool(anchor_paths)
+    # Aircraft whose original operation has failed somewhere in the search.
+    anchor_failures = set()
     obstacle_sets = {}
     state_labels = {}
     candidate_audits = set()
+    # A tree edge is checked only over its first EXTENSION_METRES.  A planner
+    # failure whose tree never left the start therefore depends on nothing
+    # farther than one edge, one body and the protected rear zone from the
+    # start pose; the same seeded query fails the same way whenever every
+    # aircraft inside that reach is still there.
+    def body_reach(definition, form):
+        minx, miny, maxx, maxy = aircraft_polygon(definition, Pose(0., 0., 0.), form=form).bounds
+        return math.hypot(.5*(minx+maxx), .5*(miny+maxy)) + .5*math.hypot(maxx-minx, maxy-miny)
+
+    body = max(body_reach(kind, form) for kind in scene.aircraft_types.values() for form in ('folded', 'unfolded'))
+    # An attached tractor outline is checked against the same obstacles.
+    for network in (*taxi.values(), *tow.values()):
+        if network.tow_radius_m > 0.:
+            for kind in scene.aircraft_types.values():
+                minx, miny, maxx, maxy = tow_polygon(kind, Pose(0., 0., 0.), network.tow_radius_m, network.tow_shape).bounds
+                body = max(body, math.hypot(.5*(minx+maxx), .5*(miny+maxy)) + .5*math.hypot(maxx-minx, maxy-miny))
+    rear = max(math.hypot(DEFAULT_REAR_DISTANCE_M, kind.outline_width_for('folded')*.5)
+               for kind in scene.aircraft_types.values())
+    edge_margin = EXTENSION_METRES + body + scene.clearance_m + 1.15
+    pocket_reach = {False: edge_margin + body, True: edge_margin + max(body, rear)}
+    start_pockets = defaultdict(list)
     probe_mode = False
     hints = {}
     for key,(incoming,outgoing) in catalog.items():
@@ -980,6 +1179,14 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             cache_stats['query_hits'] += 1
             if request: diagnostics.consumed(request,query_cache[key],'cache',task=diagnostics.sources.get(key))
             return query_cache[key]
+        if plan_routes and not guide and path_observation is None:
+            plan = plan_key(aid, form, forward, start, end)
+            if dominance.get(plan):
+                answer = revalidate_dominant_path((plan, obs), aid, start, end, world, form, forward)
+                if answer is not None:
+                    cache_stats['original_plan_path_reused'] += 1
+                    if request: diagnostics.consumed(request, answer, 'original_plan_path')
+                    return answer
         if forward and aid not in world:
             # The arriving aircraft must end at this parking pose in this world.
             # A blocked interior rules out every approach; boundary cases go to RRT.
@@ -1100,6 +1307,29 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 if request: diagnostics.consumed(request,None,'precheck',reason='precheck_disconnected')
                 check()
                 return None
+        extra_clear = (lambda poses: engine_path_clear(aid, poses, world)) if forward else None
+
+        def near_world(reach):
+            return frozenset((other, pose, other_form) for other, (pose, other_form) in world.items()
+                             if other != aid and math.hypot(pose.x-start.x, pose.y-start.y) <= reach)
+
+        replayable = not guide and path_observation is None and not probe_mode
+        pockets = start_pockets[planner_key, pose_key(start)]
+        if replayable:
+            for entry in pockets:
+                if entry['near'] != near_world(entry['reach']):
+                    continue
+                if planners[planner_key].pocket_blocked(start, end, entry, shapes, prepared, extra_clear):
+                    cache_stats['start_pocket_memo_hits'] += 1
+                    cache_stats.update(_query_observation_counts(dict(
+                        outcome='iterations_exhausted', origin='start_pocket_memo')))
+                    remember_attempt(identity, allowance, dict(outcome='iterations_exhausted'))
+                    if request: diagnostics.consumed(request, None, 'start_pocket_memo', reason='iterations_exhausted')
+                    check()
+                    cache_stats['query_unknown'] += 1
+                    return None
+                # Same neighbourhood but a goal connection now passes: plan normally.
+                break
         planners[planner_key].last_query_observation = None
         planners[planner_key].observation_global_deadline = deadline
         before = time.perf_counter()
@@ -1112,8 +1342,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         try:
             try:
                 answer = planners[planner_key].plan_between(start,end,obstacles=shapes,guide=guide,
-                    extra_clear=(lambda poses: engine_path_clear(aid, poses, world)) if forward else None,
-                    deadline=until, _prepared_obstacles=prepared)
+                    extra_clear=extra_clear, deadline=until, _prepared_obstacles=prepared)
             finally:
                 planner_ended = time.perf_counter()
         except TimeoutError:
@@ -1148,8 +1377,16 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 cache_stats['precheck_violations'] += 1
                 emit('[precheck-VIOLATION] '+aid)
         if answer is None:
-            remember_attempt(identity,actual_allowance,getattr(planners[planner_key], 'last_query_observation', None))
+            observation = getattr(planners[planner_key], 'last_query_observation', None) or {}
+            remember_attempt(identity,actual_allowance,observation)
             cache_stats['query_unknown'] += 1
+            pocket = observation.get('root_pocket')
+            if (replayable and pocket and len(pockets) < 64):
+                # The planner reports how far from the start any edge pose it examined
+                # lies; one edge, one body and the protected rear zone are the margin.
+                reach = pocket.get('reach', EXTENSION_METRES*pocket['depth']) + pocket_reach[forward] - EXTENSION_METRES
+                pockets.append(dict(near=near_world(reach), reach=reach, tips=tuple(pocket['tips']),
+                                    growth=tuple(pocket.get('growth', ())), depth=pocket['depth']))
         # Attempts are generation-bound UNKNOWN; other layouts/allowances may retry.
         return answer
 
@@ -1224,7 +1461,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             free = max(free, st.t1)
         if travel>1e-9:
             st.mobile.append(dict(resourceID=rid,kind='empty',startMin=free,endMin=free+travel,
-                                  poses=[list(pose_key(position)),list(pose_key(target_nose))]))
+                                  poses=(pose_key(position),pose_key(target_nose))))
         end = begin+result.duration_min
         key = f'{kind}:{aid}' if kind in {'recovery','launch_tow'} else f'{kind}:{len(st.moves)}:{aid}'
         st.moves[key] = PlannedMovement(aid,kind,begin,end,result.poses,
@@ -1232,14 +1469,14 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             (source_id,target_id),None,form,'tow_reversible',False,rid)
         attached = [nose(aid,p) for p in result.poses]
         st.mobile.append(dict(resourceID=rid,kind='tow',aircraftID=aid,startMin=begin,endMin=end,
-                              poses=[list(pose_key(p)) for p in attached]))
+                              poses=tuple(pose_key(p) for p in attached)))
         st.attachments.append(dict(resource_id=rid,aircraft_id=aid,start_min=begin,end_min=end))
         st.tugs[rid] = attached[-1],end,speed
         st.clock = end+max(GAP,float(scene.metadata['layout_input']['stage_intervals_min'].get('transport',0.)))
         return begin,end
 
     @observations.timed('wing_change')
-    def change(st, aid, to_form):
+    def change(st, aid, to_form, *, after_job=False, at=None):
         site = scene.slot_by_id[st.positions[aid]]
         current = st.world[aid][1]
         if current == to_form:
@@ -1251,7 +1488,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         if len(st.wings)>=limits['wing_operations']:
             stats['wing_limit'] += 1
             return False
-        begin = max(st.clock,st.busy.get(aid,0.))
+        # Between two jobs of one aircraft the change follows the first job
+        # itself, not the minute the search happens to schedule the aircraft.
+        begin = st.busy.get(aid,0.) if after_job else max(st.clock,st.busy.get(aid,0.))
+        if at is not None:
+            begin = max(begin,at)
+        now = begin<=st.clock+1e-9
         progress = _wing_progress(st,aid)
         if st.last_wing.get(aid)==(current,progress):
             stats['reverse_pruned'] += 1
@@ -1287,7 +1529,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         for key in mutex_keys:
             st.mutex[key].append((begin,end))
         st.world[aid] = actual_pose,to_form
-        st.clock,st.busy[aid] = end+GAP,end
+        if after_job and not now:
+            # Scheduled ahead, the change only occupies the aircraft.
+            st.busy[aid] = end
+        else:
+            st.clock,st.busy[aid] = (max(st.clock,end+GAP) if after_job else end+GAP),end
         st.last_wing[aid] = to_form,progress
         return True
 
@@ -1296,15 +1542,40 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         site_id = st.positions[aid]
         plane = scene.aircraft_by_id[aid]
         starts,ends,chosen = {},{},{}
-        busy = max(st.t1,st.busy[aid],st.clock)
-        for job in _topological(plane,rules):
+        replay = anchor_jobs.get(aid) if anchored else None
+        under_way = aid in in_progress_ids
+
+        def original_slot(row, busy, duration, groups, keys, calendars):
+            # The original plan's minute and resource instances for one job,
+            # when everything the solver checks still admits them.
+            _job, start, _end, resources = row
+            # Work under way at the cut continues from the cut.
+            first = max(float(start), origin) if under_way and start < origin else float(start)
+            if first < busy - 1e-9 or resources not in set(product(*groups) if groups else [()]):
+                return None
+            if (_earliest_calendar_slot(calendars, resources + tuple(keys) + ('@site',), first, duration)
+                    > first + 1e-9):
+                return None
+            allowed = _within_availability_window(scene, aid, first, duration, site_id=site_id)
+            return None if allowed is None or allowed > first + 1e-9 else (first, resources)
+
+        # Work under way at the cut continues from the cut, whatever the search
+        # has scheduled since.
+        busy = (max(st.t1,st.busy[aid]) if under_way
+                else max(st.t1,st.busy[aid],st.clock))
+        order = [row[0] for row in replay] if replay is not None else _topological(plane,rules)
+        exact = replay is not None
+        for position, job in enumerate(order):
             check()
             required = scene.metadata['static_task_wing_requirements'].get(job,'either')
             if required!='either' and st.world[aid][1]!=required:
+                when = next_anchor_wing(st,aid,required) if anchored else None
                 st.busy[aid]=busy
-                if not change(st,aid,required):
+                if not change(st,aid,required,after_job=anchored,at=when):
                     return False
-                busy = max(busy,st.clock)
+                if when is not None:
+                    consume_anchor_operation(st,aid,'wing',required)
+                busy = max(busy,st.busy[aid]+GAP if anchored else st.clock)
             duration = rules.duration(job,plane)
             groups = rules.resources_for(job,site_id)
             keys = [f'@mutex:{i}' for i,pair in enumerate(spec.get('global_mutex',())) if job in pair]
@@ -1313,22 +1584,31 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             calendars.update(st.mutex)
             calendars['@site'] = st.sites[site_id]
             pick = None
-            for resources in product(*groups) if groups else [()]:
-                if len(set(resources))!=len(resources):
-                    continue
-                first = busy
-                while True:
-                    check()
-                    first = _earliest_calendar_slot(calendars,tuple(resources)+tuple(keys)+('@site',),first,duration)
-                    allowed = _within_availability_window(scene,aid,first,duration,site_id=site_id)
-                    if allowed is None:
-                        first=math.inf
-                        break
-                    if allowed<=first+1e-9:
-                        break
-                    first=allowed
-                if pick is None or first<pick[0]:
-                    pick = first,resources
+            if exact:
+                pick = original_slot(replay[position], busy, duration, groups, keys, calendars)
+                if pick is None:
+                    # From this job on the aircraft is scheduled afresh; the
+                    # jobs before it keep the original plan.
+                    stats['original_job_released'] += 1
+                    exact = False
+                    st.anchor_broken = {*getattr(st, 'anchor_broken', ()), aid}
+            if pick is None:
+                for resources in product(*groups) if groups else [()]:
+                    if len(set(resources))!=len(resources):
+                        continue
+                    first = busy
+                    while True:
+                        check()
+                        first = _earliest_calendar_slot(calendars,tuple(resources)+tuple(keys)+('@site',),first,duration)
+                        allowed = _within_availability_window(scene,aid,first,duration,site_id=site_id)
+                        if allowed is None:
+                            first=math.inf
+                            break
+                        if allowed<=first+1e-9:
+                            break
+                        first=allowed
+                    if pick is None or first<pick[0]:
+                        pick = first,resources
             if pick is None or not math.isfinite(pick[0]):
                 return False
             first,resources=pick
@@ -1446,6 +1726,33 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             stats['certification_deadline_interruptions'] += 1
             raise BudgetExpired()
 
+    def pooled_audit(function, args):
+        """Evaluate one read-only certification audit on every pool worker.
+
+        Returns one result per shard, or ``None`` to keep the audit in this
+        process. The deadline stays enforced while the main thread waits.
+        """
+        if pool is None or pool_workers < 2:
+            return None
+        import multiprocessing
+        try:
+            tasks = [pool.apply_async(function, (*args, shard, pool_workers)) for shard in range(pool_workers)]
+            parts = []
+            for task in tasks:
+                while True:
+                    try:
+                        parts.append(task.get(timeout=0.05))
+                        break
+                    except multiprocessing.TimeoutError:
+                        check_certification_budget()
+            return parts
+        except BudgetExpired:
+            raise
+        except Exception:
+            # A worker that could not run the shard says nothing about the plan.
+            stats['audit_parallel_fallbacks'] += 1
+            return None
+
     @timed('certification')
     def certify(st, launch_site):
         if time.perf_counter() >= deadline:
@@ -1496,9 +1803,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             explicit_waits=getattr(st,'waits',[]),
             ground_engine_events=st.events,tow_attachments=st.attachments,static_curve_rrt=dict(stats),
             ground_engine_arrangements=st.launch_arrangements)
+        # Tractor poses are immutable tuples while a state is copied; a plan keeps lists.
         plan=MissionPlan(scene,allocation,allocation,st.moves,finish,True,(),1,time.perf_counter()-started,
                          takeoff_tracks=tracks,takeoff_roll_fraction=fractions,wing_tasks=tuple(st.wings),
-                         mobile_tracks=st.mobile,batch_context=context)
+                         mobile_tracks=[dict(item,poses=[list(pose) for pose in item['poses']]) for item in st.mobile],
+                         batch_context=context)
         plan.batch_context['optimization_metrics']=metrics(plan)
         dynamic_metrics = dynamic_launch_metrics(plan)
         if dynamic_metrics is not None:
@@ -1518,10 +1827,11 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             return
         candidate_audits.add(signature)
         from .batch_audit import _SweepAuditReuse
-        sweep_audit=_SweepAuditReuse(check_budget=check_certification_budget)
+        sweep_audit=_SweepAuditReuse(check_budget=check_certification_budget, executor=pooled_audit)
         before=time.perf_counter()
         with phase('certification.audit_plan'):
-            audit=audit_plan(scene,plan,_sweep_audit=sweep_audit,_check_budget=check_certification_budget)
+            audit=audit_plan(scene,plan,_sweep_audit=sweep_audit,_check_budget=check_certification_budget,
+                             _executor=pooled_audit)
         if time.perf_counter()>=deadline:
             stats['certification_overrun_microseconds']+=round((time.perf_counter()-deadline)*1e6)
             raise BudgetExpired()
@@ -1537,7 +1847,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             engine=audit_ground_engine_states(plan,{aid:tuple(EngineAction(**e) for e in es) for aid,es in st.events.items()})
         with phase('certification.rear_sweeps'):
             rear=audit_rear_sweeps(plan,engine['protected_windows'],
-                rear_zone=partial(rear_clearance,from_center=True),_check_budget=check_certification_budget)
+                rear_zone=partial(rear_clearance,from_center=True),_check_budget=check_certification_budget,
+                _executor=pooled_audit)
         plan.batch_context.update(ground_engine_audit=engine,rear_clearance_audit=rear)
         from .basedata_audit import (audit_support_jobs, audit_site_occupancy,
                                      audit_recovery_intervals, audit_stage_intervals)
@@ -1570,6 +1881,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             if observer is not None and not probe_mode:
                 observer.certified(dict(trace=list(st.trace),metrics=metrics(plan),
                     seconds=time.perf_counter()-search_started))
+            if anchored and incumbent.key == (0, 0):
+                # No launch can be earlier than its original time and later is
+                # forbidden, so zero advance is the optimum of the first layer.
+                raise _ZeroAdvance('original_launch_times_kept')
         return True
 
     def departures(st, selected=None):
@@ -1659,7 +1974,9 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 else:
                     available = [site for site in warm_sites if site.id not in occupied
                                  and scene.aircraft_type(aid).name in site.supported_types]
-                available.sort(key=lambda site:(math.hypot(p.x-site.pose.x,p.y-site.pose.y)
+                original_warm = anchor_warm_sites.get(aid)
+                available.sort(key=lambda site:(site.id != original_warm,
+                               math.hypot(p.x-site.pose.x,p.y-site.pose.y)
                                +math.hypot(site.pose.x-runway.entry_pose.x,site.pose.y-runway.entry_pose.y),site.id))
                 if not available:
                     stats['departure_skip:no_warm_site'] += 1
@@ -1726,6 +2043,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                     warm_end = warm_begin+warm_len
                     candidate.events[aid].append(asdict(EngineAction('warmup',warm_begin,warm_end,warm_site.id)))
                     taxi_end = warm_end+taxi_result.duration_min
+                    bound = dynamic_bounds.get(aid)
+                    if bound is not None and taxi_end > bound + 1/PRECISION:
+                        # This launch already misses its original time, and the
+                        # later ones only follow it; nothing can repair the suffix.
+                        stats['departure_bound_prunes'] += 1
+                        continue
                     candidate.moves[f'launch:{aid}'] = PlannedMovement(aid,'launch',warm_end,taxi_end,
                         taxi_result.poses,taxi_result.length_m,(slot_node(warm_site.id),'runway:'+runway.id),
                         runway.id,'unfolded','taxi_forward',True)
@@ -1759,6 +2082,8 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
 
     placement_geometry = {}
     placement_bounds = {}
+    # Other aircraft footprints seen by one aircraft of one world, keyed by the world's content.
+    others_by_world = {}
 
     def outline_bounds(kind, pose, form, shape):
         key = kind, pose, form
@@ -1768,13 +2093,22 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
 
     @observations.iterate('placements')
     def placements(st, aid, site, kind, form, start, restricted):
-        others = []
-        for other_aid, (other_pose, other_form) in st.world.items():
-            if other_aid == aid:
-                continue
-            other_kind = scene.aircraft_type(other_aid).name
-            other = _buffered_outline(scene, other_kind, other_pose, other_form, 0., stats=cache_stats)
-            others.append((other, outline_bounds(other_kind, other_pose, other_form, other)))
+        world_key = frozenset(st.world.items())
+        by_aircraft = others_by_world.get(world_key)
+        if by_aircraft is None:
+            if len(others_by_world) >= 256:
+                others_by_world.clear()
+            by_aircraft = others_by_world[world_key] = {}
+        others = by_aircraft.get(aid)
+        if others is None:
+            others = []
+            for other_aid, (other_pose, other_form) in st.world.items():
+                if other_aid == aid:
+                    continue
+                other_kind = scene.aircraft_type(other_aid).name
+                other = _buffered_outline(scene, other_kind, other_pose, other_form, 0., stats=cache_stats)
+                others.append((other, outline_bounds(other_kind, other_pose, other_form, other)))
+            by_aircraft[aid] = others
         definition = scene.aircraft_type(aid)
         poses = (site.pose,) if self_taxi and site.id in warm_ids else poses_by_site[site.id]
         for pose in poses:
@@ -1865,10 +2199,65 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                 result.append(Candidate('depart'))
         events=[end for row in st.rows.values() for end in row.task_ends.values() if end>st.clock+1e-7]
         events += [end for end in st.busy.values() if end>st.clock+1e-7]
-        if events:
+        def anchor_when(c):
+            # The minute the original plan performed this operation; inf when it did not.
+            if c.kind=='serve':
+                return serve_order_min.get(c.aircraft,math.inf)
+            if c.kind in {'transfer','aside','fold','unfold'}:
+                operation=next_anchor(st,c.aircraft)
+                if operation:
+                    when,kind,target=operation
+                    if (target==c.target if kind=='move' else target==c.to_form):
+                        return when
+            if c.kind=='depart':
+                return anchor_depart_min
+            return math.inf
+        broken, freeing = set(), set()
+        def repair_rank(c):
+            # 0: an affected aircraft moves where it can be served, or is served;
+            # 1: another aircraft leaves a stand such an aircraft needs;
+            # 2: a serviced aircraft returns to the stand the original plan keeps it on.
+            if c.kind in {'transfer','serve'}:
+                if c.aircraft in broken and anchor_when(c)==math.inf:
+                    return 0
+                return None
+            if c.kind!='aside':
+                return None
+            here = st.positions.get(c.aircraft)
+            if c.target==here:
+                return None
+            if c.aircraft in broken:
+                return None
+            if here in freeing:
+                return 1
+            # Only an aircraft the search itself moved off the original plan
+            # is sent back; the original plan's own moves keep their minute.
+            return 2 if (c.aircraft in getattr(st,'anchor_off',()) and final_sites.get(c.aircraft)==c.target) else None
+        def due(c):
+            # The original minute of an anchored operation; for a repair the
+            # first minute its aircraft is free; otherwise never.
+            when=anchor_when(c)
+            if when<math.inf or repair_rank(c) is None:
+                return when
+            return max(st.clock,st.busy.get(c.aircraft,st.clock))
+        if anchored:
+            # An aircraft that still has work but can no longer be served where
+            # the original plan keeps it, or whose original operation has failed.
+            broken = anchor_failures | set(getattr(st,'anchor_broken',()))
+            broken.update(aid for aid in ids if anchor_jobs.get(aid) and aid not in st.served
+                          and st.positions.get(aid) not in supports[aid])
+            # The stands such an unserviced aircraft could use.
+            freeing = set().union(*(supports[aid] for aid in broken if aid not in st.served))
+            # Nothing runs before its own minute; the search waits for the next
+            # one instead of guessing.
+            upcoming=[due(c) for c in result if st.clock+1e-7<due(c)<math.inf]
+            moments=([min(events)+GAP] if events else [])+upcoming
+            if moments and min(moments)>st.clock:
+                result.append(Candidate('wait',estimated_min=min(moments)-st.clock))
+        elif events:
             result.append(Candidate('wait',estimated_min=min(events)+GAP-st.clock))
         def priority(c):
-            if c.kind=='wait':return (1 if len(st.served)==len(ids) else 5,'',c.estimated_min,'')
+            if c.kind=='wait':return (1 if len(st.served)==len(ids) else 5,'',0.,'')
             if c.kind=='depart':return (-1,'',0.,c.target)
             site=scene.slot_by_id[c.target]
             if c.kind=='recover':return (0,level_inversions(st,c.aircraft,c.target),site.id not in supports[c.aircraft],c.estimated_min,c.target)
@@ -1880,7 +2269,48 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
                       and len(st.served)<len(ids))
             rank=1 if c.kind=='transfer' else 2 if c.kind=='aside' and blocking else 3 if c.kind in {'fold','unfold'} else 4
             return (rank,level_inversions(st,c.aircraft,c.target),c.aircraft,c.estimated_min,c.target)
-        return sorted(result,key=priority)
+        if not anchored:
+            return sorted(result,key=priority)
+        def anchored_priority(c):
+            # Due original operations, then repairs that can start now, then the
+            # wait, then everything with a minute of its own in time order, then
+            # the rest.  The kind keeps unlike priority tuples from being compared.
+            when, rank = due(c), repair_rank(c)
+            kind = {'serve':0,'transfer':1,'aside':2,'fold':3,'unfold':3,'depart':4}.get(c.kind,5)
+            if c.kind=='wait':
+                return (2,st.clock+c.estimated_min,0,0,'',0.,'')
+            if when<=st.clock+1e-7:
+                if rank is None or anchor_when(c)<math.inf:
+                    return (0,when,0,kind,*priority(c))
+                return (1,rank,0,kind,*priority(c))
+            if when==math.inf:
+                return (4,0.,0,kind,*priority(c))
+            return (3,when,-1 if rank is None else rank,kind,*priority(c))
+        return sorted(result,key=anchored_priority)
+
+    def next_anchor(st, aircraft):
+        # The original plan's next operation of this aircraft that the search
+        # has not done yet: [minute, move|wing, target].
+        queue = anchor_queue.get(aircraft)
+        if queue:
+            index = getattr(st,'anchor_cursor',{}).get(aircraft,0)
+            if index < len(queue):
+                return queue[index]
+        return None
+
+    def next_anchor_wing(st, aircraft, to_form):
+        # The minute of this aircraft's next wing change in the original plan,
+        # when that change is this one.
+        operation = next_anchor(st, aircraft)
+        if operation and operation[1]=='wing' and operation[2]==to_form:
+            return operation[0]
+        return None
+
+    def consume_anchor(st, aircraft, kind, target):
+        # The original plan's next operation of this aircraft has just been done.
+        operation = next_anchor(st, aircraft)
+        if anchored and operation and operation[1]==kind and operation[2]==target:
+            st.anchor_cursor = {**st.anchor_cursor, aircraft: getattr(st,'anchor_cursor',{}).get(aircraft,0)+1}
 
     def execute(st,c,depth):
         aid=c.aircraft
@@ -1891,7 +2321,13 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         if c.kind=='depart':
             return False if departures(st,scene.slot_by_id.get(c.target)) else None
         if c.kind in {'fold','unfold'}:
-            return st if change(st,aid,c.to_form) else None
+            original = next_anchor_wing(st,aid,c.to_form) if anchored else None
+            if not change(st,aid,c.to_form,at=original):
+                if original is not None:
+                    anchor_failures.add(aid)
+                return None
+            consume_anchor(st,aid,'wing',c.to_form)
+            return st
         if c.kind=='serve':
             return st if serve(st,aid) else None
         site=scene.slot_by_id[c.target]
@@ -1927,13 +2363,23 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             return st
         p,form=st.world[aid]
         result=route(aid,p,target_pose,st.world,form)
-        if result is None:return None
+        if result is None:
+            if anchored and c.kind in {'transfer','aside'}:
+                operation = next_anchor(st,aid)
+                if operation and operation[1]=='move' and operation[2]==c.target:
+                    anchor_failures.add(aid)
+            return None
         desired=max(st.clock,st.busy[aid])
         if region is not None and (st.release is None or desired<st.release-1e-7) and _sweep(scene,scene.aircraft_type(aid).name,result.poses,form=form,margin=0.).intersects(region):
             stats['restricted_transfer_rejections']+=1
             return None
         _,end=dispatch(st,aid,result,desired,'relocate' if aid not in st.served else 'relocate_step',slot_node(st.positions[aid]),slot_node(site.id),form)
         st.positions[aid]=site.id;st.world[aid]=result.poses[-1],form;st.busy[aid]=end+1.
+        if anchored:
+            operation = next_anchor(st,aid)
+            if not (operation and operation[1]=='move' and operation[2]==c.target):
+                st.anchor_off = {*getattr(st,'anchor_off',()),aid}
+        consume_anchor(st,aid,'move',c.target)
         return st
 
     @observations.timed('state_identity')
@@ -2126,7 +2572,13 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             emit(f'搜索进度：节点 {stats["search_nodes"]}，回收 {st.recovered}/{len(ids)}，保障 {len(st.served)}/{len(ids)}，认证解 {incumbent.report is not None}')
         if stats['search_nodes']>limits['nodes']:raise BudgetExpired('node_limit')
         if depth>=limits['depth']:
-            stats['depth_limit']+=1;return
+            stats['depth_limit']+=1
+            return
+        if dynamic_bounds and st.clock > min(dynamic_bounds.values()) + 1/PRECISION:
+            # No launch can start before the clock, so the aircraft with the
+            # earliest bound can no longer be on time, nor can any later one.
+            stats['launch_bound_pruned']+=1
+            return
         stats['max_recovered']=max(stats['max_recovered'],st.recovered)
         if st.recovered==len(fleet) and _dominated(st,state_labels,depth):
             stats['state_dominance_pruned']+=1;return
@@ -2161,6 +2613,12 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
         finished(event,admitted,{aid:len(sites) for aid,sites in per_owner.items()})
 
     initial=SearchState(clock=origin)
+    if anchored:
+        # How many of each aircraft's original operations the search has consumed,
+        # and which aircraft can no longer follow the original job schedule.
+        initial.anchor_cursor = {}
+        initial.anchor_broken = set()
+        initial.anchor_off = set()
     for a in scene.deck_aircraft:
         initial.world[a.id]=scene.slot_by_id[a.slot_id].pose,a.wings
     if initial_fleet:
@@ -2169,7 +2627,7 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
             initial.t1 = initial.release = origin
         for aircraft in initial_fleet:
             slot_id = aircraft.initial_slot
-            initial.world[aircraft.id] = scene.slot_by_id[slot_id].pose, aircraft.initial_wings
+            initial.world[aircraft.id] = scene.initial_pose(aircraft), aircraft.initial_wings
             initial.positions[aircraft.id] = slot_id
             initial.parking[aircraft.id] = slot_id
             initial.rows[aircraft.id] = AircraftSchedule(
@@ -2231,6 +2689,10 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
 
 
     class _ConstructionExhausted(Exception):
+        pass
+
+
+    class _ZeroAdvance(Exception):
         pass
 
 
@@ -3005,16 +3467,24 @@ def solve(scene, policy, source, started, budget, seed, emit, *, require_branch_
     reason='finite_search_exhausted'
     with observations.activate(), phase('solver.search'):
         try:
-            if construct_mode!='off':
-                construct(initial)
-            if not (construct_mode in {'only','improve'} and incumbent.report is not None):
-                search(initial)
+            if anchored:
+                # The original plan's own order is tried first, without the
+                # layout heuristics that a search from recovery relies on.
+                try:
+                    search(initial)
+                except _ZeroAdvance as done:
+                    reason = str(done)
+            else:
+                if construct_mode!='off':
+                    construct(initial)
+                if not (construct_mode in {'only','improve'} and incumbent.report is not None):
+                    search(initial)
         except BudgetExpired as error:
             reason=str(error) or 'wall_clock_budget'
             construct_reason[0]=reason
             if diagnostics: diagnostics.write('search_stop',reason=reason)
         else:
-            if construct_mode in {'only','improve'} and incumbent.report is not None:
+            if not anchored and construct_mode in {'only','improve'} and incumbent.report is not None:
                 reason=construct_reason[0]
         finally:
             cleanup_started = time.perf_counter()

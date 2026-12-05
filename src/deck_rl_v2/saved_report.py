@@ -130,11 +130,14 @@ def _schedule(raw: dict) -> AircraftSchedule:
 
 
 @timed('saved.load')
-def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False, _sweep_audit=None) -> ScenarioReport:
+def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False, _sweep_audit=None,
+                      _executor=None) -> ScenarioReport:
     """Restore real movement samples and *actual* schedule from a saved bundle.
 
     A geometric pass is not upgraded to a full BaseData resource pass. Vehicle
     limitations remain in metadata and the original attempt document.
+    ``_executor(function, args)`` lets worker processes evaluate the reload
+    audits as shards, exactly as the solver's own certification does.
     """
     if _sweep_audit is not None:
         _sweep_audit.reset()  # Every independent deserialize must earn a new sweep result.
@@ -249,7 +252,7 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False, _sweep
             current = audit_staged_plan(plan)
         else:
             from .batch_audit import audit_batch_plan
-            current = audit_batch_plan(plan, _sweep_audit=_sweep_audit)
+            current = audit_batch_plan(plan, _sweep_audit=_sweep_audit, _executor=_executor)
         if current['status'] != 'PASS':
             raise SavedReportError('保存批次未通过当前整批执行检查：' + '；'.join(current['issues'][:5]))
         engine_events = plan.batch_context.get('ground_engine_events')
@@ -268,7 +271,8 @@ def load_saved_report(run_dir: str | Path, *, allow_failed: bool = False, _sweep
                 engine = audit_ground_engine_states(plan, events)
                 zone = (partial(rear_clearance, from_center=True)
                         if scene.metadata.get('static_schedule_v1') is not None else rear_clearance)
-                sweeps = audit_rear_sweeps(plan, engine['protected_windows'], rear_zone=zone)
+                sweeps = audit_rear_sweeps(plan, engine['protected_windows'], rear_zone=zone,
+                                           _executor=_executor)
             plan.batch_context['ground_engine_audit'] = engine
             plan.batch_context['rear_clearance_audit'] = sweeps
             if engine['status'] != 'PASS' or sweeps['status'] != 'PASS':
